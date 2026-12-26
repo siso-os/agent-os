@@ -19,7 +19,9 @@ import json
 from pathlib import Path
 import re
 import sys
-from typing import Any
+from typing import Any, Callable
+import urllib.error
+import urllib.request
 
 HERE = Path(__file__).resolve().parent
 SCARS_SCHEMA = "siso.eval-scars/1"
@@ -238,26 +240,97 @@ def load_jobs_jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
+def unique_bases(jobs: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Return sorted distinct (repo, base) pairs declared across jobs."""
+    seen = sorted({(str(job.get("repo", "")), str(job.get("base", ""))) for job in jobs if job.get("repo") and job.get("base")})
+    return [{"repo": repo, "base": base} for repo, base in seen]
+
+
+def fetch_github_commit_status(repo: str, base: str, *, timeout_s: float = 10.0) -> tuple[bool, int, str]:
+    """Anonymous public HTTPS check against GitHub commits API for (repo, base)."""
+    if not PUBLIC_REPO_RE.fullmatch(repo) or not SHA1_RE.fullmatch(base):
+        return False, 0, "invalid repo or commit SHA"
+    url = f"https://api.github.com/repos/{repo}/commits/{base}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "siso-agent-os-eval-verifier",
+        },
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            code = int(getattr(resp, "status", 200))
+            return code == 200, code, "ok" if code == 200 else f"HTTP {code}"
+    except urllib.error.HTTPError as exc:
+        return False, int(exc.code), f"HTTP {exc.code}"
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        return False, 0, str(exc)
+
+
+def verify_bases(
+    jobs: list[dict[str, Any]],
+    *,
+    fetcher: Callable[[str, str], tuple[bool, int, str]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Verify every distinct (repo, base) pair resolves to a real public commit object."""
+    check_fn = fetcher or fetch_github_commit_status
+    pairs = unique_bases(jobs)
+    checked: list[dict[str, Any]] = []
+    findings: list[dict[str, Any]] = []
+    for pair in pairs:
+        ok, status_code, detail = check_fn(pair["repo"], pair["base"])
+        checked.append({**pair, "ok": bool(ok), "status": int(status_code), "detail": str(detail)})
+        if not ok:
+            findings.append(
+                {
+                    "rule": "evals/unreachable-base",
+                    "job": "",
+                    "message": f"commit object {pair['repo']}@{pair['base']} is unreachable ({detail})",
+                }
+            )
+    return checked, findings
+
+
 def verify_jobs(
     jobs_path: Path,
     *,
     contract_path: Path | None = None,
     scars_path: Path | None = None,
     deny_terms: list[str] | None = None,
+    check_bases: bool = False,
+    base_fetcher: Callable[[str, str], tuple[bool, int, str]] | None = None,
 ) -> dict[str, Any]:
-    """Verify frozen jobs.jsonl integrity, balance, hashes, and zero private leaks."""
+    """Verify frozen jobs.jsonl integrity, balance, hashes, provenance, and zero private leaks."""
     findings: list[dict[str, Any]] = []
     contract_file = contract_path or (HERE / "contract.json")
     contract = json.loads(contract_file.read_text(encoding="utf-8")) if contract_file.is_file() else {"jobs": TOTAL_JOBS}
     target_total = int(contract.get("jobs", TOTAL_JOBS))
+    suite_id = str(contract.get("suite_id", "")).strip() or "siso.eval-suite/1"
+
+    if "suite_id" in contract and (not isinstance(contract["suite_id"], str) or not contract["suite_id"].strip()):
+        findings.append({"rule": "evals/bad-suite-id", "job": "", "message": "contract.json suite_id must be a non-empty string"})
+    provenance = contract.get("provenance")
+    if provenance is not None:
+        if not isinstance(provenance, dict):
+            findings.append({"rule": "evals/bad-provenance", "job": "", "message": "contract.json provenance must be an object"})
+        else:
+            prev_sha = provenance.get("previous_suite_sha256")
+            if prev_sha is not None and not SHA256_RE.fullmatch(str(prev_sha)):
+                findings.append(
+                    {"rule": "evals/bad-provenance", "job": "", "message": "provenance.previous_suite_sha256 must be a 64-char sha256"}
+                )
 
     if not jobs_path.is_file():
         return {
             "schema": "siso.eval-verify/1",
             "ok": False,
+            "suite_id": suite_id,
             "jobs_count": 0,
             "target_jobs": target_total,
             "domain_counts": {},
+            "unique_bases": [],
             "suite_sha256": "",
             "findings": [{"rule": "evals/missing-jobs", "job": "", "message": f"{jobs_path.name} is missing"}],
         }
@@ -268,9 +341,11 @@ def verify_jobs(
         return {
             "schema": "siso.eval-verify/1",
             "ok": False,
+            "suite_id": suite_id,
             "jobs_count": 0,
             "target_jobs": target_total,
             "domain_counts": {},
+            "unique_bases": [],
             "suite_sha256": "",
             "findings": [{"rule": "evals/invalid-jsonl", "job": "", "message": str(exc)}],
         }
@@ -370,13 +445,21 @@ def verify_jobs(
         except Exception as exc:
             findings.append({"rule": "evals/scars-compile-error", "job": "", "message": str(exc)})
 
+    bases_checked: list[dict[str, Any]] = []
+    if check_bases or base_fetcher is not None:
+        bases_checked, base_findings = verify_bases(jobs, fetcher=base_fetcher)
+        findings.extend(base_findings)
+
     suite_sha = sha256_text(jobs_path.read_text(encoding="utf-8"))
     return {
         "schema": "siso.eval-verify/1",
         "ok": len(findings) == 0,
+        "suite_id": suite_id,
         "jobs_count": len(jobs),
         "target_jobs": target_total,
         "domain_counts": {d: domain_counts[d] for d in ALLOWED_DOMAINS},
+        "unique_bases": unique_bases(jobs),
+        **({"bases_checked": bases_checked} if bases_checked else {}),
         "suite_sha256": suite_sha,
         "eval_status": str(contract.get("status", "not_run")),
         "measured_runs": 0,
@@ -464,6 +547,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--verify", action="store_true", help="verify jobs.jsonl integrity, balance, hashes, and privacy")
     mode.add_argument("--export", choices=("harbor", "inspect"), help="export jobs.jsonl to Harbor (Apache-2.0) or Inspect AI (MIT)")
     parser.add_argument("--output", type=Path, default=None, help="optional output path for --export")
+    parser.add_argument("--check-bases", action="store_true", help="with --verify, check anonymous HTTPS HTTP 200 for every distinct (repo, base)")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON output")
     args = parser.parse_args(argv)
 
@@ -483,7 +567,13 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.verify:
         scars_to_check = args.scars if args.scars.is_file() else None
-        report = verify_jobs(args.jobs, contract_path=args.contract, scars_path=scars_to_check, deny_terms=deny_terms)
+        report = verify_jobs(
+            args.jobs,
+            contract_path=args.contract,
+            scars_path=scars_to_check,
+            deny_terms=deny_terms,
+            check_bases=args.check_bases,
+        )
         if args.json:
             print(json.dumps(report, indent=2))
         else:

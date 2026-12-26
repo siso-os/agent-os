@@ -30,8 +30,19 @@ class FrozenEvalSuiteTest(unittest.TestCase):
         )
         self.assertEqual(report["eval_status"], "not_run")
         self.assertEqual(report["measured_runs"], 0)
+        self.assertEqual(report["suite_id"], "siso.eval-suite/2")
+        self.assertEqual(len(report["unique_bases"]), 4)
+        self.assertFalse(
+            any(b["repo"] == "siso-os/agency-os" for b in report["unique_bases"]),
+            "unreachable 404 siso-os/agency-os base must not remain in frozen jobs",
+        )
 
         contract = json.loads(contract_path.read_text(encoding="utf-8"))
+        self.assertEqual(contract["provenance"]["previous_suite_version"], 1)
+        self.assertEqual(
+            contract["provenance"]["replaced_unreachable_base"]["to_repo"],
+            "siso-os/bedrock",
+        )
         jobs = score.rows(jobs_path)
         self.assertEqual(score.job_gaps(contract, jobs), [])
 
@@ -41,6 +52,45 @@ class FrozenEvalSuiteTest(unittest.TestCase):
         self.assertEqual(unrun["status"], "not_run")
         self.assertEqual(unrun["measured_runs"], 0)
         self.assertEqual(unrun["jobs_frozen"], 40)
+        self.assertEqual(unrun["jobs_completed"], 0)
+
+    def test_verify_bases_passes_for_all_200_and_fails_on_planted_404(self):
+        jobs_path = EVALS_DIR / "jobs.jsonl"
+        contract_path = EVALS_DIR / "contract.json"
+        scars_path = EVALS_DIR / "scars.json"
+
+        seen = []
+
+        def ok_fetcher(repo: str, base: str):
+            seen.append((repo, base))
+            return True, 200, "ok"
+
+        ok_report = scar_compiler.verify_jobs(
+            jobs_path,
+            contract_path=contract_path,
+            scars_path=scars_path,
+            check_bases=True,
+            base_fetcher=ok_fetcher,
+        )
+        self.assertTrue(ok_report["ok"], ok_report)
+        self.assertEqual(len(seen), 4)
+        self.assertEqual(len(ok_report["bases_checked"]), 4)
+        self.assertTrue(all(row["ok"] and row["status"] == 200 for row in ok_report["bases_checked"]))
+
+        def missing_fetcher(repo: str, base: str):
+            if repo == "siso-os/bedrock":
+                return False, 404, "HTTP 404"
+            return True, 200, "ok"
+
+        bad_report = scar_compiler.verify_jobs(
+            jobs_path,
+            contract_path=contract_path,
+            scars_path=scars_path,
+            check_bases=True,
+            base_fetcher=missing_fetcher,
+        )
+        self.assertFalse(bad_report["ok"])
+        self.assertIn("evals/unreachable-base", [f["rule"] for f in bad_report["findings"]])
 
     def test_compile_is_byte_for_byte_deterministic(self):
         scars_doc = json.loads((EVALS_DIR / "scars.json").read_text(encoding="utf-8"))

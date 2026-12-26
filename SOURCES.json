@@ -66,6 +66,21 @@
       "left_out": [
         ".github/",
         "CLAUDE.md"
+      ],
+      "ported": [
+        {
+          "name": "siso-gateway-codemode",
+          "repo": "private fleet upstream, ported public-safe here by its owner",
+          "commit": "84d62aed6ea4478ab274503fb30ebfd6f465591d",
+          "date": "2026-12-26",
+          "license": "MIT",
+          "files": [
+            "fleet/bin/siso-gateway-codemode.mjs",
+            "fleet/bin/siso-mcp-gateway.mjs",
+            "fleet/bin/tests/test_siso_gateway_codemode.mjs"
+          ],
+          "notes": "Code Mode v2 (/mcp/code-mode) with R4 origin/discoveryError fail-closed fix; machine-specific defaults scrubbed."
+        }
       ]
     },
     {

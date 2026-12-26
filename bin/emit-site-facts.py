@@ -37,6 +37,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", default=Path(__file__).resolve().parents[1], type=Path)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--write", action="store_true", help="regenerate all four tracked outputs")
     mode.add_argument("--check", action="store_true", help="compare all four outputs byte for byte")
     mode.add_argument("--stdout", action="store_true", help="print the public site facts")
     mode.add_argument("--status", action="store_true", help="show native inventory and eval status")

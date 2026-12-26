@@ -4,14 +4,14 @@
 Resolves multi-CLI sprawl with canonical verbs across SISO's 4 non-stack domains:
   where   locate ADR-0031 domains, Agent OS layers, and internal modules
   have    search installed skill packs, hooks, tools, and capabilities before building
-  bench   dispatch to `bedrock bench` (or emit install/usage receipt)
+  bench   run pinned Bedrock `bin/bedrock-bench.ts` and verify `siso.bench-scorecard/1`
   check   run repo integrity (check-repo + skills verify + eval scar verifier)
   ship    delegate to zero-poll `bin/ship` / `bin/siso-lander`
-  ui      inspect `agency-builder` skill pack & `uihub promote --mit-only` entry points
+  ui      inspect `agency-builder` skill pack & run Great Library `engines/ui-hub/promote.py --mit-only`
   site    emit, verify or read portable and native facts
   inspect verify tracked evidence, optionally probe live Code Mode
   map     read the same inventory as inspect
-  ops     delegate to `bedrock-machine` / local fleet admission & status checks
+  ops     run Bedrock Machine `siso-disk capacity --json` or local fleet checks
   eval    delegate to 40-job `work/evals/score.py` & `work/evals/scar_compiler.py`
 
 Stdlib-only Python 3.12+. Symlink-safe via `Path(__file__).resolve()`.
@@ -19,15 +19,25 @@ Stdlib-only Python 3.12+. Symlink-safe via `Path(__file__).resolve()`.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
+BEDROCK_BENCH_SCHEMA = "siso.bench-scorecard/1"
+UIHUB_RECEIPT_SCHEMA = "siso.uihub-promotion-receipt/1"
+STRICT_MIT_ALLOWLIST = {
+    "schema": "great-library.licence-allowlist/1",
+    "rule": "Strict MIT-only allowlist enforced by siso ui promote --mit-only.",
+    "allowed": ["MIT"],
+    "reference_only_spdx": ["MPL-2.0"],
+}
 
 DOMAINS: tuple[dict[str, Any], ...] = (
     {
@@ -67,14 +77,14 @@ DOMAINS: tuple[dict[str, Any], ...] = (
 VERBS: dict[str, str] = {
     "where": "locate ADR-0031 domains, layers, and internal agent-os modules",
     "have": "search installed skill packs, hooks, and tools before building",
-    "bench": "dispatch to bedrock bench (or print install/usage receipt)",
+    "bench": "run pinned Bedrock bin/bedrock-bench.ts and verify siso.bench-scorecard/1",
     "check": "run repo, skill pack, and frozen 40-job eval integrity checks",
     "ship": "delegate to zero-poll bin/ship or bin/siso-lander",
-    "ui": "inspect agency-builder skill pack and uihub promote --mit-only",
+    "ui": "inspect agency-builder skill pack and invoke Great Library ui-hub promote.py --mit-only",
     "site": "emit or verify the inventory and site facts",
     "inspect": "verify tracked evidence and report the ecosystem inventory",
     "map": "show the same verified inventory as inspect",
-    "ops": "delegate to bedrock-machine or local fleet status checks",
+    "ops": "run Bedrock Machine siso-disk capacity --json or local fleet status checks",
     "eval": "delegate to work/evals/score.py and work/evals/scar_compiler.py",
 }
 
@@ -95,6 +105,241 @@ def _resolve_external_bin(env_var: str, binary_name: str) -> str | None:
         if resolved:
             return resolved
     return shutil.which(binary_name)
+
+
+def _node_bin() -> str:
+    override = os.environ.get("SISO_NODE_BIN", "").strip()
+    if override:
+        return override
+    return shutil.which("node") or "node"
+
+
+def _resolve_bedrock_bench(repo_override: str | None = None, script_override: str | None = None) -> tuple[list[str] | None, str]:
+    """Resolve pinned Bedrock checkout bin/bedrock-bench.ts (or explicit operator override)."""
+    def _cmd_for(path: Path, source: str) -> tuple[list[str] | None, str]:
+        if path.is_file():
+            if path.suffix in (".ts", ".mts", ".mjs", ".js", ".cjs"):
+                return [_node_bin(), str(path)], source
+            if os.access(path, os.X_OK):
+                return [str(path)], source
+        return None, "not_found"
+
+    if script_override and script_override.strip():
+        return _cmd_for(Path(script_override.strip()), "flag:--bedrock-bench")
+    if repo_override and repo_override.strip():
+        return _cmd_for(Path(repo_override.strip()) / "bin" / "bedrock-bench.ts", "flag:--bedrock-repo")
+    env_script = os.environ.get("SISO_BEDROCK_BENCH", "").strip()
+    if env_script:
+        return _cmd_for(Path(env_script), "env:SISO_BEDROCK_BENCH")
+    env_repo = os.environ.get("SISO_BEDROCK_REPO", "").strip()
+    if env_repo:
+        return _cmd_for(Path(env_repo) / "bin" / "bedrock-bench.ts", "env:SISO_BEDROCK_REPO")
+
+    for sibling in ("siso-ecosystem", "bedrock"):
+        cmd, src = _cmd_for(ROOT.parent / sibling / "bin" / "bedrock-bench.ts", f"sibling:{sibling}")
+        if cmd is not None:
+            return cmd, src
+
+    on_path = shutil.which("bedrock-bench")
+    if on_path:
+        return [on_path], "PATH:bedrock-bench"
+    return None, "not_found"
+
+
+def _verify_bench_scorecard(raw_stdout: str) -> tuple[dict[str, Any] | None, str | None]:
+    text = raw_stdout.strip()
+    if not text:
+        return None, "bedrock-bench produced empty stdout (expected siso.bench-scorecard/1 JSON)"
+    try:
+        card = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return None, f"bedrock-bench stdout is not valid JSON: {exc}"
+    if not isinstance(card, dict):
+        return None, "bedrock-bench scorecard must be a JSON object"
+    if card.get("schema") != BEDROCK_BENCH_SCHEMA:
+        return None, f"unexpected scorecard schema {card.get('schema')!r} (expected {BEDROCK_BENCH_SCHEMA!r})"
+    if not isinstance(card.get("overall"), (int, float)) or isinstance(card.get("overall"), bool):
+        return None, "scorecard missing numeric overall score"
+    if not isinstance(card.get("grade"), str) or not card["grade"].strip():
+        return None, "scorecard missing grade"
+    if not isinstance(card.get("dimensions"), list):
+        return None, "scorecard missing dimensions array"
+    return card, None
+
+
+def _resolve_siso_disk(repo_override: str | None = None, bin_override: str | None = None) -> tuple[str | None, str]:
+    """Resolve Bedrock Machine bin/siso-disk (explicit override, pinned checkout, or PATH)."""
+    if bin_override and bin_override.strip():
+        p = Path(bin_override.strip())
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p), "flag:--siso-disk"
+        found = shutil.which(bin_override.strip())
+        if found:
+            return found, "flag:--siso-disk"
+        return None, "not_found"
+
+    if repo_override and repo_override.strip():
+        p = Path(repo_override.strip()) / "bin" / "siso-disk"
+        return (str(p), "flag:--bedrock-machine-repo") if (p.is_file() and os.access(p, os.X_OK)) else (None, "not_found")
+
+    env_bin = os.environ.get("SISO_DISK_BIN", "").strip()
+    if env_bin:
+        p = Path(env_bin)
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p), "env:SISO_DISK_BIN"
+        found = shutil.which(env_bin)
+        if found:
+            return found, "env:SISO_DISK_BIN"
+        return None, "not_found"
+
+    env_repo = os.environ.get("SISO_BEDROCK_MACHINE_REPO", "").strip()
+    if env_repo:
+        p = Path(env_repo) / "bin" / "siso-disk"
+        return (str(p), "env:SISO_BEDROCK_MACHINE_REPO") if (p.is_file() and os.access(p, os.X_OK)) else (None, "not_found")
+
+    for sibling in ("bedrock-machine", "siso-disk-os"):
+        p = ROOT.parent / sibling / "bin" / "siso-disk"
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p), f"sibling:{sibling}"
+
+    on_path = shutil.which("siso-disk")
+    if on_path:
+        return on_path, "PATH:siso-disk"
+    return None, "not_found"
+
+
+def _resolve_uihub_promote(repo_override: str | None = None, script_override: str | None = None) -> tuple[Path | None, str]:
+    """Resolve pinned Great Library engines/ui-hub/promote.py."""
+    if script_override and script_override.strip():
+        p = Path(script_override.strip())
+        return (p, "flag:--promote-script") if p.is_file() else (None, "not_found")
+    if repo_override and repo_override.strip():
+        p = Path(repo_override.strip()) / "engines" / "ui-hub" / "promote.py"
+        return (p, "flag:--great-library-repo") if p.is_file() else (None, "not_found")
+    env_script = os.environ.get("SISO_UIHUB_PROMOTE", "").strip()
+    if env_script:
+        p = Path(env_script)
+        return (p, "env:SISO_UIHUB_PROMOTE") if p.is_file() else (None, "not_found")
+    env_repo = os.environ.get("SISO_GREAT_LIBRARY_REPO", "").strip()
+    if env_repo:
+        p = Path(env_repo) / "engines" / "ui-hub" / "promote.py"
+        return (p, "env:SISO_GREAT_LIBRARY_REPO") if p.is_file() else (None, "not_found")
+
+    sibling = ROOT.parent / "great-library" / "engines" / "ui-hub" / "promote.py"
+    if sibling.is_file():
+        return sibling, "sibling:great-library"
+    return None, "not_found"
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _parse_component_ids(positional: list[str], raw_ids: list[str]) -> list[str]:
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for raw in [*positional, *raw_ids]:
+        for part in raw.split(","):
+            cid = part.strip()
+            if cid and cid not in seen:
+                seen.add(cid)
+                ordered.append(cid)
+    return ordered
+
+
+def _verify_promotion_outputs(
+    out_dir: Path,
+    requested_ids: list[str],
+    *,
+    mit_only: bool,
+) -> tuple[dict[str, Any] | None, list[str]]:
+    errors: list[str] = []
+    receipt_path = out_dir / "PROMOTION-RECEIPT.json"
+    registry_path = out_dir / "registry.json"
+    all_path = out_dir / "all.json"
+
+    for label, path in (("PROMOTION-RECEIPT.json", receipt_path), ("registry.json", registry_path), ("all.json", all_path)):
+        if not path.is_file():
+            errors.append(f"missing promotion output: {label}")
+    if errors:
+        return None, errors
+
+    try:
+        receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+        registry = json.loads(registry_path.read_text(encoding="utf-8"))
+        all_index = json.loads(all_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return None, [f"invalid promotion output JSON: {exc}"]
+
+    if not isinstance(receipt, dict) or receipt.get("schema") != UIHUB_RECEIPT_SCHEMA:
+        errors.append(f"invalid promotion receipt schema (expected {UIHUB_RECEIPT_SCHEMA!r})")
+    outputs_sha = receipt.get("outputs_sha256") if isinstance(receipt, dict) else None
+    if not isinstance(outputs_sha, dict):
+        errors.append("promotion receipt missing outputs_sha256")
+    else:
+        for fname, fpath in (("registry.json", registry_path), ("all.json", all_path)):
+            expected = outputs_sha.get(fname)
+            actual = _sha256_file(fpath)
+            if not isinstance(expected, str) or expected != actual:
+                errors.append(f"output hash mismatch for {fname}")
+
+    if isinstance(receipt, dict) and int(receipt.get("refused_count", 0)) > 0:
+        errors.append(f"promotion refused {receipt['refused_count']} item(s)")
+
+    if not isinstance(all_index, dict) or not isinstance(all_index.get("items"), list):
+        errors.append("all.json missing items list")
+    if not isinstance(registry, dict) or not isinstance(registry.get("items"), list):
+        errors.append("registry.json missing items list")
+    if errors:
+        return receipt if isinstance(receipt, dict) else None, errors
+
+    if mit_only:
+        allowed_spdx = all_index.get("allowed_spdx")
+        if allowed_spdx != ["MIT"]:
+            errors.append(f"mit-only policy violation: allowed_spdx={allowed_spdx!r} (expected ['MIT'])")
+
+    promoted_all_keys: set[str] = set()
+    for item in all_index["items"]:
+        if not isinstance(item, dict):
+            continue
+        if item.get("status") != "promoted":
+            continue
+        for k in ("id", "raw_id", "name", "slug"):
+            v = item.get(k)
+            if isinstance(v, str) and v.strip():
+                promoted_all_keys.add(v.strip())
+        if mit_only:
+            lic = item.get("license") or item.get("licence") or item.get("spdx")
+            if isinstance(lic, str) and lic.strip() != "MIT":
+                errors.append(f"mit-only policy violation: item {item.get('id') or item.get('name')} has licence {lic!r}")
+
+    registry_keys: set[str] = set()
+    for item in registry["items"]:
+        if not isinstance(item, dict):
+            continue
+        for k in ("name", "id", "slug"):
+            v = item.get(k)
+            if isinstance(v, str) and v.strip():
+                registry_keys.add(v.strip())
+        meta = item.get("meta")
+        if isinstance(meta, dict):
+            for k in ("source_id", "id", "raw_id", "slug"):
+                v = meta.get(k)
+                if isinstance(v, str) and v.strip():
+                    registry_keys.add(v.strip())
+            if mit_only:
+                lic = meta.get("license") or meta.get("licence") or meta.get("spdx")
+                if isinstance(lic, str) and lic.strip() != "MIT":
+                    errors.append(f"mit-only policy violation in registry.json: {item.get('name')} has licence {lic!r}")
+
+    if requested_ids:
+        missing_in_registry = [cid for cid in requested_ids if cid not in registry_keys]
+        missing_in_all = [cid for cid in requested_ids if cid not in promoted_all_keys]
+        omitted = sorted(set(missing_in_registry) | set(missing_in_all))
+        if omitted:
+            errors.append(f"omitted requested ID(s) in promoted outputs: {', '.join(omitted)}")
+
+    return receipt, errors
 
 
 def _split_passthrough(argv: list[str]) -> tuple[list[str], list[str]]:
@@ -276,63 +521,109 @@ def cmd_have(argv: list[str]) -> int:
 def cmd_bench(argv: list[str]) -> int:
     own, extra = _split_passthrough(argv)
     parser = argparse.ArgumentParser(prog="siso bench", description=VERBS["bench"])
+    parser.add_argument("--bedrock-repo", default=None, help="path to pinned Bedrock checkout containing bin/bedrock-bench.ts")
+    parser.add_argument("--bedrock-bench", default=None, help="explicit path to bin/bedrock-bench.ts or executable")
     parser.add_argument("--dry-run", action="store_true", help="print dispatch plan without executing")
     parser.add_argument("--json", action="store_true", help="emit JSON output")
     args, remainder = parser.parse_known_args(own)
     passthrough = remainder + extra
 
-    binary = _resolve_external_bin("SISO_BEDROCK_BIN", "bedrock")
-    cmd = [binary or "bedrock", "bench", *passthrough]
+    base_cmd, resolved_from = _resolve_bedrock_bench(args.bedrock_repo, args.bedrock_bench)
+    wants_help = any(tok in ("-h", "--help") for tok in passthrough)
+    bench_args = list(passthrough)
+    if not wants_help and "--json" not in bench_args and "--agent" not in bench_args:
+        bench_args.append("--json")
+    planned_cmd = [*(base_cmd or [_node_bin(), "bin/bedrock-bench.ts"]), *bench_args]
 
     if args.dry_run:
         payload = {
             "verb": "bench",
             "dry_run": True,
-            "installed": binary is not None,
-            "command": cmd,
-            "env_override": "SISO_BEDROCK_BIN",
-            "install_hint": "Clone https://github.com/siso-os/siso-ecosystem and put `bedrock` on PATH or set SISO_BEDROCK_BIN.",
+            "installed": base_cmd is not None,
+            "resolved_from": resolved_from,
+            "expected_schema": BEDROCK_BENCH_SCHEMA,
+            "command": planned_cmd,
+            "env_overrides": ["SISO_BEDROCK_REPO", "SISO_BEDROCK_BENCH"],
+            "install_hint": "Clone https://github.com/siso-os/siso-ecosystem and pass --bedrock-repo <dir> or set SISO_BEDROCK_REPO.",
         }
-        _emit(args.json, payload, [f"dry-run: {' '.join(cmd)} (installed={binary is not None})"])
+        _emit(args.json, payload, [f"dry-run: {' '.join(planned_cmd)} (installed={base_cmd is not None})"])
         return 0
 
-    if binary is None:
+    if base_cmd is None:
         payload = {
             "verb": "bench",
             "ok": False,
             "installed": False,
             "exit_code": 2,
-            "command": cmd,
-            "install_hint": "Install Bedrock (`siso-os/siso-ecosystem`), add `bedrock` to PATH, or set SISO_BEDROCK_BIN=/path/to/bedrock.",
-            "usage": "bedrock bench [options]  # or inside siso-ecosystem: node bin/siso.ts bench",
+            "command": planned_cmd,
+            "install_hint": "Checkout Bedrock (`siso-os/siso-ecosystem`) and pass --bedrock-repo <dir> or set SISO_BEDROCK_REPO=/path/to/siso-ecosystem (or SISO_BEDROCK_BENCH=/path/to/bin/bedrock-bench.ts).",
+            "usage": "siso bench --bedrock-repo <dir> [target-dir] [--min-score N] [--fast|--full]",
         }
         _emit(
             args.json,
             payload,
             [
-                "siso bench: `bedrock` binary not found on PATH or $SISO_BEDROCK_BIN.",
-                "  Install: https://github.com/siso-os/siso-ecosystem",
-                "  Usage  : bedrock bench [args]  (or: SISO_BEDROCK_BIN=/path/to/bedrock bin/siso bench)",
+                "siso bench: pinned Bedrock `bin/bedrock-bench.ts` not found.",
+                "  Install : https://github.com/siso-os/siso-ecosystem",
+                "  Override: --bedrock-repo <dir> or SISO_BEDROCK_REPO=<dir> or SISO_BEDROCK_BENCH=<path>",
             ],
             stream=sys.stdout if args.json else sys.stderr,
         )
         return 2
 
-    if args.json:
-        done = subprocess.run(cmd, capture_output=True, text=True)
-        payload = {
-            "verb": "bench",
-            "ok": done.returncode == 0,
-            "installed": True,
-            "command": cmd,
-            "exit_code": done.returncode,
-            "stdout": done.stdout,
-            "stderr": done.stderr,
-        }
-        _emit(True, payload, [])
+    done = subprocess.run(planned_cmd, capture_output=True, text=True)
+    if wants_help:
+        if args.json:
+            _emit(True, {"verb": "bench", "ok": done.returncode == 0, "exit_code": done.returncode, "command": planned_cmd, "stdout": done.stdout, "stderr": done.stderr}, [])
+        else:
+            if done.stdout:
+                sys.stdout.write(done.stdout)
+            if done.stderr:
+                sys.stderr.write(done.stderr)
         return done.returncode
 
-    return subprocess.run(cmd).returncode
+    scorecard, schema_error = _verify_bench_scorecard(done.stdout)
+    schema_verified = schema_error is None
+    if done.returncode != 0:
+        exit_code = done.returncode
+        ok = False
+    elif not schema_verified:
+        exit_code = 1
+        ok = False
+    else:
+        exit_code = 0
+        ok = True
+
+    payload = {
+        "verb": "bench",
+        "ok": ok,
+        "installed": True,
+        "resolved_from": resolved_from,
+        "command": planned_cmd,
+        "exit_code": exit_code,
+        "schema_verified": schema_verified,
+        "schema_error": schema_error,
+        "scorecard": scorecard,
+        "stderr": done.stderr.strip(),
+    }
+    if args.json:
+        _emit(True, payload, [])
+        return exit_code
+
+    lines: list[str] = []
+    if scorecard is not None:
+        target = scorecard.get("target", {})
+        target_name = target.get("name", "repo") if isinstance(target, dict) else "repo"
+        lines.append(
+            f"siso bench · {target_name} · overall={scorecard['overall']}/100 ({scorecard['grade']}) "
+            f"· schema={scorecard['schema']} · dimensions={len(scorecard['dimensions'])}"
+        )
+    if schema_error:
+        lines.append(f"siso bench: {schema_error}")
+    if done.stderr.strip():
+        lines.append(done.stderr.strip())
+    _emit(False, payload, lines or [f"siso bench: exit={exit_code}"], stream=sys.stdout if ok else sys.stderr)
+    return exit_code
 
 
 # ---------------------------------------------------------------------------
@@ -449,17 +740,54 @@ def cmd_ship(argv: list[str]) -> int:
 def cmd_ui(argv: list[str]) -> int:
     own, extra = _split_passthrough(argv)
     parser = argparse.ArgumentParser(prog="siso ui", description=VERBS["ui"])
-    parser.add_argument("--run", action="store_true", help="dispatch to `uihub` if installed")
-    parser.add_argument("--dry-run", action="store_true", help="preview uihub dispatch plan without executing")
+    parser.add_argument("--promote", action="store_true", help="invoke Great Library engines/ui-hub/promote.py adapter")
+    parser.add_argument("--run", action="store_true", help="alias for --promote")
+    parser.add_argument("--mit-only", action="store_true", help="enforce strict MIT-only SPDX allowlist during promotion")
+    parser.add_argument("--out", type=Path, default=None, help="explicit destination directory for promoted registry outputs")
+    parser.add_argument("--ids", action="append", default=[], help="comma-separated component IDs/slugs to promote (repeatable)")
+    parser.add_argument("--all", action="store_true", help="promote full source catalog when no component IDs are listed")
+    parser.add_argument("--source", type=Path, default=None, help="optional source catalog directory or JSON file for promote.py")
+    parser.add_argument("--allowlist", type=Path, default=None, help="optional SPDX allowlist JSON path")
+    parser.add_argument("--great-library-repo", default=None, help="path to pinned Great Library checkout")
+    parser.add_argument("--promote-script", default=None, help="explicit path to engines/ui-hub/promote.py")
+    parser.add_argument("--dry-run", action="store_true", help="preview promote.py dispatch plan without executing")
     parser.add_argument("--json", action="store_true", help="emit JSON output")
     args, remainder = parser.parse_known_args(own)
-    passthrough = remainder + extra
+
+    positional = list(remainder) + list(extra)
+    subcmd_promote = bool(positional and positional[0] == "promote")
+    if subcmd_promote:
+        positional = positional[1:]
+
+    requested_ids = _parse_component_ids(positional, args.ids)
+    wants_promote = (
+        subcmd_promote
+        or args.promote
+        or args.run
+        or args.mit_only
+        or args.out is not None
+        or bool(requested_ids)
+        or args.all
+    )
 
     pack_path = ROOT / "runtime" / "skills" / "agency-builder" / "pack.json"
     pack = _read_json(pack_path, {})
-    uihub_bin = _resolve_external_bin("SISO_UIHUB_BIN", "uihub")
-    planned_args = passthrough or ["promote", "--mit-only"]
-    cmd = [uihub_bin or "uihub", *planned_args]
+    promote_script, resolved_from = _resolve_uihub_promote(args.great_library_repo, args.promote_script)
+
+    planned_cmd = [sys.executable, str(promote_script or Path("engines/ui-hub/promote.py"))]
+    if args.mit_only or not wants_promote:
+        planned_cmd.append("--mit-only")
+    if args.out is not None:
+        planned_cmd.extend(["--out", str(args.out)])
+    if args.source is not None:
+        planned_cmd.extend(["--source", str(args.source)])
+    if requested_ids:
+        planned_cmd.extend(["--ids", ",".join(requested_ids)])
+    if args.mit_only:
+        planned_cmd.extend(["--allowlist", "<strict-mit-only-allowlist>", "--fail-on-refusal"])
+    elif args.allowlist is not None:
+        planned_cmd.extend(["--allowlist", str(args.allowlist)])
+    planned_cmd.append("--json")
 
     if args.dry_run:
         payload = {
@@ -467,54 +795,166 @@ def cmd_ui(argv: list[str]) -> int:
             "dry_run": True,
             "skill_pack": pack.get("id", "agency-builder"),
             "skill_pack_path": "runtime/skills/agency-builder/SKILL.md",
-            "uihub_installed": uihub_bin is not None,
-            "command": cmd,
+            "promote_installed": promote_script is not None,
+            "resolved_from": resolved_from,
+            "mit_only": bool(args.mit_only),
+            "requested_ids": requested_ids,
+            "out": str(args.out) if args.out is not None else None,
+            "command": planned_cmd,
             "entry_points": [
-                "uihub promote --mit-only <component>",
+                "siso ui promote --mit-only --out <dir> <component...>",
                 "python3 runtime/skills/verify.py --pack agency-builder",
             ],
         }
-        _emit(args.json, payload, [f"dry-run: {' '.join(cmd)} (uihub_installed={uihub_bin is not None})"])
+        _emit(args.json, payload, [f"dry-run: {' '.join(planned_cmd)} (promote_installed={promote_script is not None})"])
         return 0
 
-    if args.run or passthrough:
-        if uihub_bin is None:
+    if wants_promote:
+        if args.out is None:
             payload = {
                 "verb": "ui",
                 "ok": False,
-                "uihub_installed": False,
                 "exit_code": 2,
-                "command": cmd,
+                "error": "missing required --out destination directory for ui promote",
+            }
+            _emit(
+                args.json,
+                payload,
+                ["siso ui promote: --out <dir> destination directory is required."],
+                stream=sys.stdout if args.json else sys.stderr,
+            )
+            return 2
+
+        if not requested_ids and not args.all:
+            payload = {
+                "verb": "ui",
+                "ok": False,
+                "exit_code": 2,
+                "error": "at least one component ID is required (pass positional component IDs, --ids, or --all)",
+            }
+            _emit(
+                args.json,
+                payload,
+                ["siso ui promote: specify component ID(s) or --ids <id1,id2> (or --all)."],
+                stream=sys.stdout if args.json else sys.stderr,
+            )
+            return 2
+
+        if args.mit_only and args.allowlist is not None:
+            try:
+                custom = json.loads(args.allowlist.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                payload = {"verb": "ui", "ok": False, "exit_code": 2, "error": f"unreadable --allowlist: {exc}"}
+                _emit(args.json, payload, [f"siso ui promote: {payload['error']}"], stream=sys.stdout if args.json else sys.stderr)
+                return 2
+            if not isinstance(custom, dict) or custom.get("allowed") != ["MIT"]:
+                payload = {
+                    "verb": "ui",
+                    "ok": False,
+                    "exit_code": 2,
+                    "error": "custom --allowlist under --mit-only must permit strictly ['MIT']",
+                }
+                _emit(args.json, payload, [f"siso ui promote: {payload['error']}"], stream=sys.stdout if args.json else sys.stderr)
+                return 2
+
+        if promote_script is None:
+            payload = {
+                "verb": "ui",
+                "ok": False,
+                "promote_installed": False,
+                "exit_code": 2,
+                "command": planned_cmd,
                 "skill_pack": pack.get("id", "agency-builder"),
-                "install_hint": "Install Great Library UI tools (`siso-os/great-library`), add `uihub` to PATH, or set SISO_UIHUB_BIN.",
+                "install_hint": "Checkout Great Library (`siso-os/great-library`) and pass --great-library-repo <dir> or set SISO_GREAT_LIBRARY_REPO (or SISO_UIHUB_PROMOTE).",
             }
             _emit(
                 args.json,
                 payload,
                 [
-                    "siso ui: `uihub` not found on PATH or $SISO_UIHUB_BIN.",
-                    "  Install: https://github.com/siso-os/great-library",
-                    "  Skill  : runtime/skills/agency-builder/SKILL.md",
+                    "siso ui promote: pinned Great Library `engines/ui-hub/promote.py` not found.",
+                    "  Install : https://github.com/siso-os/great-library",
+                    "  Override: --great-library-repo <dir> or SISO_GREAT_LIBRARY_REPO=<dir>",
                 ],
                 stream=sys.stdout if args.json else sys.stderr,
             )
             return 2
-        if args.json:
+
+        with tempfile.TemporaryDirectory(prefix="siso-ui-allowlist-") as tmp_dir:
+            cmd = [sys.executable, str(promote_script), "--out", str(args.out), "--json"]
+            if args.source is not None:
+                cmd.extend(["--source", str(args.source)])
+            if requested_ids:
+                cmd.extend(["--ids", ",".join(requested_ids)])
+            if args.mit_only:
+                if args.allowlist is not None:
+                    allowlist_path = args.allowlist
+                else:
+                    allowlist_path = Path(tmp_dir) / "mit-only-allowlist.json"
+                    allowlist_path.write_text(json.dumps(STRICT_MIT_ALLOWLIST, indent=2) + "\n", encoding="utf-8")
+                cmd.extend(["--mit-only", "--allowlist", str(allowlist_path), "--fail-on-refusal"])
+            elif args.allowlist is not None:
+                cmd.extend(["--allowlist", str(args.allowlist)])
+
             done = subprocess.run(cmd, capture_output=True, text=True)
+
+        if done.returncode != 0:
+            payload = {
+                "verb": "ui",
+                "ok": False,
+                "resolved_from": resolved_from,
+                "mit_only": bool(args.mit_only),
+                "requested_ids": requested_ids,
+                "out": str(args.out),
+                "exit_code": done.returncode,
+                "stdout": done.stdout.strip(),
+                "stderr": done.stderr.strip(),
+            }
             _emit(
-                True,
-                {
-                    "verb": "ui",
-                    "ok": done.returncode == 0,
-                    "command": cmd,
-                    "exit_code": done.returncode,
-                    "stdout": done.stdout,
-                    "stderr": done.stderr,
-                },
-                [],
+                args.json,
+                payload,
+                [f"siso ui promote: producer failed (exit={done.returncode})", done.stderr.strip() or done.stdout.strip()],
+                stream=sys.stdout if args.json else sys.stderr,
             )
             return done.returncode
-        return subprocess.run(cmd).returncode
+
+        receipt, verify_errors = _verify_promotion_outputs(args.out, requested_ids, mit_only=bool(args.mit_only))
+        if verify_errors:
+            payload = {
+                "verb": "ui",
+                "ok": False,
+                "resolved_from": resolved_from,
+                "mit_only": bool(args.mit_only),
+                "requested_ids": requested_ids,
+                "out": str(args.out),
+                "exit_code": 1,
+                "errors": verify_errors,
+                "receipt": receipt,
+            }
+            _emit(
+                args.json,
+                payload,
+                ["siso ui promote: output verification failed:", *(f"  - {e}" for e in verify_errors)],
+                stream=sys.stdout if args.json else sys.stderr,
+            )
+            return 1
+
+        payload = {
+            "verb": "ui",
+            "ok": True,
+            "resolved_from": resolved_from,
+            "mit_only": bool(args.mit_only),
+            "requested_ids": requested_ids,
+            "out": str(args.out),
+            "exit_code": 0,
+            "verified": True,
+            "receipt": receipt,
+        }
+        lines = [
+            f"siso ui promote: OK (promoted={receipt.get('promoted_count', 0)}, refused={receipt.get('refused_count', 0)}, mit_only={bool(args.mit_only)})",
+            f"  out: {args.out}",
+        ]
+        _emit(args.json, payload, lines)
+        return 0
 
     payload = {
         "verb": "ui",
@@ -528,9 +968,9 @@ def cmd_ui(argv: list[str]) -> int:
             "content_sha256": pack.get("content_sha256", ""),
             "path": "runtime/skills/agency-builder/SKILL.md",
         },
-        "uihub_installed": uihub_bin is not None,
+        "promote_installed": promote_script is not None,
         "entry_points": {
-            "promote_mit_only": "uihub promote --mit-only <component>",
+            "promote_mit_only": "siso ui promote --mit-only --out <dir> <component...>",
             "site_kit": "@siso/site-kit",
             "verify_skill": "python3 runtime/skills/verify.py --pack agency-builder",
         },
@@ -539,8 +979,8 @@ def cmd_ui(argv: list[str]) -> int:
         f"siso ui · skill pack: {payload['skill_pack']['id']}@{payload['skill_pack']['version']} ({payload['skill_pack']['license']})",
         f"  guide  : {payload['skill_pack']['path']}",
         f"  summary: {payload['skill_pack']['summary']}",
-        f"  uihub  : {'installed' if uihub_bin else 'not on PATH (set SISO_UIHUB_BIN or install siso-os/great-library)'}",
-        "  promote: uihub promote --mit-only <component>",
+        f"  promote: {'installed' if promote_script else 'not found (pass --great-library-repo or set SISO_GREAT_LIBRARY_REPO)'}",
+        f"  usage  : {payload['entry_points']['promote_mit_only']}",
     ]
     _emit(args.json, payload, lines)
     return 0
@@ -609,76 +1049,98 @@ def cmd_site(argv: list[str]) -> int:
 def cmd_ops(argv: list[str]) -> int:
     own, extra = _split_passthrough(argv)
     parser = argparse.ArgumentParser(prog="siso ops", description=VERBS["ops"])
-    parser.add_argument("--machine", action="store_true", help="dispatch explicitly to `bedrock-machine`")
+    parser.add_argument("--machine", action="store_true", help="run Bedrock Machine `siso-disk capacity --json`")
+    parser.add_argument("--capacity", action="store_true", help="alias for --machine (`siso-disk capacity --json`)")
+    parser.add_argument("--bedrock-machine-repo", default=None, help="path to pinned Bedrock Machine checkout containing bin/siso-disk")
+    parser.add_argument("--siso-disk", default=None, help="explicit path to siso-disk executable")
     parser.add_argument("--dry-run", action="store_true", help="preview ops dispatch plan without executing")
     parser.add_argument("--json", action="store_true", help="emit JSON output")
     args, remainder = parser.parse_known_args(own)
     passthrough = remainder + extra
 
-    bm_bin = _resolve_external_bin("SISO_BEDROCK_MACHINE_BIN", "bedrock-machine")
+    disk_bin, resolved_from = _resolve_siso_disk(args.bedrock_machine_repo, args.siso_disk)
     room_bin = ROOT / "fleet" / "bin" / "siso-room"
     route_bin = ROOT / "fleet" / "bin" / "siso-route"
-    cmd = [bm_bin or "bedrock-machine", *(passthrough or ["siso-disk", "--check"])]
+
+    if passthrough and not passthrough[0].startswith("-") and passthrough[0] != "capacity":
+        disk_args = list(passthrough)
+    else:
+        tail = passthrough[1:] if (passthrough and passthrough[0] == "capacity") else list(passthrough)
+        disk_args = ["capacity", *([] if "--json" in tail else ["--json"]), *tail]
+    cmd = [disk_bin or "siso-disk", *disk_args]
 
     if args.dry_run:
         payload = {
             "verb": "ops",
             "dry_run": True,
-            "bedrock_machine_installed": bm_bin is not None,
-            "bedrock_machine_command": cmd,
+            "siso_disk_installed": disk_bin is not None,
+            "resolved_from": resolved_from,
+            "capacity_command": cmd,
             "local_fleet_tools": {
                 "room": str(room_bin.relative_to(ROOT)),
                 "route": str(route_bin.relative_to(ROOT)),
                 "skill_pack": "runtime/skills/machine-ops/SKILL.md",
             },
         }
-        _emit(args.json, payload, [f"dry-run: {' '.join(cmd)} (bedrock_machine_installed={bm_bin is not None})"])
+        _emit(args.json, payload, [f"dry-run: {' '.join(cmd)} (siso_disk_installed={disk_bin is not None})"])
         return 0
 
-    if args.machine or passthrough:
-        if bm_bin is None:
+    if args.machine or args.capacity or passthrough:
+        if disk_bin is None:
             payload = {
                 "verb": "ops",
                 "ok": False,
-                "bedrock_machine_installed": False,
+                "siso_disk_installed": False,
                 "exit_code": 2,
                 "command": cmd,
-                "install_hint": "Install `bedrock-machine` (`siso-os/siso-ecosystem`), add it to PATH, or set SISO_BEDROCK_MACHINE_BIN.",
+                "install_hint": "Checkout Bedrock Machine (`siso-os/bedrock-machine`), put `siso-disk` on PATH, or set SISO_DISK_BIN / SISO_BEDROCK_MACHINE_REPO.",
             }
             _emit(
                 args.json,
                 payload,
                 [
-                    "siso ops: `bedrock-machine` not found on PATH or $SISO_BEDROCK_MACHINE_BIN.",
-                    "  Install: https://github.com/siso-os/siso-ecosystem",
-                    "  Local  : run `bin/siso ops` without --machine for local fleet status checks.",
+                    "siso ops: `siso-disk` not found on PATH, $SISO_DISK_BIN, or $SISO_BEDROCK_MACHINE_REPO.",
+                    "  Install: https://github.com/siso-os/bedrock-machine",
+                    "  Local  : run `bin/siso ops` without --machine/--capacity for local fleet status checks.",
                 ],
                 stream=sys.stdout if args.json else sys.stderr,
             )
             return 2
+
+        done = subprocess.run(cmd, capture_output=True, text=True)
+        parsed_capacity = None
+        if done.stdout.strip().startswith("{"):
+            try:
+                parsed_capacity = json.loads(done.stdout)
+            except json.JSONDecodeError:
+                parsed_capacity = None
+        payload = {
+            "verb": "ops",
+            "ok": done.returncode == 0,
+            "admitted": done.returncode == 0,
+            "deferred": done.returncode == 3,
+            "resolved_from": resolved_from,
+            "command": cmd,
+            "exit_code": done.returncode,
+            "capacity": parsed_capacity,
+            "stdout": done.stdout.strip(),
+            "stderr": done.stderr.strip(),
+        }
         if args.json:
-            done = subprocess.run(cmd, capture_output=True, text=True)
-            _emit(
-                True,
-                {
-                    "verb": "ops",
-                    "ok": done.returncode == 0,
-                    "command": cmd,
-                    "exit_code": done.returncode,
-                    "stdout": done.stdout,
-                    "stderr": done.stderr,
-                },
-                [],
-            )
+            _emit(True, payload, [])
             return done.returncode
-        return subprocess.run(cmd).returncode
+        if done.stdout:
+            sys.stdout.write(done.stdout)
+        if done.stderr:
+            sys.stderr.write(done.stderr)
+        return done.returncode
 
     facts_run = subprocess.run([sys.executable, str(ROOT / "bin" / "emit-site-facts.py"), "--stdout", "--native"], capture_output=True, text=True)
     facts = json.loads(facts_run.stdout) if facts_run.returncode == 0 else {}
     payload = {
         "verb": "ops",
         "ok": facts_run.returncode == 0,
-        "bedrock_machine_installed": bm_bin is not None,
+        "siso_disk_installed": disk_bin is not None,
         "fleet_tools": {
             "siso_room": room_bin.is_file(),
             "siso_route": route_bin.is_file(),
@@ -688,7 +1150,7 @@ def cmd_ops(argv: list[str]) -> int:
         "repo_counts": facts.get("counts", {}),
     }
     lines = [
-        f"siso ops · bedrock-machine={'installed' if bm_bin else 'not installed (local fleet checks active)'}",
+        f"siso ops · siso-disk={'installed' if disk_bin else 'not installed (local fleet checks active)'}",
         f"  fleet tools : siso-room={payload['fleet_tools']['siso_room']} · siso-route={payload['fleet_tools']['siso_route']} · leases={payload['fleet_tools']['leases']}",
         f"  skill pack  : {payload['skill_pack']}",
         f"  repo counts : {payload['repo_counts'].get('modules', 0)} modules · {payload['repo_counts'].get('hooks', 0)} hooks · {payload['repo_counts'].get('skill_packs', 0)} skill packs",

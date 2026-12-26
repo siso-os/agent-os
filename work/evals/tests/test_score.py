@@ -6,43 +6,164 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import score  # noqa: E402
 
-CONTRACT = json.loads((score.HERE / 'contract.json').read_text())
-JOBS = [{'id': f'job-{n:02}', 'repo': 'example/app', 'base': 'a' * 40, 'task': 'fix it', 'hidden_tests_sha256': 'b' * 64}
-        for n in range(CONTRACT['jobs'])]
+CONTRACT = json.loads((score.HERE / 'contract.json').read_text(encoding='utf-8'))
+LIVE_JOBS = score.rows(score.HERE / CONTRACT['jobs_file'])
+JOBS = [
+    {
+        'id': f'job-{n:02}',
+        'repo': 'example/app',
+        'base': f'{n:040x}',
+        'task': 'fix it',
+        'hidden_tests_sha256': f'{n + 100:064x}',
+    }
+    for n in range(CONTRACT['jobs'])
+]
+SUITE_ID = score.expected_suite_id(CONTRACT)
 
 
-def run(ours=8.0, stock=10.0, ours_fail=0, stock_fail=0):
-    return [{'job': job['id'], 'arm': arm, 'model': 'm', 'effort': 'medium', 'cost': cost, 'passed': at >= fail}
-            for at, job in enumerate(JOBS) for arm, cost, fail in (('ours', ours, ours_fail), ('stock', stock, stock_fail))]
+def make_run(ours=8.0, stock=10.0, ours_fail=0, stock_fail=0, jobs=JOBS, suite_id=SUITE_ID):
+    rows = []
+    for at, job in enumerate(jobs):
+        checkout = f'{at + 900:064x}'
+        for arm, cost, fail in (('ours', ours, ours_fail), ('stock', stock, stock_fail)):
+            rows.append(
+                {
+                    'job': job['id'],
+                    'arm': arm,
+                    'model': 'm',
+                    'effort': 'medium',
+                    'cost': cost,
+                    'passed': at >= fail,
+                    'suite_id': suite_id,
+                    'base_sha': job['base'],
+                    'test_bundle_sha256': job['hidden_tests_sha256'],
+                    'checkout_sha256': checkout,
+                }
+            )
+    return rows
 
 
 class Score(unittest.TestCase):
-    def verdict(self, results, jobs=JOBS):
-        return score.judge(CONTRACT, jobs, results)['verdict']
+    def verdict(self, results, jobs=JOBS, *, check_object=None):
+        return score.judge(CONTRACT, jobs, results, check_object=check_object)['verdict']
 
     def test_the_contract_is_the_one_we_agreed(self):
         self.assertEqual((CONTRACT['jobs'], CONTRACT['min_improvement'], set(CONTRACT['arms'])), (40, 0.20, {'ours', 'stock'}))
+        self.assertEqual(CONTRACT['status'], 'not_run')
+        self.assertEqual(CONTRACT['suite_id'], 'siso.eval-suite/2')
+        self.assertEqual(CONTRACT['provenance']['previous_suite_version'], 1)
+        self.assertEqual(len(LIVE_JOBS), 40)
+        self.assertEqual(score.job_gaps(CONTRACT, LIVE_JOBS), [])
 
     def test_exactly_20_percent_cheaper_wins_and_less_does_not(self):
-        self.assertEqual(self.verdict(run(8.0)), 'BEATS_STOCK')
-        self.assertEqual(self.verdict(run(8.1)), 'DOES_NOT_BEAT_STOCK')
+        self.assertEqual(self.verdict(make_run(8.0)), 'BEATS_STOCK')
+        self.assertEqual(self.verdict(make_run(8.1)), 'DOES_NOT_BEAT_STOCK')
 
     def test_cheap_failures_do_not_win(self):
-        self.assertEqual(self.verdict(run(ours=1.0, ours_fail=1)), 'DOES_NOT_BEAT_STOCK')
+        self.assertEqual(self.verdict(make_run(ours=1.0, ours_fail=1)), 'DOES_NOT_BEAT_STOCK')
 
     def test_failed_jobs_still_cost(self):
-        answer = score.judge(CONTRACT, JOBS, run(stock_fail=20))
+        answer = score.judge(CONTRACT, JOBS, make_run(stock_fail=20))
         self.assertEqual(answer['arms']['stock']['cost_per_passed_job'], 20.0)
+        self.assertEqual(answer['jobs_completed'], 40)
 
     def test_an_arm_that_passes_nothing_has_no_price(self):
-        self.assertEqual(self.verdict(run(ours_fail=40)), 'DOES_NOT_BEAT_STOCK')
-        self.assertEqual(self.verdict(run(stock_fail=40)), 'UNPROVEN')
+        self.assertEqual(self.verdict(make_run(ours_fail=40)), 'DOES_NOT_BEAT_STOCK')
+        self.assertEqual(self.verdict(make_run(stock_fail=40)), 'UNPROVEN')
 
-    def test_anything_missing_is_unproven(self):
-        full = run()
-        for broken in ([], full[:-1], full + full[:1], [{**full[0], 'model': 'bigger'}, *full[1:]],
-                       [{**full[0], 'cost': 0}, *full[1:]], [{**full[0], 'arm': 'other'}, *full[1:]],
-                       [{**full[0], 'job': 'job-99'}, *full[1:]]):
+    def test_live_40_jobs_score_cleanly_with_full_attribution(self):
+        res = score.judge(CONTRACT, LIVE_JOBS, make_run(ours=7.5, stock=10.0, jobs=LIVE_JOBS))
+        self.assertEqual(res['verdict'], 'BEATS_STOCK')
+        self.assertEqual(res['jobs_frozen'], 40)
+        self.assertEqual(res['jobs_completed'], 40)
+        self.assertEqual(res['suite_id'], SUITE_ID)
+        self.assertEqual(res['gaps'], [])
+
+    def test_planted_missing_object_fails_to_unproven(self):
+        full = make_run(jobs=LIVE_JOBS)
+        missing_base = LIVE_JOBS[10]['base']
+        res = score.judge(
+            CONTRACT,
+            LIVE_JOBS,
+            full,
+            check_object=lambda repo, sha: sha != missing_base,
+        )
+        self.assertEqual(res['verdict'], 'UNPROVEN')
+        self.assertTrue(any('missing or unreachable' in g for g in res['gaps']), res['gaps'])
+
+        # Row-level unverified base object flag also fails closed.
+        flagged = [{**full[0], 'base_object_verified': False}, *full[1:]]
+        self.assertEqual(self.verdict(flagged, jobs=LIVE_JOBS), 'UNPROVEN')
+
+    def test_planted_changed_test_bundle_fails_to_unproven(self):
+        full = make_run()
+        changed_ours = [{**full[0], 'test_bundle_sha256': 'f' * 64}, *full[1:]]
+        res_one = score.judge(CONTRACT, JOBS, changed_ours)
+        self.assertEqual(res_one['verdict'], 'UNPROVEN')
+        self.assertTrue(any('test_bundle_sha256' in g for g in res_one['gaps']))
+
+        # Even if both arms share a tampered test bundle hash, it does not match the frozen job hash.
+        changed_both = [
+            {**full[0], 'test_bundle_sha256': 'f' * 64},
+            {**full[1], 'test_bundle_sha256': 'f' * 64},
+            *full[2:],
+        ]
+        self.assertEqual(self.verdict(changed_both), 'UNPROVEN')
+
+    def test_planted_mismatched_base_suite_or_checkout_fails_to_unproven(self):
+        full = make_run()
+        # Mismatched base_sha on one arm and on both arms against frozen job
+        bad_base_one = [{**full[0], 'base_sha': 'e' * 40}, *full[1:]]
+        bad_base_both = [{**full[0], 'base_sha': 'e' * 40}, {**full[1], 'base_sha': 'e' * 40}, *full[2:]]
+        # Mismatched suite_id
+        bad_suite = [{**full[0], 'suite_id': 'siso.eval-suite/1'}, *full[1:]]
+        # Mismatched checkout_sha256 between arms
+        bad_checkout = [{**full[0], 'checkout_sha256': 'd' * 64}, *full[1:]]
+        # Missing attribution field
+        missing_checkout = [{k: v for k, v in full[0].items() if k != 'checkout_sha256'}, *full[1:]]
+        for label, broken in (
+            ('bad_base_one', bad_base_one),
+            ('bad_base_both', bad_base_both),
+            ('bad_suite', bad_suite),
+            ('bad_checkout', bad_checkout),
+            ('missing_checkout', missing_checkout),
+        ):
+            with self.subTest(label=label):
+                self.assertEqual(self.verdict(broken), 'UNPROVEN')
+
+    def test_planted_duplicate_arm_and_79_rows_fail_to_unproven(self):
+        full = make_run()
+        # Exactly 79 rows -> 39 complete pairs -> UNPROVEN
+        seventy_nine = full[:-1]
+        self.assertEqual(len(seventy_nine), 79)
+        res_79 = score.judge(CONTRACT, JOBS, seventy_nine)
+        self.assertEqual(res_79['verdict'], 'UNPROVEN')
+        self.assertEqual(res_79['measured_runs'], 79)
+        self.assertEqual(res_79['jobs_completed'], 39)
+
+        # Duplicate arm (81 rows) -> UNPROVEN
+        dup_81 = full + full[:1]
+        self.assertEqual(self.verdict(dup_81), 'UNPROVEN')
+
+        # Duplicate arm with 80 rows total (replacing job-39 stock with duplicate job-00 ours) -> UNPROVEN
+        dup_80 = full[:-1] + [full[0]]
+        self.assertEqual(len(dup_80), 80)
+        res_dup80 = score.judge(CONTRACT, JOBS, dup_80)
+        self.assertEqual(res_dup80['verdict'], 'UNPROVEN')
+        self.assertTrue(any('two results' in g for g in res_dup80['gaps']))
+
+    def test_anything_missing_or_malformed_is_unproven(self):
+        full = make_run()
+        for broken in (
+            [],
+            [{**full[0], 'model': 'bigger'}, *full[1:]],
+            [{**full[0], 'effort': 'high'}, *full[1:]],
+            [{**full[0], 'cost': 0}, *full[1:]],
+            [{**full[0], 'cost': float('nan')}, *full[1:]],
+            [{**full[0], 'arm': 'other'}, *full[1:]],
+            [{**full[0], 'job': 'job-99'}, *full[1:]],
+            ['not-an-object', *full[1:]],
+        ):
             self.assertEqual(self.verdict(broken), 'UNPROVEN')
         self.assertEqual(self.verdict(full, JOBS[:39]), 'UNPROVEN')
         self.assertEqual(self.verdict(full, [{**JOBS[0], 'base': 'main'}, *JOBS[1:]]), 'UNPROVEN')

@@ -196,6 +196,34 @@ class GitInventory(unittest.TestCase):
         self.assertIn("eval-evidence", run.stderr)
         self.assertEqual(run.stdout, "")
 
+    def test_incomplete_79_row_results_cannot_claim_measured_or_score(self):
+        contract = self.source.json(reader.EVALS)
+        jobs = [reader.decode(line) for line in self.source.read("work/evals/" + contract["jobs_file"]).splitlines() if line.strip()]
+        suite_id = contract["suite_id"]
+        rows = []
+        for idx, job in enumerate(jobs):
+            checkout = f"{idx + 1:064x}"
+            for arm, cost in (("ours", 7.0), ("stock", 10.0)):
+                rows.append(
+                    {
+                        "job": job["id"],
+                        "arm": arm,
+                        "model": "m",
+                        "effort": "medium",
+                        "cost": cost,
+                        "passed": True,
+                        "suite_id": suite_id,
+                        "base_sha": job["base"],
+                        "test_bundle_sha256": job["hidden_tests_sha256"],
+                        "checkout_sha256": checkout,
+                    }
+                )
+        completed, score_val, proven = reader._validate_eval_results(contract, jobs, rows[:-1])
+        self.assertEqual((completed, score_val, proven), (39, None, False))
+
+        completed_full, score_full, proven_full = reader._validate_eval_results(contract, jobs, rows)
+        self.assertEqual((completed_full, score_full, proven_full), (40, 7.0, True))
+
 
 class Gateway(unittest.TestCase):
     @staticmethod
