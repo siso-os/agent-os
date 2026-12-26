@@ -52,7 +52,7 @@ jobs:
             for q in 72 60 48; do
               ffmpeg -y -i "$src" \
                 -vf "fps=15,scale=1080:-1:flags=lanczos" \
-                -vcodec libwebp -lossless 0 -compression_level 6 -q:v "$q" -loop 0 -an \
+                -c:v libwebp_anim -lossless 0 -preset drawing -compression_level 6 -q:v "$q" -loop 0 -an \
                 "$webp"
               size=$(stat -c%s "$webp")
               echo "hero-${variant}.webp (q=${q}): ${size} bytes"
