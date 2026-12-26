@@ -39,16 +39,17 @@
       "sourceUrl": "https://x.com/theo/status/2136193755938222190",
       "effort": "medium",
       "prLabel": "COMPUTE WINS",
-      "summary": "Mine agent history for CPU/RAM/compute bottlenecks and open ranked COMPUTE WINS PRs so more agents run in parallel.",
+      "summary": "Mine agent history for single-box CPU/RAM/I/O contention and open ranked COMPUTE WINS PRs so more jobs run cleanly on fixed capacity.",
       "bricks": [
         "obj-compute-wins",
         "ev-agent-history",
+        "top-one-box",
         "top-bounded-fanout",
         "gate-no-number-no-theory",
         "con-ranked-labeled-prs"
       ],
       "playbook": [
-        "Run this mission first when fleet parallelism is constrained by host RAM, CPU contention, or runaway builds.",
+        "Run this mission first when fleet or CI parallelism is constrained by host RAM, CPU contention, or runaway builds on fixed capacity.",
         "Label every opened PR `COMPUTE WINS` at the top of the description and sort high-win, low-risk first."
       ]
     },

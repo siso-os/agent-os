@@ -25,19 +25,19 @@
     {
       "id": "obj-test-purge",
       "role": "objective",
-      "title": "Purge Flaky & Useless Unit Tests",
+      "title": "Audit Slow, Flaky & Redundant Test Fixtures",
       "domains": [
         "testing",
         "ci",
         "code-quality"
       ],
-      "summary": "Separate high-signal regression tests from slow, flaky, or tautological tests and cut suite wall time.",
-      "instruction": "Classify every test as keep, trim, or delete. Preserve tests that caught real regressions in the last 30 days or enforce invariants. Remove tests that cannot fail, restate static types, test third-party frameworks instead of app logic, or assert removed features stay removed.",
+      "summary": "Protect tests that caught real 30-day regressions or enforce invariants, fix slow fixtures, and trim only proven redundancy.",
+      "instruction": "Review every test file with measured timings and 10-run flake history. Protect tests that caught real regressions in the last 30 days or enforce invariants. Fix slow fixtures, remove duplicated setup or tautological checks only with a counterexample and proof parity, and keep full defect coverage intact.",
       "tags": [
         "tests",
         "flakes",
         "ci-time",
-        "purge",
+        "fixtures",
         "signal"
       ],
       "source": "theo-2026-12-24"
@@ -45,20 +45,20 @@
     {
       "id": "obj-ci-speed-wins",
       "role": "objective",
-      "title": "Cut CI Wall Time & Cost",
+      "title": "Cut CI Critical-Path Latency on Fixed Capacity",
       "domains": [
         "ci",
         "infra",
         "cost"
       ],
-      "summary": "Parallelize pipelines, cache incremental builds, and evaluate faster runners to cut CI wall time at least in half.",
-      "instruction": "Profile every CI job, split serial bottlenecks, parallelize independent checks, tighten caching and affected-target filters, and compare faster runner options where stock CI is the bottleneck. Aim for a 2x-4x wall-time cut.",
+      "summary": "Separate queue wait from execution on fixed capacity, eliminate repeated work, and replay arrivals to verify end-to-end speedup.",
+      "instruction": "Profile critical-path CI latency on fixed capacity before editing workflows. Separate eligible queue wait from setup and execution, remove duplicate scans and uncached repeat work, parallelize safe independent stages within slot budgets, and replay matched workloads to prove real end-to-end savings.",
       "tags": [
         "ci",
         "github-actions",
-        "parallel",
-        "caching",
-        "runners"
+        "fixed-capacity",
+        "critical-path",
+        "caching"
       ],
       "source": "theo-2026-12-24"
     },

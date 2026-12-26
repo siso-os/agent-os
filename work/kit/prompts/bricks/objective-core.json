@@ -30,14 +30,15 @@
         "perf",
         "ops"
       ],
-      "summary": "Find where agent workflows were throttled by CPU, RAM, or concurrency limits and ship fixes that unlock parallel runs.",
-      "instruction": "Find every workflow, build step, test runner, or daemon that throttled CPU, RAM, or parallel agent slots. Propose and implement concrete reductions in memory footprint, process spawns, or lock contention so more agents can run safely in parallel.",
+      "summary": "Find where agent workflows or CI jobs were throttled by single-box CPU, RAM, I/O, or slot contention and unlock safe concurrency on fixed capacity.",
+      "instruction": "Find every workflow, build step, test runner, or daemon that throttled CPU, RAM, disk I/O, or runner slots on existing hardware. Cut memory spikes, process spawns, duplicate scans, and lock contention so more work finishes cleanly in parallel on fixed capacity.",
       "tags": [
         "compute",
         "cpu",
         "ram",
         "parallelism",
-        "bottleneck"
+        "contention",
+        "single-box"
       ],
       "source": "theo-2026-12-24"
     },

@@ -1,0 +1,180 @@
+{
+  "schema": "siso.prompt-bricks/1",
+  "version": "1.0.0",
+  "pack": "ci-speed",
+  "bricks": [
+    {
+      "id": "obj-ci-queue-audit",
+      "role": "objective",
+      "title": "Account for queue wait on fixed capacity",
+      "domains": ["ci", "infra", "perf"],
+      "summary": "Account for queue wait on fixed capacity.",
+      "instruction": "Explain time from submission to the required verdict on existing capacity. Split eligibility delay, runner wait, setup, execution, teardown and publication. Rank causes by recoverable critical-path seconds. Test both burst and steady arrivals. Report only.",
+      "tags": ["queue-wait", "saturation", "fairness", "merge-train"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "obj-ci-reuse-audit",
+      "role": "objective",
+      "title": "Find repeated gates and materialization work",
+      "domains": ["ci", "testing", "perf"],
+      "summary": "Find repeated gates and materialization work.",
+      "instruction": "Trace workflows, scripts, nested commands and actual child processes to every gate. Reconcile with an independent required-check and test manifest. Find repeated work, unsafe reuse and unnecessary checkout or install copies. Report only.",
+      "tags": ["cas", "duplicate-scan", "strip-cache", "cow", "worktree"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "obj-ci-speed-loop",
+      "role": "objective",
+      "title": "Reduce time to a trustworthy verdict",
+      "domains": ["ci", "perf", "testing"],
+      "summary": "Reduce time to a trustworthy verdict.",
+      "instruction": "Use the queue and reuse audit receipts. Target the largest removable delay on fixed capacity. If authorized, isolate one reversible change per round. Keep all mandatory proofs. Treat a 90% cut as a target and calculate the reachable bound from evidence.",
+      "tags": ["ci-speed", "critical-path", "reprofile"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "ev-ci-critical-path",
+      "role": "evidence",
+      "title": "Measure elapsed time and runner use separately",
+      "domains": ["ci", "infra", "perf"],
+      "summary": "Measure elapsed time and runner use separately.",
+      "instruction": "Join every attempt by change, revision, job, lane and dependencies. Follow the last required completion backwards. Count only eligible-to-start wait on that path. Show wait / elapsed, p50, p95, sample count, retries and cancellations. Sum occupied slot-seconds separately. Missing eligibility or dependency data means unknown.",
+      "tags": ["eligible", "queue", "critical-path", "runner-seconds"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "ev-ci-batch-fill",
+      "role": "evidence",
+      "title": "Reconstruct each dispatch",
+      "domains": ["ci", "infra"],
+      "summary": "Reconstruct each dispatch.",
+      "instruction": "Record ready compatible heads, policy cap, admitted heads and exact jointly proved heads (provenTogether or equivalent). At dispatch, fill = admitted / min(cap, ready compatible). Track failed batches and split reruns separately. Compare occupied slots to effective capacity, oldest ready age and throughput by lane.",
+      "tags": ["batch-fill", "provenTogether", "merge-train", "admission"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "ev-ci-run-jobs",
+      "role": "evidence",
+      "title": "Measure CI Run & Job Queue vs Compute",
+      "domains": ["ci", "infra", "perf"],
+      "summary": "Measure run and job wait, setup, and compute from real CI event timestamps on the critical path.",
+      "instruction": "Read real CI run and job timestamps before tuning execution. Split eligible queue wait, setup, test or build compute, teardown, and result publication along the critical path. Report wait share, p50, p95, sample count, and occupied runner slot-seconds separately; never sum parallel job durations as elapsed time.",
+      "tags": ["ci-jobs", "queue-wait", "critical-path", "actions"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "ev-ci-reuse",
+      "role": "evidence",
+      "title": "Inventory content-addressed pass proofs",
+      "domains": ["ci", "testing"],
+      "summary": "Inventory content-addressed pass proofs.",
+      "instruction": "Classify each group as eligible, excluded with reason, or unknown. For repeatable groups trace pass lookup, hit, miss reason, bypass, restore time and publication. Validate inputs, tools, flags, environment, selection and trust scope. Separate dependency downloads from valid cached verdicts. Count repeated identical executions.",
+      "tags": ["cas", "pass-cache", "replay", "invalidation"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "ev-ci-double-scan",
+      "role": "evidence",
+      "title": "Match scanner invocations across jobs",
+      "domains": ["ci", "testing"],
+      "summary": "Match scanner invocations across jobs.",
+      "instruction": "Expand umbrella and sibling checks, including oxlint, ast-grep, tsc or equivalents. Match revision, binary, rule and config digests, effective flags, inputs, outputs, working directory and trust scope. Count equal repeated executions once per extra invocation. Keep partial overlaps separate and preserve every required check.",
+      "tags": ["double-scan", "oxlint", "ast-grep", "tsc", "duplicate"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "ev-ci-materialize",
+      "role": "evidence",
+      "title": "Verify actual child startup and worktree copies",
+      "domains": ["ci", "perf"],
+      "summary": "Verify actual child startup and worktree copies.",
+      "instruction": "Time checkout, install, copies and worker imports separately. On Node 22 native TypeScript, verify child hooks, persistent writable cache and warm hits across processes. Check filesystem boundaries, actual clone mode, bytes copied and write isolation. Use equivalent probes elsewhere. Mark inapplicable runtime checks explicitly.",
+      "tags": ["node22", "strip-cache", "cow", "reflink", "worktree"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "top-one-box",
+      "role": "topology",
+      "title": "Fixed-Capacity Single-Box Replay",
+      "domains": ["ci", "infra", "perf"],
+      "summary": "Optimize contention, concurrency, and batching on fixed existing capacity instead of shopping for larger runners.",
+      "instruction": "Keep runner count and machine size fixed unless capacity changes are explicitly in scope. Measure CPU, memory, disk I/O, lock contention, and occupied slots on the existing host or pool, then replay identical arrival streams to verify end-to-end delay and throughput gains without adding boxes.",
+      "tags": ["fixed-capacity", "single-box", "contention", "replay"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "gate-ci-progress",
+      "role": "gate",
+      "title": "Replay contention and loss of progress",
+      "domains": ["ci", "infra"],
+      "summary": "Replay contention and loss of progress.",
+      "instruction": "Replay the same arrivals and slots with sustained pressure. Distinguish overload from idle slots with ready work. Track superseded tickets, trunk bypasses, preemptions, lost progress and absent heartbeats. Require exact revision coverage, bounded lane delay and recovery after interruption. Never cancel a run during an audit.",
+      "tags": ["preemption", "starvation", "stale-ticket", "freeze"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "gate-ci-proof-parity",
+      "role": "gate",
+      "title": "Reject faster runs that lose proof",
+      "domains": ["ci", "testing"],
+      "summary": "Reject faster runs that lose proof.",
+      "instruction": "Reconcile expected and observed check IDs, test identities, skips, findings, verdicts and outputs. Replay seeded hits uncached. Change one input, interrupt a publisher and plant a failure. Reject stale passes, empty discovery, missing coverage and unexpected skips. Challenge each proposed deletion with a non-equivalent case.",
+      "tags": ["parity", "cold-replay", "planted-failure"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "gate-proof-parity",
+      "role": "gate",
+      "title": "Proof Parity & Non-Vacuous Replay Gate",
+      "domains": ["ci", "testing", "perf"],
+      "summary": "Require unchanged test/check coverage, verdicts, findings, and planted-fault detection before accepting any speedup.",
+      "instruction": "Compare before and after check manifests, executed test identities, skips, diagnostics, and verdicts. Replay a seeded sample with all reuse disabled and verify a planted failure is still caught. Reject any speedup that drops required coverage, hides errors, or relies on stale cached passes.",
+      "tags": ["proof-parity", "planted-fault", "cold-replay", "coverage"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "gate-ci-reprofile",
+      "role": "gate",
+      "title": "Measure again after every cut",
+      "domains": ["ci", "perf"],
+      "summary": "Measure again after every cut.",
+      "instruction": "Alternate matched before and after runs, calibrate noise with unchanged repeats, and replay identical arrivals. Require parity and improvement beyond noise. Rebuild the critical path after each accepted change. Keep the original baseline. Stop at a measured bound or two independent empty rounds. Missing data means blocked.",
+      "tags": ["ratchet", "reprofile", "noise-floor"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "con-ci-audit",
+      "role": "contract",
+      "title": "Return a read-only CI audit",
+      "domains": ["ci", "perf"],
+      "summary": "Return a read-only CI audit.",
+      "instruction": "Make no changes. Return ranked rows with evidence, observed delay, removable bound, separate slot-seconds, risk, counterexample, missing data and the smallest confirming check. Mark estimates. Keep identifiers local and share only anonymized aggregates.",
+      "tags": ["report-only", "evidence"],
+      "source": "siso-stack",
+      "conflictsWith": ["con-auto-merge-safe-wins", "con-single-pr-receipt", "con-ranked-labeled-prs", "con-ci-speed-round", "con-ci-savings"]
+    },
+    {
+      "id": "con-ci-speed-round",
+      "role": "contract",
+      "title": "Record one speed decision per round",
+      "domains": ["ci", "perf"],
+      "summary": "Record one speed decision per round.",
+      "instruction": "Show immediate p50 and p95 change, estimated 30-day elapsed and runner hours separately, and low, medium or high risk. Include parity, uncertainty, rollback, cumulative change, next bottleneck and stop reason. Record neutral and failed rounds. No new capacity or publishing without scope.",
+      "tags": ["scorecard", "risk", "receipt"],
+      "source": "siso-stack",
+      "conflictsWith": ["con-auto-merge-safe-wins", "con-report-only-audit", "con-ci-audit"]
+    },
+    {
+      "id": "con-ci-savings",
+      "role": "contract",
+      "title": "CI Critical-Path & 30-Day Capacity Scorecard",
+      "domains": ["ci", "perf", "cost"],
+      "summary": "Report measured critical-path p50/p95 deltas, separate 30-day elapsed and runner hours, risk, counterexample, and rollback.",
+      "instruction": "Lead with measured original, previous, and current critical-path p50/p95 and wait share. Report projected 30-day elapsed hours and runner hours separately with sample size and assumptions. Include low, medium, or high risk, one counterexample, parity proof, and rollback steps. Make no unmeasured multiplier claims.",
+      "tags": ["ci-savings", "scorecard", "30-day-hours", "risk"],
+      "source": "siso-stack",
+      "conflictsWith": ["con-report-only-audit", "con-ci-audit"]
+    }
+  ]
+}

@@ -159,3 +159,48 @@ test('catalog verification distinguishes duplicate brick IDs from invalid roles'
     { code: 'BAD_ROLE', where: 'brick:second', msg: 'invalid role unknown' },
   ])
 })
+
+test('planted mutations: --drop, conflict, and short-budget truncation cannot strip required gates', () => {
+  // 1. Dropping a mission's required gate is refused.
+  assert.throws(
+    () => composePrompt(catalog, { missions: ['perf-run'], dropBricks: ['gate-no-number-no-theory'] }),
+    { message: 'refusing --drop that would strip required gate "gate-no-number-no-theory"' },
+  )
+
+  // 2. A later brick declaring conflictsWith a required gate is refused.
+  const hostile = catalogOf(
+    [...catalog.bricks, brick('con-override-gate', 'contract', { conflictsWith: ['gate-no-number-no-theory'] })],
+    [...catalog.missions],
+  )
+  assert.throws(
+    () => composePrompt(hostile, { missions: ['perf-run'], bricks: ['con-override-gate'] }),
+    { message: 'refusing conflict with "con-override-gate" that would strip required gate "gate-no-number-no-theory"' },
+  )
+
+  // 3. Tight budget trims non-gate body while preserving Hard Walls first and required gates intact.
+  const paddedObj = brick('obj-big', 'objective', { instruction: 'context '.repeat(220) })
+  const shortGate = brick('gate-must-hold', 'gate', { instruction: 'Verify every planted fault fails.' })
+  const tightCat = catalogOf([paddedObj, shortGate], [mission('tight', ['obj-big', 'gate-must-hold'])])
+  const trimmed = composePrompt(tightCat, { missions: ['tight'], walls: ['Fixed capacity only'], maxChars: 800 })
+  assert.equal(trimmed.truncated, true)
+  assert.ok(trimmed.chars <= 800)
+  assert.ok(trimmed.prompt.indexOf('## Hard Walls') < trimmed.prompt.indexOf('## Verification & Falsifier Gate'))
+  assert.ok(trimmed.prompt.includes('Fixed capacity only'))
+  assert.ok(trimmed.prompt.includes('Verify every planted fault fails.'))
+
+  // 4. Budget too small to retain required gates is refused fail-closed.
+  const bigGateA = brick('gate-a', 'gate', { instruction: 'a'.repeat(390) })
+  const bigGateB = brick('gate-b', 'gate', { instruction: 'b'.repeat(390) })
+  const heavyGateCat = catalogOf([brick('obj-x', 'objective'), bigGateA, bigGateB], [mission('heavy', ['obj-x', 'gate-a', 'gate-b'])])
+  assert.throws(
+    () => composePrompt(heavyGateCat, { missions: ['heavy'], walls: ['Never skip checks'], maxChars: 800 }),
+    /refusing truncation to 800 chars: would strip required gate/,
+  )
+
+  // 5. Offline composition with empty spellbook dir stays deterministic with zero world hints.
+  const offlineDir = mkDir()
+  const a = composePrompt(tightCat, { missions: ['tight'], withWorld: true, env: { SISO_WORLD_SPELLBOOK_DIR: offlineDir } })
+  const b = composePrompt(tightCat, { missions: ['tight'], withWorld: true, env: { SISO_WORLD_SPELLBOOK_DIR: offlineDir } })
+  assert.deepEqual(a.worldHints, [])
+  assert.equal(a.promptSha256, b.promptSha256)
+})
