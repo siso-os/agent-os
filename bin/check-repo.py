@@ -113,6 +113,117 @@ def copies(root, files, layers):
             yield f"copies: {base} belongs only at {home}; found {', '.join(found) or 'none'}"
 
 
+NATIVE_MANIFEST = 'fleet/native/native.manifest.json'
+
+
+def _resolve_manifest_rel(root, manifest_rel, rel_path, manifest_root=None):
+    """Resolve a manifest-declared relative path within root, returning (rel_posix, error)."""
+    if not isinstance(rel_path, str) or not rel_path.strip():
+        return None, 'empty path'
+    raw = Path(rel_path)
+    if raw.is_absolute():
+        return None, f'absolute path {rel_path!r} is not allowed'
+    root_res = root.resolve()
+    manifest_dir = Path(manifest_rel).parent
+    if manifest_root:
+        candidates = [(manifest_dir / manifest_root / raw)]
+    else:
+        direct = manifest_dir / raw
+        parent = manifest_dir.parent / raw
+        if manifest_dir.name == 'native':
+            candidates = [direct, parent]
+        else:
+            candidates = [direct, parent]
+
+    resolved_rels = []
+    for cand in candidates:
+        norm = os.path.normpath(cand.as_posix())
+        if norm.startswith('..') or norm == '.':
+            return None, f'path {rel_path!r} escapes repository root'
+        full = (root / norm).resolve()
+        try:
+            rel_out = full.relative_to(root_res).as_posix()
+        except ValueError:
+            return None, f'path {rel_path!r} escapes repository root'
+        resolved_rels.append(rel_out)
+        if full.is_file():
+            return rel_out, None
+    # Prefer parent-relative path when manifest lives in native/ (matches siso_native.resolve_manifest_path)
+    expected = resolved_rels[-1] if (not manifest_root and manifest_dir.name == 'native' and len(resolved_rels) > 1) else resolved_rels[0]
+    return expected, None
+
+
+def native_manifest(root, files, _):
+    file_set = set(files)
+    if NATIVE_MANIFEST not in file_set:
+        if any(name.startswith('fleet/native/') for name in files):
+            yield f'native: {NATIVE_MANIFEST} is missing'
+        return
+
+    try:
+        data = json.loads((root / NATIVE_MANIFEST).read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError) as exc:
+        yield f'native: {NATIVE_MANIFEST} is unreadable or invalid JSON ({exc})'
+        return
+
+    tools = data.get('tools') if isinstance(data, dict) else None
+    if not isinstance(tools, list):
+        yield f'native: {NATIVE_MANIFEST} must contain a tools list'
+        return
+
+    manifest_root = data.get('root') if isinstance(data.get('root'), str) else None
+    seen_ids = set()
+    for idx, entry in enumerate(tools):
+        if not isinstance(entry, dict):
+            yield f'native: tools[{idx}] must be an object'
+            continue
+        tid = entry.get('id')
+        if not isinstance(tid, str) or not tid.strip():
+            yield f'native: tools[{idx}] is missing a valid id'
+            continue
+        if tid in seen_ids:
+            yield f'native: duplicate tool id {tid!r}'
+            continue
+        seen_ids.add(tid)
+
+        availability = entry.get('availability')
+        external_flag = entry.get('external')
+        if availability is not None and availability not in ('local', 'external'):
+            yield f'native: {tid} has invalid availability {availability!r}'
+            continue
+        if external_flag is True and availability == 'local':
+            yield f'native: {tid} cannot be marked both local and external'
+            continue
+
+        is_external = (availability == 'external') or (external_flag is True)
+        if is_external:
+            if entry.get('src'):
+                yield f"native: {tid} is external and must not declare local src {entry['src']!r}"
+            continue
+
+        src = entry.get('src')
+        if not isinstance(src, str) or not src.strip():
+            yield f'native: {tid} is local and must declare src'
+            continue
+
+        rel_src, err = _resolve_manifest_rel(root, NATIVE_MANIFEST, src, manifest_root)
+        if err:
+            yield f'native: {tid} has invalid src ({err})'
+            continue
+        if rel_src not in file_set or not (root / rel_src).is_file():
+            yield f'native: {tid} declares local src {src!r} ({rel_src}) which does not exist in tree'
+            continue
+        if entry.get('lang') == 'cargo' and not rel_src.endswith('/Cargo.toml') and rel_src != 'Cargo.toml':
+            yield f'native: {tid} has lang=cargo but src {src!r} is not a Cargo.toml manifest'
+
+        for dep in entry.get('deps', []):
+            rel_dep, dep_err = _resolve_manifest_rel(root, NATIVE_MANIFEST, dep, manifest_root)
+            if dep_err:
+                yield f'native: {tid} has invalid dep ({dep_err})'
+            elif rel_dep not in file_set or not (root / rel_dep).is_file():
+                yield f'native: {tid} declares dep {dep!r} ({rel_dep}) which does not exist in tree'
+
+
 def private(root, files, _):
     for name in files:
         if name == 'bin/check-repo.py':  # the rules themselves
@@ -130,7 +241,7 @@ def private(root, files, _):
                 yield f'private: {name} holds a {kind} split into pieces'
 
 
-CHECKS = (layout, sources, edges, copies, private)
+CHECKS = (layout, sources, edges, copies, native_manifest, private)
 
 
 def problems(root):

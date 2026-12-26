@@ -1,16 +1,19 @@
 """Offline Agent OS inventory. Read tracked data, never run a candidate's code."""
 from __future__ import annotations
 
+import argparse
 import ast
 from collections import Counter
 from hashlib import sha256
 import http.client
 import io
 import json
+import math
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 
 ID = "agent-os"
@@ -175,24 +178,167 @@ def cli_tables(tree):
     return verbs, parts
 
 
+EVAL_SHA1 = re.compile(r"^[0-9a-f]{40}$")
+EVAL_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+EVAL_REPO = re.compile(r"^(?:siso-os|example)/[a-z0-9][a-z0-9._-]{0,62}$")
+EVAL_ROW_KEYS = frozenset({
+    "job", "arm", "model", "effort", "cost", "passed",
+    "suite_id", "base_sha", "test_bundle_sha256", "checkout_sha256",
+})
+
+
+def _validate_eval_results(contract, job_rows, result_rows):
+    """Derive completed pairs and score strictly from attributed, paired two-arm results."""
+    arm_names = list(contract.get("arms", {}).keys())
+    target = int(contract["jobs"])
+    suite_id = str(contract.get("suite_id") or contract["schema"])
+    job_by_id = {row["id"]: row for row in job_rows}
+
+    seen = {}
+    bad_jobs = set()
+    has_gap = len(result_rows) != target * len(arm_names)
+
+    for row in result_rows:
+        if not isinstance(row, dict) or not (EVAL_ROW_KEYS <= row.keys()):
+            has_gap = True
+            if isinstance(row, dict) and isinstance(row.get("job"), str):
+                bad_jobs.add(row["job"])
+            continue
+        job_id = str(row["job"])
+        arm = row["arm"]
+        cost = row["cost"]
+        if (
+            arm not in contract["arms"]
+            or type(row["passed"]) is not bool
+            or type(cost) not in (int, float)
+            or not math.isfinite(cost)
+            or cost <= 0
+            or not isinstance(row["model"], str) or not row["model"].strip()
+            or not isinstance(row["effort"], str) or not row["effort"].strip()
+            or row["suite_id"] != suite_id
+            or not EVAL_SHA1.fullmatch(str(row["base_sha"]))
+            or not EVAL_SHA256.fullmatch(str(row["test_bundle_sha256"]))
+            or not EVAL_SHA256.fullmatch(str(row["checkout_sha256"]))
+            or row.get("base_object_verified") is False
+            or row.get("object_exists") is False
+            or (job_id, arm) in seen
+        ):
+            has_gap = True
+            bad_jobs.add(job_id)
+            continue
+        seen[job_id, arm] = row
+
+    if any(job_id not in job_by_id for job_id, _ in seen):
+        has_gap = True
+
+    validated_pairs = 0
+    for job_id, spec in job_by_id.items():
+        pair = [seen.get((job_id, arm)) for arm in arm_names]
+        if None in pair:
+            has_gap = True
+            continue
+        if (
+            job_id in bad_jobs
+            or any(r["base_sha"] != spec["base"] for r in pair)
+            or any(r["test_bundle_sha256"] != spec["hidden_tests_sha256"] for r in pair)
+            or len({(r["model"], r["effort"], r["suite_id"], r["base_sha"],
+                     r["test_bundle_sha256"], r["checkout_sha256"]) for r in pair}) != 1
+        ):
+            has_gap = True
+            continue
+        validated_pairs += 1
+
+    if has_gap or validated_pairs != target:
+        return validated_pairs, None, False
+
+    arms = {}
+    for arm in arm_names:
+        mine = [seen[job_id, arm] for job_id in job_by_id]
+        cost = sum(r["cost"] for r in mine)
+        passed = sum(1 for r in mine if r["passed"])
+        if passed == 0:
+            return validated_pairs, None, False
+        arms[arm] = cost / passed
+    return validated_pairs, round(arms["ours"], 4), True
+
+
 def eval_receipt(tree):
     contract = tree.json(EVALS)
     jobs = tree.read("work/evals/" + contract["jobs_file"])
-    frozen = [decode(line)["id"] for line in jobs.splitlines() if line.strip()]
+    job_rows = [decode(line) for line in jobs.splitlines() if line.strip()]
+    frozen = [row["id"] for row in job_rows]
     target = contract["jobs"]
     require(len(frozen) == len(set(frozen)) == target > 0, "eval-suite")
-    # A suite definition is not a scored run. No result receipt is tracked here.
-    require(contract["status"] == "not_run" and contract.get("jobs_completed", 0) == 0
-            and contract.get("score") is None and contract.get("value") is None, "eval-evidence")
+    for row in job_rows:
+        require(
+            EVAL_REPO.fullmatch(str(row.get("repo", "")))
+            and EVAL_SHA1.fullmatch(str(row.get("base", "")))
+            and EVAL_SHA256.fullmatch(str(row.get("hidden_tests_sha256", ""))),
+            "eval-suite",
+        )
+
+    results_name = contract.get("results_file")
+    results_rel = ("work/evals/" + results_name) if isinstance(results_name, str) and results_name.strip() else None
+    has_tracked_results = results_rel is not None and results_rel in tree.files
+
+    if not has_tracked_results:
+        # A suite definition is not a scored run. No validated result receipt is tracked here.
+        require(contract["status"] == "not_run" and contract.get("jobs_completed", 0) == 0
+                and contract.get("score") is None and contract.get("value") is None, "eval-evidence")
+        return {
+            "status": "PENDING",
+            "site_status": "pending",
+            "contract_schema": contract["schema"],
+            "contract_status": "not_run",
+            "jobs_completed": 0,
+            "jobs_frozen": len(frozen),
+            "jobs_target": target,
+            "score": None,
+            "results_receipt": None,
+            "results_sha256": None,
+            "measured_at": None,
+            "min_improvement_pct": round(contract["min_improvement"] * 100),
+            "summary": f"PENDING (0/{target} run yet)",
+        }
+
+    raw_results = tree.read(results_rel)
+    result_rows = [decode(line) for line in raw_results.splitlines() if line.strip()]
+    completed, derived_score, proven = _validate_eval_results(contract, job_rows, result_rows)
+    measured_at = contract.get("measured_at")
+    has_measured_at = isinstance(measured_at, str) and bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", measured_at))
+    if not proven or not has_measured_at:
+        require(contract.get("status") != "measured"
+                and contract.get("score") is None and contract.get("value") is None, "eval-evidence")
+        return {
+            "status": "PENDING",
+            "site_status": "pending",
+            "contract_schema": contract["schema"],
+            "contract_status": "incomplete" if result_rows else "not_run",
+            "jobs_completed": completed,
+            "jobs_frozen": len(frozen),
+            "jobs_target": target,
+            "score": None,
+            "results_receipt": None,
+            "results_sha256": None,
+            "measured_at": None,
+            "min_improvement_pct": round(contract["min_improvement"] * 100),
+            "summary": f"PENDING ({completed}/{target} validated)",
+        }
+
     return {
-        "status": "PENDING",
+        "status": "MEASURED",
+        "site_status": "measured",
         "contract_schema": contract["schema"],
-        "contract_status": contract["status"],
-        "jobs_completed": 0,
+        "contract_status": "measured",
+        "jobs_completed": completed,
         "jobs_frozen": len(frozen),
         "jobs_target": target,
+        "score": derived_score,
+        "results_receipt": results_rel,
+        "results_sha256": digest(raw_results),
+        "measured_at": measured_at,
         "min_improvement_pct": round(contract["min_improvement"] * 100),
-        "summary": f"PENDING (0/{target} run yet)",
+        "summary": f"MEASURED ({completed}/{target} validated)",
     }
 
 
@@ -405,9 +551,9 @@ def collect(tree):
                     "evidence": ref("bin/check-repo.py")}],
         "benchmarks": [{"id": "evals", "argv": ["python3", "-B", "work/evals/score.py"],
                         "unit": "cost-per-passed-job", "direction": "lower",
-                        "receipt": None, "maxAgeDays": 14, "evidence": ref(EVALS)}],
+                        "receipt": ev["results_receipt"], "maxAgeDays": 14, "evidence": ref(EVALS)}],
         "receipts": {"evals": {"status": ev["contract_status"], "jobs_completed": ev["jobs_completed"],
-                                "jobs_target": ev["jobs_target"], "score": None}},
+                                "jobs_target": ev["jobs_target"], "score": ev["score"]}},
         "outputs": list(OUTPUTS),
     }
     inspection["counts"] = {**counts_for(inspection), "tests.discovered": counts["test_files"],
@@ -419,6 +565,7 @@ def collect(tree):
         validate(example)
     validate(inspection, tree)
     # Native historical figures lack pinned measurement receipts. They are not v2 results.
+    measured_ok = ev["site_status"] == "measured" and ev["score"] is not None
     facts = {
         "schema": "siso.site-facts/2", "id": ID, "domain": ID,
         "inputsSha256": inspection["inputsSha256"], "inventorySha256": digest(encode(inspection)),
@@ -427,9 +574,12 @@ def collect(tree):
         "counts": [{"id": name, "value": value, "rule": name,
                     "evidence": ref("ECOSYSTEM.json", f"/inspection/counts/{name}")}
                    for name, value in sorted(inspection["counts"].items())],
-        "results": [{"id": "evals", "status": "pending", "unit": "cost-per-passed-job",
-                     "value": None, "receipt": None, "sha256": None, "measuredInputsSha256": None,
-                     "measuredAt": None, "evidence": ref(EVALS, "/status")}],
+        "results": [{"id": "evals", "status": ev["site_status"], "unit": "cost-per-passed-job",
+                     "value": ev["score"] if measured_ok else None,
+                     "receipt": ev["results_receipt"] if measured_ok else None,
+                     "sha256": ev["results_sha256"] if measured_ok else None,
+                     "measuredInputsSha256": inspection["inputsSha256"] if measured_ok else None,
+                     "measuredAt": ev.get("measured_at") if measured_ok else None, "evidence": ref(EVALS, "/status")}],
     }
     outputs = {"AGENTS.md": boot, "README.md": readme, "site-facts.json": encode(facts),
                "ECOSYSTEM.json": encode({"schema": "siso.ecosystem/1", "inspection": inspection})}
@@ -605,3 +755,38 @@ def inspect(root, *, ref=None, gateway=False):
         code = max(code, gateway_code)
     return {"schema": "siso.inspect/1", "complete": code == 0, "status": ("verified", "failed", "incomplete")[code],
             "repos": [row], "gateway": observation}, code
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", default=Path(__file__).resolve().parents[1], type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--write", action="store_true", help="regenerate all four tracked inspection outputs")
+    mode.add_argument("--check", action="store_true", help="verify all four tracked outputs byte for byte")
+    args = parser.parse_args(argv)
+    try:
+        tree = Tree(args.root)
+        facts, outputs = collect(tree)
+        if args.check:
+            problems = drift(tree, outputs)
+            if problems:
+                print(*problems, "Run python3 bin/inspect_ecosystem.py --write to refresh.", sep="\n", file=sys.stderr)
+                return 1
+        else:
+            for path in OUTPUTS:
+                if tree.files.get(path) != outputs[path]:
+                    (args.root / path).write_bytes(outputs[path])
+        counts = facts["counts"]
+        print(f"inspect-ecosystem: {'OK' if args.check else 'wrote'} ({len(outputs)} outputs, "
+              f"{counts['tracked_files']} files, {counts['cli_verbs']} verbs, evals={facts['evals_status']})")
+        return 0
+    except InspectionError as exc:
+        print(f"inspect-ecosystem: {exc}", file=sys.stderr)
+        return exc.exit_code
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, SyntaxError, OSError):
+        print("inspect-ecosystem: invalid tracked input", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

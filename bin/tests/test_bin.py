@@ -97,6 +97,73 @@ class CheckRepo(unittest.TestCase):
     def test_the_log_never_repeats_what_it_found(self):
         self.assertNotIn('realname', '\n'.join(self.found(files={'docs/a.md': '/home/%s/x' % 'realname'})))
 
+    def test_native_manifest_real_repo_passes_and_classifies_external_crates(self):
+        manifest_path = REPO / 'fleet' / 'native' / 'native.manifest.json'
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        by_id = {entry['id']: entry for entry in manifest['tools']}
+
+        # Real local Cargo crate exists and stays local
+        room = by_id['siso-room-fast']
+        self.assertEqual(room.get('availability'), 'local')
+        self.assertFalse(room.get('external', False))
+        self.assertEqual(room.get('src'), 'rust/siso-room-fast/Cargo.toml')
+        self.assertTrue((REPO / 'fleet' / room['src']).is_file())
+
+        # Crates outside this public repo are classified honestly as external with no bogus local src
+        for ext_id in ('siso-codegraphd', 'siso-history'):
+            entry = by_id[ext_id]
+            self.assertEqual(entry.get('availability'), 'external', ext_id)
+            self.assertTrue(entry.get('external'), ext_id)
+            self.assertNotIn('src', entry, ext_id)
+
+        # Deterministic native_manifest check passes cleanly on the real repository
+        files = check.files_of(REPO)
+        self.assertEqual(list(check.native_manifest(REPO, files, {})), [])
+
+    def test_native_manifest_rejects_missing_local_cargo_manifest_and_bogus_external_src(self):
+        # Valid local Cargo crate + honest external entry pass cleanly
+        good_manifest = json.dumps({
+            'schema_version': 1,
+            'tools': [
+                {'id': 'local-crate', 'availability': 'local', 'lang': 'cargo', 'src': 'rust/local-crate/Cargo.toml'},
+                {'id': 'ext-crate', 'availability': 'external', 'external': True, 'lang': 'cargo'},
+            ],
+        })
+        self.assertEqual(
+            self.found(files={
+                'fleet/native/native.manifest.json': good_manifest,
+                'fleet/rust/local-crate/Cargo.toml': '[package]\nname = "local-crate"\nversion = "0.1.0"\n',
+            }),
+            [],
+        )
+
+        # Planted missing local Cargo manifest fails closed
+        missing_cargo = json.dumps({
+            'schema_version': 1,
+            'tools': [
+                {'id': 'ghost-crate', 'availability': 'local', 'lang': 'cargo', 'src': 'rust/ghost-crate/Cargo.toml'},
+            ],
+        })
+        self.assertCaught({'fleet/native/native.manifest.json': missing_cargo}, 'native')
+
+        # Planted missing local C11 source fails closed
+        missing_c = json.dumps({
+            'schema_version': 1,
+            'tools': [
+                {'id': 'ghost-c', 'availability': 'local', 'lang': 'c11', 'src': 'native/ghost.c'},
+            ],
+        })
+        self.assertCaught({'fleet/native/native.manifest.json': missing_c}, 'native')
+
+        # Planted external entry that still claims a local src fails closed
+        bogus_external = json.dumps({
+            'schema_version': 1,
+            'tools': [
+                {'id': 'ext-with-src', 'availability': 'external', 'external': True, 'lang': 'cargo', 'src': 'rust/ghost/Cargo.toml'},
+            ],
+        })
+        self.assertCaught({'fleet/native/native.manifest.json': bogus_external}, 'native')
+
 
 class AgentOs(unittest.TestCase):
     def test_every_part_is_there(self):

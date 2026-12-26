@@ -3,6 +3,7 @@
   "tools": [
     {
       "id": "siso-proc-probe",
+      "availability": "local",
       "lang": "c11",
       "src": "native/siso_proc_probe.c",
       "os": ["linux", "darwin"],
@@ -13,6 +14,7 @@
     },
     {
       "id": "siso-diet-hook",
+      "availability": "local",
       "lang": "rust",
       "src": "native/siso_diet_hook.rs",
       "os": ["linux", "darwin"],
@@ -24,6 +26,7 @@
     },
     {
       "id": "siso-spill",
+      "availability": "local",
       "lang": "rust",
       "src": "native/siso_spill.rs",
       "os": ["linux", "darwin"],
@@ -35,6 +38,7 @@
     },
     {
       "id": "laptop-cap-guard",
+      "availability": "local",
       "lang": "c11",
       "src": "native/laptop_cap_guard.c",
       "os": ["linux"],
@@ -45,6 +49,7 @@
     },
     {
       "id": "mini-storm-guard",
+      "availability": "local",
       "lang": "c11",
       "src": "native/mini_storm_guard.c",
       "os": ["linux", "darwin"],
@@ -55,6 +60,7 @@
     },
     {
       "id": "quiet-pass",
+      "availability": "local",
       "lang": "rust",
       "src": "native/quiet_pass.rs",
       "os": ["linux", "darwin"],
@@ -66,6 +72,7 @@
     },
     {
       "id": "siso-room-fast",
+      "availability": "local",
       "lang": "cargo",
       "src": "rust/siso-room-fast/Cargo.toml",
       "os": ["linux", "darwin"],
@@ -77,25 +84,28 @@
     },
     {
       "id": "siso-history",
+      "availability": "external",
+      "external": true,
       "lang": "cargo",
-      "src": "rust/siso-history/Cargo.toml",
       "os": ["linux", "darwin"],
       "flags": [],
       "deps": [],
       "smoke_args": ["--version"],
       "timeout_s": 900,
-      "description": "find and asked of agent-history."
+      "description": "Externally supplied native binary for agent-history find and asked (crate lives outside this public repo)."
     },
     {
       "id": "siso-codegraphd",
+      "availability": "external",
+      "external": true,
       "lang": "cargo",
-      "src": "rust/siso-codegraphd/Cargo.toml",
       "os": ["linux", "darwin"],
       "flags": [],
       "deps": [],
       "smoke_args": ["--version"],
       "timeout_s": 900,
-      "description": "find, callers, blast, slice and status of siso-codegraph, and its MCP server."
+      "fallback": "bin/siso-codegraph.py",
+      "description": "Externally supplied Rust daemon for siso-codegraph; launchers fall back to Python when absent."
     }
   ]
 }

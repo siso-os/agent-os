@@ -766,6 +766,10 @@ def resolve_manifest_path(manifest_path: Path, rel_or_abs: str, manifest_root: s
     return cand_direct
 
 
+def is_external_entry(entry: dict[str, Any]) -> bool:
+    return entry.get("availability") == "external" or entry.get("external") is True
+
+
 def load_manifest(manifest_path: str | os.PathLike[str]) -> dict[str, Any]:
     path = Path(manifest_path)
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -796,6 +800,17 @@ def prewarm_manifest(
     for entry in data["tools"]:
         tid = entry["id"]
         if wanted is not None and tid not in wanted:
+            continue
+        if is_external_entry(entry):
+            skipped.append(tid)
+            existing = resolve_bin(tid)
+            results[tid] = {
+                "status": "skipped_external",
+                "path": existing,
+                "ms": 0.0,
+                "cached": existing is not None,
+                "error": None,
+            }
             continue
         os_list = entry.get("os")
         if os_list and cur_os not in os_list:

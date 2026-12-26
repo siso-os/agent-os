@@ -18,6 +18,7 @@ from siso_native.siso_native import (  # noqa: E402
     _ensure_native_detail,
     doctor,
     gc_cache,
+    is_external_entry,
     load_manifest,
     platform_os,
     prewarm_manifest,
@@ -44,6 +45,11 @@ def _resolve_from_manifest(tool_id: str, manifest_path: Path) -> dict | None:
     for entry in data["tools"]:
         if entry.get("id") != tool_id:
             continue
+        if is_external_entry(entry):
+            raise RuntimeError(
+                f"tool {tool_id!r} is externally supplied (no local source in manifest); "
+                "install the external binary or use its fallback"
+            )
         os_list = entry.get("os")
         if os_list and cur_os not in os_list:
             raise RuntimeError(f"tool {tool_id!r} is not supported on {cur_os} (supported: {os_list})")
@@ -131,7 +137,7 @@ def _cmd_prewarm(args: argparse.Namespace) -> int:
             if status == "ok":
                 tag = "cached" if info["cached"] else "built"
                 print(f"  [ok/{tag}] {tid} ({info['ms']:.1f} ms) -> {info['path']}")
-            elif status in ("skipped_os", "disabled"):
+            elif status in ("skipped_os", "skipped_external", "disabled"):
                 print(f"  [{status}] {tid}")
             else:
                 print(f"  [FAIL] {tid}: {info['error']}", file=sys.stderr)

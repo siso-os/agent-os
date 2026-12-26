@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // siso-mcp-gateway: single loopback-only Streamable HTTP gateway multiplexing N agent sessions onto 1 backend per MCP server.
-// Supports 8 lazy backends (codegraph, control, token-factory, library, ui-bank, ui-hub, spells, social), a <250-token 2-tool /mcp/siso facade
-// (siso_ask + siso_act) for eager-loading seats, backward-compatible /mcp/<backend> routes, automatic >2 KB CAS spill, and
-// numbers-only IDEA-034 metering.
+// Supports 11 lazy backends (codegraph, control, token-factory, library, ui-bank, ui-hub, spells, social, bedrock, tasks, site-kit),
+// a <250-token 2-tool /mcp/siso facade (siso_ask + siso_act), a <=450-token 3-tool /mcp/code-mode v2 door (siso_search + siso_exec + siso_act),
+// backward-compatible /mcp/<backend> routes, automatic >2 KB CAS spill, and numbers-only IDEA-034 metering.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
@@ -10,6 +10,13 @@ import { createServer } from 'node:http';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { parseArgs } from 'node:util';
+import {
+  CODE_MODE_SCHEMA_MAX_BYTES,
+  CODE_MODE_SCHEMA_MAX_TOKENS,
+  buildCodeModeTools,
+  checkStaysAccess,
+  createCodeModeHandler,
+} from './siso-gateway-codemode.mjs';
 import { errorKind, releaseHead } from './siso-gateway-meter.mjs';
 
 const DEFAULT_HOST = '127.0.0.1';
@@ -20,6 +27,7 @@ const MAX_BODY_BYTES = 4 * 1024 * 1024;
 export const SPILL_THRESHOLD_BYTES = 2_000;
 export const SPILL_MAX_SUMMARY_BYTES = 1_600;
 export const FACADE_SCHEMA_MAX_BYTES = 1_000;
+export { CODE_MODE_SCHEMA_MAX_BYTES, CODE_MODE_SCHEMA_MAX_TOKENS, buildCodeModeTools };
 export const CANONICAL_BACKENDS = Object.freeze([
   'codegraph',
   'control',
@@ -29,10 +37,13 @@ export const CANONICAL_BACKENDS = Object.freeze([
   'ui-hub',
   'spells',
   'social',
+  'bedrock',
+  'tasks',
+  'site-kit',
 ]);
 
 // Tools known to mutate state, claim leases, write logs, or trigger compute/fanout; siso_ask directs callers to siso_act.
-const ACT_ONLY_TOOLS = new Set([
+export const ACT_ONLY_TOOLS = new Set([
   'lease_claim',
   'lease_release',
   'friction_report',
@@ -69,6 +80,21 @@ const ACT_ONLY_TOOLS = new Set([
   'block_work',
   'triage_work',
   'data_put',
+  'bedrock_adopt',
+  'bedrock_ship',
+  'bedrock_release',
+  'bedrock_sync',
+  'bedrock_fix',
+  'bedrock_init',
+  'uihub_take',
+  'uihub_promote',
+  'uihub_mark',
+  'sitekit_emit',
+  'sitekit_deploy',
+  'sitekit_publish',
+  'site_kit_emit',
+  'site_kit_deploy',
+  'site_kit_publish',
 ]);
 
 function isPlainObject(v) {
@@ -184,6 +210,29 @@ export function defaultBackends(home = homedir()) {
       },
       timeoutMs: 60_000,
     },
+    bedrock: {
+      ...resolveCommandSpec([
+        { kind: 'bin', path: join(localBin, 'siso-bedrock-mcp') },
+        { kind: 'node', path: join(projects, 'siso-ecosystem', 'bin', 'siso-bedrock-mcp.ts') },
+        { kind: 'node', path: join(projects, 'bedrock', 'bin', 'siso-bedrock-mcp.ts') },
+      ], nodeBin),
+      timeoutMs: 60_000,
+    },
+    tasks: {
+      ...resolveCommandSpec([
+        { kind: 'bin', path: join(localBin, 'siso-tasks-mcp') },
+        { kind: 'node', path: join(projects, 'siso-task-os', 'bin', 'task-os.mjs'), args: ['mcp'] },
+        { kind: 'node', path: join(projects, 'agent-os', 'work', 'task-os', 'bin', 'task-os.mjs'), args: ['mcp'] },
+      ], nodeBin),
+      timeoutMs: 30_000,
+    },
+    'site-kit': {
+      ...resolveCommandSpec([
+        { kind: 'bin', path: join(localBin, 'siso-site-kit-mcp') },
+        { kind: 'node', path: join(projects, 'site-kit', 'bin', 'site-kit-mcp.mjs') },
+      ], nodeBin),
+      timeoutMs: 30_000,
+    },
   };
 }
 
@@ -248,6 +297,7 @@ export function buildFacadeTools(backendNames = CANONICAL_BACKENDS) {
 }
 
 export const FACADE_TOOLS = Object.freeze(buildFacadeTools(CANONICAL_BACKENDS));
+export const CODE_MODE_TOOLS = Object.freeze(buildCodeModeTools(CANONICAL_BACKENDS));
 
 export function truncateUtf8(str, maxBytes) {
   if (maxBytes <= 0) return '';
@@ -723,14 +773,16 @@ export function createGateway({
   stateDir = defaultStateDir(),
   spillThresholdBytes = SPILL_THRESHOLD_BYTES,
   spillMaxSummaryBytes = SPILL_MAX_SUMMARY_BYTES,
+  modelTier = undefined,
+  resolveSpacePolicy = null,
 } = {}) {
   if (host !== '127.0.0.1' && host !== '::1' && host !== 'localhost') {
     throw new Error(`refusing non-loopback bind host "${host}"`);
   }
   const pool = new Map();
   for (const [name, spec] of Object.entries(backends)) {
-    if (name === 'siso') {
-      throw new Error('backend name "siso" is reserved for the /mcp/siso facade');
+    if (name === 'siso' || name === 'code-mode') {
+      throw new Error(`backend name "${name}" is reserved for gateway facade routes`);
     }
     pool.set(name, new StdioBackend(name, spec, idleTimeoutMs));
   }
@@ -928,6 +980,18 @@ export function createGateway({
     }
 
     const isDiscovery = name === 'siso_ask' && (!toolName || toolName === 'list' || toolName === 'tools/list' || wantDescribe);
+    if (!isDiscovery) {
+      const staysCheck = await checkStaysAccess({
+        backend: backendName,
+        tool: toolName,
+        args: toolArgs,
+        configuredTier: modelTier,
+        resolveSpacePolicy,
+      });
+      if (!staysCheck.allowed) {
+        return refuse(staysCheck.errorKind, staysCheck.message);
+      }
+    }
     const backendRpc = isDiscovery
       ? { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }
       : { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: toolName, arguments: toolArgs } };
@@ -1048,6 +1112,27 @@ export function createGateway({
     return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${String(method)}` } };
   }
 
+  const {
+    codeModeTools,
+    codeModeSchemaBytes,
+    handleCodeModeRpc,
+  } = createCodeModeHandler({
+    pool,
+    installed,
+    actOnlyTools: ACT_ONLY_TOOLS,
+    timeoutMs,
+    stateDir,
+    spillThresholdBytes,
+    spillMaxSummaryBytes,
+    modelTier,
+    resolveSpacePolicy,
+    applySpillGuard,
+    normalizeToMcpResult,
+    mcpToolError,
+    recordMeter,
+    errorKind,
+  });
+
   const readBody = (req) => new Promise((resolve, reject) => {
     const chunks = [];
     let bytes = 0;
@@ -1087,6 +1172,11 @@ export function createGateway({
           tools: facadeTools.length,
           schemaBytes: facadeSchemaBytes,
         },
+        codeMode: {
+          route: '/mcp/code-mode',
+          tools: codeModeTools.length,
+          schemaBytes: codeModeSchemaBytes,
+        },
         spill: {
           thresholdBytes: spillThresholdBytes,
           maxSummaryBytes: spillMaxSummaryBytes,
@@ -1100,13 +1190,14 @@ export function createGateway({
     const match = /^\/mcp\/([a-z0-9_-]+)$/u.exec(url.pathname);
     if (!match) {
       res.writeHead(404, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ error: 'unknown route; expected /health, /mcp/siso, or /mcp/<backend>' }));
+      res.end(JSON.stringify({ error: 'unknown route; expected /health, /mcp/siso, /mcp/code-mode, or /mcp/<backend>' }));
       return;
     }
     const routeName = match[1];
     const isFacade = routeName === 'siso';
-    const backend = isFacade ? null : pool.get(routeName);
-    if (!isFacade && !backend) {
+    const isCodeMode = routeName === 'code-mode';
+    const backend = (isFacade || isCodeMode) ? null : pool.get(routeName);
+    if (!isFacade && !isCodeMode && !backend) {
       res.writeHead(404, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ error: `unknown backend "${routeName}"` }));
       return;
@@ -1140,7 +1231,9 @@ export function createGateway({
     try {
       const dispatch = isFacade
         ? (item) => handleFacadeRpc(item)
-        : (item) => handleDirectRpc(routeName, backend, item);
+        : isCodeMode
+          ? (item) => handleCodeModeRpc(item)
+          : (item) => handleDirectRpc(routeName, backend, item);
       if (Array.isArray(payload)) {
         const results = (await Promise.all(payload.map(dispatch))).filter((x) => x !== null);
         if (results.length === 0) {
@@ -1176,6 +1269,8 @@ export function createGateway({
     server,
     facadeTools,
     facadeSchemaBytes,
+    codeModeTools,
+    codeModeSchemaBytes,
     async listen() {
       await new Promise((resolve, reject) => {
         server.once('error', reject);
@@ -1221,7 +1316,7 @@ if (import.meta.main) {
   const gw = createGateway({ backends, host, port, stateDir });
   const boundPort = await gw.listen();
   const avail = [...gw.pool.entries()].map(([k, b]) => `${k}${b.isAvailable() ? '' : '(absent)'}`).join(', ');
-  process.stdout.write(`siso-mcp-gateway listening on http://${host}:${boundPort} (/mcp/siso [${gw.facadeSchemaBytes}B]; backends: ${avail})\n`);
+  process.stdout.write(`siso-mcp-gateway listening on http://${host}:${boundPort} (/mcp/siso [${gw.facadeSchemaBytes}B], /mcp/code-mode [${gw.codeModeSchemaBytes}B]; backends: ${avail})\n`);
   const stop = async (code = 0) => {
     await gw.close();
     process.exit(code);
