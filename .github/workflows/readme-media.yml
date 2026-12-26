@@ -74,6 +74,8 @@ jobs:
           retention-days: 30
       - name: Publish animated WebP assets to orphan media branch
         if: github.ref == 'refs/heads/main'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           work=$(mktemp -d)
