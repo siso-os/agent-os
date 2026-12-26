@@ -1,0 +1,143 @@
+{
+  "schema_version": 1,
+  "name": "siso-agent-hooks",
+  "version": "0.1.0",
+  "runtime": {
+    "command": "node",
+    "minimum_version": 20
+  },
+  "hooks": [
+    {
+      "id": "agent-state",
+      "file": "hooks/agent-state.mjs",
+      "description": "Record privacy-reduced lifecycle state for operator surfaces."
+    },
+    {
+      "id": "checkpoint",
+      "file": "hooks/checkpoint.mjs",
+      "description": "Write a metadata-only recovery checkpoint before compaction."
+    },
+    {
+      "id": "context-guard",
+      "file": "hooks/context-guard.mjs",
+      "description": "Warn when the active transcript crosses a configurable size threshold."
+    },
+    {
+      "id": "safety-guard",
+      "file": "hooks/safety-guard.mjs",
+      "description": "Deny destructive broad-target shell and Git operations and T3 work on another house's plan; send queued T3 messages at once; keep pinned threads from linking PRs or settling."
+    },
+    {
+      "id": "skill-events",
+      "file": "hooks/skill-events.mjs",
+      "description": "Append privacy-reduced skill invocation telemetry."
+    },
+    {
+      "id": "verify-stop",
+      "file": "hooks/verify-stop.mjs",
+      "description": "Require a post-mutation verification command before a completion claim."
+    },
+    {
+      "id": "verification-state",
+      "file": "hooks/verification-state.mjs",
+      "description": "Track successful mutations and verification commands from stable tool lifecycle events."
+    },
+    {
+      "id": "pending-stop",
+      "file": "hooks/pending-stop.mjs",
+      "description": "Block ending a turn while this session's own background command or PR is still open (loop limit 3). Delegates never block: T3 wakes the thread when one ends. A final reply may not ask the reader to run a command, and a pinned thread woken by another agent closes in 60 words."
+    },
+    {
+      "id": "ralph-loop",
+      "file": "hooks/ralph-loop.mjs",
+      "description": "Deprecated: replaced by siso-os/siso-ecosystem packages/compound/stop-gate.ts (siso-compound stop-check --hook). Removed from the default claude Stop profile; kept only for compatibility. Opt-in: only acts when .claude/ralph/scratchpad.md exists."
+    },
+    {
+      "id": "advisor",
+      "file": "hooks/advisor.mjs",
+      "description": "Advisor (ported from Cursor's advisor plugin, MIT © Cursor): after edits, ask once per batch for the pre-completion advisor consult and log each consult. Opt-in: only acts when .claude/advisor/state.json is enabled."
+    },
+    {
+      "id": "continual-learning",
+      "file": "hooks/continual-learning.mjs",
+      "description": "Continual learning (ported from Cursor's continual-learning plugin, MIT © Cursor): every N turns and minutes, ask for a memory update. Ruled by Agent Zero, 16 Nov: never wired. A turn counter must not edit AGENTS.md (one writer per place; transcripts are local state). A lesson goes to the seat's .agents/agents/<seat>/lessons/, and a correction worth keeping becomes a check (a lint, a test or a hook), not another rules line."
+    }
+  ],
+  "profiles": {
+    "claude": {
+      "target": ".claude/settings.json",
+      "events": {
+        "SessionStart": [
+          { "hook": "agent-state", "args": ["idle"] }
+        ],
+        "UserPromptSubmit": [
+          { "hook": "agent-state", "args": ["working"] }
+        ],
+        "PreToolUse": [
+          { "hook": "safety-guard", "matcher": "Bash", "timeout": 10 },
+          { "hook": "safety-guard", "matcher": "^mcp__t3-code__(delegate_task|t3_thread_launch|create_threads|t3_thread_configure|t3_thread_send|t3_thread_organize|link_pull_requests?)$", "timeout": 10 },
+          { "hook": "context-guard", "matcher": "Bash|Read|Edit|Write|Agent|Task", "timeout": 10 }
+        ],
+        "PostToolUse": [
+          { "hook": "skill-events", "matcher": "Skill", "async": true },
+          { "hook": "verification-state", "matcher": "Bash|Edit|Write|MultiEdit|apply_patch|exec|exec_command|functions\\.exec", "timeout": 10 },
+          { "hook": "pending-stop", "args": ["mark"], "matcher": "^(Bash|BashOutput|TaskOutput|KillShell|KillBash|TaskStop|mcp__t3-code__delegate_task|mcp__t3-code__task_status|mcp__t3-code__task_cancel|mcp__t3-code__t3_thread_wait|mcp__t3-code__watch_pull_request)$", "timeout": 10 },
+          { "hook": "advisor", "args": ["mark"], "matcher": "Edit|Write|MultiEdit|NotebookEdit", "timeout": 10 }
+        ],
+        "PreCompact": [
+          { "hook": "checkpoint", "timeout": 10 }
+        ],
+        "Stop": [
+          { "hook": "verify-stop", "timeout": 10 },
+          { "hook": "agent-state", "args": ["idle"], "async": true },
+          { "hook": "pending-stop", "args": ["stop"], "timeout": 10 },
+          { "hook": "advisor", "args": ["stop"], "timeout": 10 }
+        ],
+        "SessionEnd": [
+          { "hook": "agent-state", "args": ["released"], "async": true }
+        ],
+        "SubagentStart": [
+          { "hook": "agent-state", "args": ["subagent-start"], "async": true }
+        ],
+        "SubagentStop": [
+          { "hook": "agent-state", "args": ["subagent-stop"], "async": true },
+          { "hook": "advisor", "args": ["record"], "matcher": "advisor-subagent", "timeout": 10 }
+        ]
+      }
+    },
+    "codex": {
+      "target": ".codex/hooks.json",
+      "events": {
+        "SessionStart": [
+          { "hook": "agent-state", "args": ["idle"], "async": true }
+        ],
+        "UserPromptSubmit": [
+          { "hook": "agent-state", "args": ["working"], "async": true }
+        ],
+        "PreToolUse": [
+          { "hook": "safety-guard", "timeout": 10 },
+          { "hook": "context-guard", "timeout": 10 }
+        ],
+        "PostToolUse": [
+          { "hook": "verification-state", "matcher": "Bash|Edit|Write|apply_patch|exec|exec_command|functions\\.exec", "timeout": 10 }
+        ],
+        "Stop": [
+          { "hook": "verify-stop", "timeout": 10 },
+          { "hook": "agent-state", "args": ["idle"] }
+        ],
+        "PreCompact": [
+          { "hook": "checkpoint", "timeout": 10 }
+        ]
+      }
+    }
+  },
+  "excluded_state": [
+    "credentials and provider keys",
+    "prompt and response bodies",
+    "raw transcripts",
+    "personal memory and lessons",
+    "Herdr socket addresses and private topology",
+    "project-specific hooks",
+    "generated telemetry databases"
+  ]
+}

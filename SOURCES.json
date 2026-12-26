@@ -1,0 +1,146 @@
+{
+  "schema": "siso.sources/1",
+  "about": "Every codebase joined into this repo, at the exact commit it was copied from on 2026-12-26. Personal names, home paths and private hosts were replaced on the way in, so files can differ from their source.",
+  "sources": [
+    {
+      "name": "siso-agent-hooks",
+      "path": "runtime/hooks",
+      "repo": "https://github.com/siso-os/siso-agent-hooks",
+      "commit": "05c61f44fbc96674a1aa60328244b572a42aaf65",
+      "date": "2026-12-25",
+      "license": "MIT",
+      "left_out": [
+        ".github/",
+        "CLAUDE.md"
+      ]
+    },
+    {
+      "name": "siso-session-intelligence",
+      "path": "runtime/sessions",
+      "repo": "https://github.com/siso-os/siso-session-intelligence",
+      "commit": "69058ab99c29a697e1ebaf307a787846f1a41086",
+      "date": "2026-12-25",
+      "license": "MIT",
+      "left_out": [
+        ".github/",
+        "CLAUDE.md",
+        "reports/"
+      ]
+    },
+    {
+      "name": "siso-voice",
+      "path": "runtime/voice",
+      "repo": "https://github.com/siso-os/siso-voice",
+      "commit": "d48ce4da9773a7f8747e0d37b67bd797bec4fece",
+      "date": "2026-12-26",
+      "license": "MIT",
+      "left_out": [
+        ".github/",
+        "CLAUDE.md",
+        "website/"
+      ]
+    },
+    {
+      "name": "siso-agent-integrations",
+      "path": "runtime/integrations",
+      "repo": "https://github.com/siso-os/siso-agent-integrations",
+      "commit": "d9bd65000011899f92d296238629ad2da50b316c",
+      "date": "2026-12-26",
+      "license": "MIT",
+      "left_out": [
+        ".github/",
+        "CLAUDE.md",
+        "packages/codex-claude-adapter/evidence/",
+        "packages/codex-claude-adapter/HANDOFF.md",
+        "packages/codex-claude-adapter/profiles/bifrost_catalog.fable-entries.json (holds OpenAI's own prompt text)",
+        "workstation/.tmp-smoke.mjs"
+      ]
+    },
+    {
+      "name": "siso-fleet",
+      "path": "fleet",
+      "repo": "https://github.com/siso-os/siso-fleet",
+      "commit": "7c0203bba555dfc4e8b8d25a751d80df1627feee",
+      "date": "2026-12-25",
+      "license": "MIT",
+      "left_out": [
+        ".github/",
+        "CLAUDE.md"
+      ]
+    },
+    {
+      "name": "siso-agent-stack",
+      "path": "work/kit",
+      "repo": "https://github.com/siso-os/siso-agent-stack",
+      "commit": "b53efb07e7a33d2b30e7c2ce2eaaaab108ecc3da",
+      "date": "2026-12-26",
+      "license": "MIT",
+      "left_out": [
+        ".github/",
+        "CLAUDE.md"
+      ]
+    },
+    {
+      "name": "siso-task-os",
+      "path": "work/task-os",
+      "repo": "https://github.com/siso-os/siso-task-os",
+      "commit": "3b1b6ee782414db30f43ff2035e01de48d961e8d",
+      "date": "2026-12-26",
+      "license": "MIT",
+      "left_out": [
+        ".github/",
+        "CLAUDE.md",
+        "site/"
+      ]
+    },
+    {
+      "name": "siso-token-lifetime",
+      "path": "work/token-meter",
+      "repo": "https://github.com/siso-os/siso-token-lifetime",
+      "commit": "ead382ed4c0868ad5cc9cc0f64d7fa263a283b20",
+      "date": "2026-12-25",
+      "license": "MIT",
+      "left_out": [
+        ".github/",
+        "CLAUDE.md",
+        "site/",
+        "assets/banner.webp"
+      ]
+    },
+    {
+      "name": "siso-lander",
+      "path": "work/lander",
+      "repo": "private monorepo, published here first by its owner",
+      "commit": "c1f25060ded7f25a22d4a49a57ac285052c776ad",
+      "date": "2026-12-26",
+      "license": "MIT",
+      "left_out": [
+        "built-in rules naming our own repos"
+      ],
+      "files": [
+        "bin/ship",
+        "bin/siso-lander",
+        "bin/private-guard",
+        "bin/lander/",
+        "bin/tests/test_ship_lander.py"
+      ]
+    }
+  ],
+  "original": [
+    {
+      "path": "work/evals",
+      "what": "the 40-job contract and its scorer, written here"
+    }
+  ],
+  "external": [
+    {
+      "name": "t3code",
+      "repo": "https://github.com/pingdotgg/t3code",
+      "commit": "680152e27b2a961686389ca69a1557cbb2c55f08",
+      "date": "2026-10-21",
+      "license": "MIT",
+      "vendored": false,
+      "why": "The cockpit. It stays upstream; this is the upstream commit our build is based on."
+    }
+  ]
+}

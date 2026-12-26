@@ -1,0 +1,71 @@
+# Session intelligence
+
+Evidence-backed learning from agent sessions, without publishing the sessions.
+
+The tool reads a Claude or Codex JSONL file only when you name it explicitly. It
+normalizes the provider envelope, redacts sensitive material before persistence,
+classifies useful moments into durable dimensions, scores importance, and exposes
+local recall. It is offline and dependency-free.
+
+<!-- siso-bigger:start siso-session-intelligence. Written by bigger.py from bigger.json in SISO's platform repo. Edit it there, not here. -->
+## The bigger picture
+
+<a href="https://www.sisolabs.space/ecosystem/zoom/#siso-session-intelligence"><picture><source media="(max-width: 600px)" srcset="https://www.sisolabs.space/ecosystem/zoom/siso-session-intelligence-phone.svg"><img src="https://www.sisolabs.space/ecosystem/zoom/siso-session-intelligence.svg" width="820" alt="A slow zoom out from Session Intelligence, to the part of SISO it belongs to, to all seven parts, to every kind of business."></picture></a>
+
+Agents are going to run a lot of the world's businesses. They'll need software that's right, tools they can trust, and somewhere to look things up. We build those parts, in the open where we can, and each one makes the others better. The aim: any business says how it works, and gets a system of its own.
+
+| | Session Intelligence |
+|---|---|
+| **Where it fits** | One of seven tools in Agent Kit, which makes the agents good. |
+| **Today** | Reads an agent's work log, takes out the private parts, and keeps the lessons where the next agent can find them. |
+| **At 100 times the size** | Thousands of agents finish their day, and by morning every one of them knows what the others found out. |
+| **The impossible job** | No agent ever starts from nothing again. |
+
+The last two rows are where we're heading, not what it does yet. [See how all the parts fit together](https://www.sisolabs.space/ecosystem/).
+<!-- siso-bigger:end -->
+
+## Quick start
+
+```sh
+./script/bootstrap
+./bin/siso-session-intelligence --db ./session-intelligence.db ingest \
+  --provider claude --input /path/to/session.jsonl
+./bin/siso-session-intelligence --db ./session-intelligence.db stats
+./bin/siso-session-intelligence --db ./session-intelligence.db recall "architecture"
+```
+
+Codex sessions use `--provider codex`. Re-running the same file is idempotent.
+
+## What is stored
+
+- Stable hashes for the source and session, never their absolute paths.
+- Provider, role, timestamp, and a bounded redacted summary.
+- Typed insights such as goals, decisions, failures, wins, intentions, tasks,
+  friction, and ideas.
+- A redacted evidence excerpt, recurrence count, and deterministic importance.
+
+Raw transcript records, tool payloads, credentials, email addresses, and personal
+home paths are not persisted. The SQLite database and exports are ignored by Git.
+
+## Commands
+
+```text
+ingest   Normalize, redact, classify, and append one JSONL session
+recall   Search ranked insights with their evidence references
+stats    Show event and insight counts
+export   Emit the privacy-reduced insight registry as JSON
+```
+
+Architecture and extraction reasoning are in
+[`docs/ARCHITECTURE.html`](docs/ARCHITECTURE.html). The machine-readable source
+disposition is [`MIGRATION-MAP.json`](MIGRATION-MAP.json).
+
+## License
+
+MIT. See [`LICENSE`](LICENSE).
+
+<!-- siso-os:ask -->
+---
+
+Want this set up for your business? [Talk to us](https://www.sisolabs.space/book-demo/?for=software&from=siso-session-intelligence)
+<!-- /siso-os:ask -->

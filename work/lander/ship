@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+"""ship: submit a change and exit. See work/lander/README.md."""
+import sys
+
+from lander.submit import main
+
+sys.exit(main())

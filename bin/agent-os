@@ -1,0 +1,41 @@
+#!/usr/bin/env python3
+"""agent-os <part> [arguments]: start one part of this repo. With no part, list them. It only starts things; the code is in the folders."""
+import os
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+PARTS = {  # name: (command, what it does)
+    'ship': (['work/lander/ship'], 'submit a change and exit'),
+    'lander': (['work/lander/siso-lander'], 'land queued changes, with no model'),
+    'budget': (['python3', 'work/lander/lander/budget.py'], 'should this worker session hand over now?'),
+    'lease': (['fleet/bin/siso-lease-plane'], 'reserve files before you edit them'),
+    'room': (['fleet/bin/siso-room'], 'is there room for one more heavy job?'),
+    'route': (['fleet/bin/siso-route'], 'check a job before it starts and when it comes back'),
+    'codegraph': (['fleet/bin/siso-codegraph'], 'find symbols, callers and the tests a change can break'),
+    'tasks': (['node', 'work/task-os/bin/task-os.mjs'], 'the work that people and agents dropped'),
+    'tokens': (['node', 'work/token-meter/bin/token-lifetime.mjs'], 'tokens spent, per machine and project'),
+    'hooks': (['node', 'runtime/hooks/bin/siso-hooks.mjs'], 'install and verify the lifecycle hooks'),
+    'sessions': (['runtime/sessions/bin/siso-session-intelligence'], 'read saved sessions, with private text removed'),
+    'kit': (['node', 'work/kit/bin/siso-install.ts'], 'install the skills, or check them'),
+    'evals': (['python3', 'work/evals/score.py'], 'do we beat the stock tool? The 40-job verdict'),
+    'check': (['python3', 'bin/check-repo.py'], 'is this repo still what it says it is?'),
+}
+
+
+def main(argv):
+    if not argv or argv[0] in ('-h', '--help', 'help'):
+        print('usage: agent-os <part> [arguments]\n')
+        print('\n'.join(f'  {name:<10} {about:<58} {command[-1]}' for name, (command, about) in PARTS.items()))
+        return 0
+    if argv[0] not in PARTS:
+        print(f"agent-os: no part called {argv[0]!r}. Parts: {', '.join(PARTS)}", file=sys.stderr)
+        return 2
+    command = PARTS[argv[0]][0]
+    command = [*command[:-1], str(ROOT / command[-1]), *argv[1:]]
+    sys.stdout.flush()
+    os.execvp(command[0], command)
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,15 @@
+{
+  "schema": "siso.layers/1",
+  "about": "Each folder may use only the folders in its mayImport list. bin/check-repo.py fails the build on any other edge.",
+  "maxTopLevelFolders": 6,
+  "shipsToClients": false,
+  "layers": [
+    { "folder": "runtime", "order": 0, "mayImport": [] },
+    { "folder": "fleet", "order": 1, "mayImport": ["runtime"] },
+    { "folder": "work", "order": 2, "mayImport": ["runtime", "fleet"] },
+    { "folder": "bin", "order": 3, "mayImport": ["runtime", "fleet", "work"] },
+    { "folder": "docs", "order": null, "mayImport": [] },
+    { "folder": "_archive", "order": null, "mayImport": [], "importForbidden": true }
+  ],
+  "singleCopy": { "leases.py": "fleet/tools/control_plane/leases.py" }
+}

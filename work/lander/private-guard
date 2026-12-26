@@ -1,0 +1,28 @@
+#!/bin/sh
+# private-guard <range>: refuse a change that puts private files on main. Nobody's approval is needed or asked:
+# the message says how to fix it, and gitleaks reads every added line for keys.
+# Private: secrets/ .credentials/ personal/ and *.env, at any depth. These pass: taking a file out (git keeps the old
+# copy), an example (.env.example, .sample, .template), and source code in a folder that happens to be called secrets.
+range=${1:?range}
+files=$(python3 - "$range" <<'PY'
+import re, subprocess, sys
+rows = iter(subprocess.check_output(['git', 'diff', '--name-status', '-z', '--no-renames', sys.argv[1]]).decode().rstrip('\0').split('\0'))
+private = re.compile(r'(^|/)(secrets|\.credentials|personal)/|(^|/)[^/]*\.env$|(^|/)\.env(\.[^/]*)?$')
+example = re.compile(r'(^|/)\.env[^/]*\.(example|sample|template)$')
+code = re.compile(r'(^|/)secrets/([^/]+/)*[^/]+\.(ts|tsx|js|jsx|mjs|cjs|py|rs|go|sh|sql|css)$')
+walled = re.compile(r'(^|/)(\.credentials|personal)/')
+for status in rows:
+    if not status:
+        continue
+    path = next(rows)
+    if status == 'D' or not private.search(path):
+        continue
+    if walled.search(path) or not (example.search(path) or code.search(path)):
+        print(path)
+PY
+) || exit 2
+[ -z "$files" ] && exit 0
+echo "private-guard: REFUSED, these look like private files:" >&2
+echo "$files" | sed 's/^/  /' >&2
+echo "Fix: keep the values in the vault and commit an .env.example. A file with no secret in it gets a name that says so (settings.conf)." >&2
+exit 1

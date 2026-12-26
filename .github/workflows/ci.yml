@@ -1,0 +1,110 @@
+# Free GitHub machines only. A public repo runs strangers' pull requests: no self-hosted runner, no secret, no privileged trigger.
+name: ci
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  TZ: UTC
+  PYTHONDONTWRITEBYTECODE: '1'
+jobs:
+  repo:   # the layout, the sources, the boundaries, private data and the lander
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.14'
+      - name: Layout, sources, import edges, single copies, private data
+        run: python3 bin/check-repo.py
+      - name: The checker catches planted damage
+        run: python3 -m unittest bin/tests/test_bin.py
+      - name: Install gitleaks
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/bin" && tar xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP/bin" gitleaks
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Secrets, whole tree
+        run: gitleaks detect --no-git --source . --redact --no-banner
+      - name: Lander, at least 50 tests, none skipped
+        run: |
+          python3 -m unittest work/lander/tests/test_ship_lander.py 2>&1 | tee "$RUNNER_TEMP/lander.log"
+          grep -qE '^Ran (5[0-9]|[6-9][0-9]|[0-9]{3,}) tests' "$RUNNER_TEMP/lander.log"
+          grep -qx 'OK' "$RUNNER_TEMP/lander.log"   # a skipped test would make it "OK (skipped=1)"
+      - name: Evals scorer
+        run: python3 -m unittest work/evals/tests/test_score.py
+  parts:   # each part's own tests, side by side
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { part: runtime/hooks, run: npm test && npm run verify }
+          - { part: runtime/sessions, run: sh script/test }
+          - { part: runtime/integrations, run: npm test }
+          - { part: work/task-os, run: npm test }
+          - { part: work/token-meter, run: npm test }
+          - { part: work/kit, run: npm run verify }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.18'
+      - name: ${{ matrix.part }}
+        working-directory: ${{ matrix.part }}
+        run: ${{ matrix.run }}
+  fleet:   # every fleet suite; its runner fails on a test file nothing runs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.18'
+      - run: command -v rg || { sudo apt-get update -qq && sudo apt-get install -yqq ripgrep; }
+      - name: bin/ci-run
+        working-directory: fleet
+        env:
+          SISO_OVERLAY: '0'
+          TMPDIR: /dev/shm   # some file checks need tmpfs
+        run: bin/ci-run
+  fleet-rust:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RUSTUP_TOOLCHAIN: 1.97.1
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - name: Every crate under fleet/rust
+        run: |
+          for crate in fleet/rust/*/Cargo.toml; do cargo test --locked --manifest-path "$crate"; done
+  voice:   # macOS only: types, tests, plists and shell scripts
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - run: make -C runtime/voice check

@@ -1,0 +1,71 @@
+# Voice
+
+Hold a key, talk, and your words are typed wherever your cursor is. SISO Voice is fast dictation for macOS on Groq Whisper,
+with Apple's on-device recognizer as backup. It is how we talk to our agents all day.
+
+It is built on [FreeFlow](https://github.com/zachlatta/freeflow) by Zach Latta (MIT), with the talk-back idea from
+[voicemode](https://github.com/mbailey/voicemode) (MIT). More on [the website](https://www.sisolabs.space/voice/).
+
+<!-- siso-bigger:start siso-voice. Written by bigger.py from bigger.json in SISO's platform repo. Edit it there, not here. -->
+## The bigger picture
+
+<a href="https://www.sisolabs.space/ecosystem/zoom/#siso-voice"><picture><source media="(max-width: 600px)" srcset="https://www.sisolabs.space/ecosystem/zoom/siso-voice-phone.svg"><img src="https://www.sisolabs.space/ecosystem/zoom/siso-voice.svg" width="820" alt="A slow zoom out from Voice, to the part of SISO it belongs to, to all seven parts, to every kind of business."></picture></a>
+
+Agents are going to run a lot of the world's businesses. They'll need software that's right, tools they can trust, and somewhere to look things up. We build those parts, in the open where we can, and each one makes the others better. The aim: any business says how it works, and gets a system of its own.
+
+| | Voice |
+|---|---|
+| **Where it fits** | One of eight tools in Agent Kit, which makes the agents good. |
+| **Today** | Hold a key on your Mac and talk. Your words are typed wherever your cursor is. |
+| **At 100 times the size** | Any language, on any device, straight to the agent that can do the job. |
+| **The impossible job** | You say what your business needs, and it gets done. No software to learn. |
+
+The last two rows are where we're heading, not what it does yet. [See how all the parts fit together](https://www.sisolabs.space/ecosystem/).
+<!-- siso-bigger:end -->
+
+## Install
+
+You need macOS 13 or later, the Xcode command line tools (`xcode-select --install`) and a free Groq API key from
+[console.groq.com/keys](https://console.groq.com/keys). It takes about five minutes.
+
+1. **Make a signing certificate, once.** macOS ties the microphone and accessibility permissions to the app's signature, so
+   SISO Voice is signed with a stable local certificate instead of an ad-hoc one. Open Keychain Access, then
+   Keychain Access > Certificate Assistant > Create a Certificate. Name it `SISO Voice Dev Local`, set Identity Type to
+   Self Signed Root and Certificate Type to Code Signing, and create it.
+2. **Build and install:**
+   ```bash
+   git clone https://github.com/siso-os/siso-voice.git
+   cd siso-voice
+   ./install-standalone.sh
+   ```
+   This builds `SISO Voice.app`, puts it in `/Applications` and starts it at login.
+3. **Set it up:** open SISO Voice, paste your Groq key, and allow the microphone and accessibility when macOS asks.
+
+## Use it
+
+- Hold `Fn` and talk; let go and the text is pasted into the field you are in.
+- Or tap `Right Option` to start and stop.
+- Both shortcuts can be changed in settings.
+
+## Features
+
+- **Context-aware cleanup:** it reads nearby app context so names, terms and phrases are spelled right in email, terminals
+  and docs.
+- **Custom vocabulary:** add names, jargon and project words it should keep as you say them.
+- **Edit mode:** highlight text and say what to do with it ("make this shorter", "turn this into bullets").
+- **Any OpenAI-compatible provider:** Groq by default, or your own model and API URL in settings.
+
+## Privacy
+
+There is no SISO Voice server. The only data that leaves your Mac is the API calls to the transcription and model provider
+you configure.
+
+## Licence
+
+MIT, as FreeFlow. See [LICENSE](LICENSE).
+
+<!-- siso-os:ask -->
+---
+
+Want this set up for your business? [Talk to us](https://www.sisolabs.space/book-demo/?for=software&from=siso-voice)
+<!-- /siso-os:ask -->

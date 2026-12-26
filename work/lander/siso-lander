@@ -1,0 +1,7 @@
+#!/usr/bin/env python3
+"""siso-lander: land queued changes with no model. See work/lander/README.md."""
+import sys
+
+from lander.reconcile import main
+
+sys.exit(main())

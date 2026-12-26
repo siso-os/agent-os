@@ -1,0 +1,14 @@
+{
+  "schema": "siso.beat-stock/1",
+  "status": "not_run",
+  "claim": "Our setup finishes the same jobs for at least 20% less than the stock tool.",
+  "jobs": 40,
+  "jobs_file": "jobs.jsonl",
+  "arms": { "ours": "the stock tool with Agent OS switched on", "stock": "the stock tool as it installs, nothing of ours" },
+  "same_in_both_arms": ["model", "effort", "starting commit", "job text"],
+  "metric": "total cost of every attempt in the arm, divided by the jobs it passed",
+  "passed_means": "the hidden tests pass on a clean checkout; the agent never sees them",
+  "min_improvement": 0.20,
+  "partner_metric": "jobs passed: ours must pass at least as many as stock",
+  "if_it_fails": "delete the parts that do not help, then run again on new jobs"
+}

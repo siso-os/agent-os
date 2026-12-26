@@ -1,0 +1,11 @@
+# agent-os: start here
+
+The factory: tools for running many coding agents. It never goes on a client's production box ([ADR-0001](docs/decisions/ADR-0001-agent-os-boundary.md)).
+
+- **First check, on every change:** `python3 bin/check-repo.py`. Then run the tests of the part you touched; `.github/workflows/ci.yml` lists each command.
+- **Where things go:** `layers.json`. `runtime` uses nothing, `fleet` may use `runtime`, `work` may use both, and `bin` only starts things. Never add a seventh top-level folder.
+- **Retired code** goes to `_archive/` with a line in its README. Nothing imports from there.
+- **One copy.** Leases live in `fleet/tools/control_plane/leases.py`. Don't write a second one.
+- **This repo is public.** No home paths, private hosts or addresses, chat ids, client or personal names, and no keys, not even split in two to get past a scanner. Fixtures use made-up names and `example.com`.
+- **The 120,000-token cap is for `worker` sessions.** A session a person talks in is measured and never told to stop (`work/lander/lander/budget.py`).
+- **No claim without a measurement.** "Beats stock" stays UNPROVEN until `work/evals/score.py` says otherwise on 40 frozen jobs.
