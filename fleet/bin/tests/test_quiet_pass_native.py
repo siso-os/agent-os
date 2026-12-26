@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 NATIVE_SRC = ROOT / "native" / "quiet_pass.rs"
 WRAPPER = ROOT / "bin" / "quiet-pass"
 SISO_RUN = ROOT / "bin" / "siso-run"
-DIET_ROUTER = ROOT / "kit" / "hooks" / "hooks" / "diet-router.mjs"
+DIET_ROUTER = ROOT.parent / "runtime" / "hooks" / "hooks" / "diet-router.mjs"
 
 # Reuse canonical fixtures from test_quiet_pass.py so parity never drifts.
 _qp_test_loader = importlib.machinery.SourceFileLoader(
