@@ -4,6 +4,17 @@ import { dirname, join, resolve } from 'node:path'
 import { RECEIPT_SCHEMA, type Outcome, type PromptsCatalog } from './prompt-os-types.ts'
 import { isRecord, tryParseJson } from './parse-json.ts'
 
+export const EVIDENCE_REF_SCHEMA = 'siso.prompt-evidence-ref/1'
+const SHA256_RE = /^[0-9a-f]{64}$/i
+
+export interface PromptEvidenceRef {
+  readonly schema: typeof EVIDENCE_REF_SCHEMA
+  readonly kind: string
+  readonly id: string
+  readonly path?: string | undefined
+  readonly sha256?: string | undefined
+}
+
 export interface PromptReceipt {
   readonly schema: typeof RECEIPT_SCHEMA
   readonly timestamp: string
@@ -17,6 +28,7 @@ export interface PromptReceipt {
   readonly metricAfter: string | null
   readonly delta: string | null
   readonly baselineCompared: boolean
+  readonly evidenceRef?: PromptEvidenceRef | undefined
 }
 
 export interface LeaderboardRow {
@@ -34,6 +46,31 @@ export interface LeaderboardRow {
   readonly latestDelta: string | null
 }
 
+function normalizeEvidenceRef(raw: unknown): PromptEvidenceRef {
+  if (!isRecord(raw)) throw new Error('invalid evidenceRef: expected object')
+  if (raw['schema'] !== EVIDENCE_REF_SCHEMA) throw new Error(`invalid evidenceRef schema "${String(raw['schema'])}"`)
+  const kind = typeof raw['kind'] === 'string' ? raw['kind'].trim() : ''
+  const id = typeof raw['id'] === 'string' ? raw['id'].trim() : ''
+  if (!kind || !id) throw new Error('invalid evidenceRef: kind and id must be non-empty strings')
+  const path = raw['path'] === undefined ? undefined : typeof raw['path'] === 'string' ? raw['path'].trim() : null
+  if (path === null || path === '') throw new Error('invalid evidenceRef: path must be a non-empty string when provided')
+  const sha = raw['sha256'] === undefined ? undefined : typeof raw['sha256'] === 'string' ? raw['sha256'].trim().toLowerCase() : null
+  if (sha === null || (sha !== undefined && !SHA256_RE.test(sha))) {
+    throw new Error('invalid evidenceRef: sha256 must be 64 lowercase hex characters when provided')
+  }
+  return {
+    schema: EVIDENCE_REF_SCHEMA,
+    kind,
+    id,
+    ...(path !== undefined ? { path } : {}),
+    ...(sha !== undefined ? { sha256: sha } : {}),
+  }
+}
+
+function isValidEvidenceRef(raw: unknown): boolean {
+  try { normalizeEvidenceRef(raw); return true } catch { return false }
+}
+
 function receiptsLogPath(stateDir?: string, env: Record<string, string | undefined> = process.env): string {
   const dir = resolve(stateDir ?? env['SISO_PROMPTS_STATE_DIR'] ?? env['SISO_SPELLS_STATE_DIR'] ?? '.siso')
   return join(dir, 'prompt-receipts.jsonl')
@@ -44,6 +81,9 @@ export function recordReceipt(
   opts: { stateDir?: string | undefined; env?: Record<string, string | undefined> } = {},
 ): PromptReceipt {
   if (!['win', 'neutral', 'fail'].includes(input.outcome)) throw new Error(`invalid outcome "${input.outcome}"`)
+  const evidenceRef = input.evidenceRef === undefined || input.evidenceRef === null
+    ? undefined
+    : normalizeEvidenceRef(input.evidenceRef)
   const receipt: PromptReceipt = {
     schema: RECEIPT_SCHEMA,
     timestamp: input.timestamp ?? new Date().toISOString(),
@@ -57,6 +97,7 @@ export function recordReceipt(
     metricAfter: input.metricAfter ?? null,
     delta: input.delta ?? null,
     baselineCompared: input.baselineCompared,
+    ...(evidenceRef ? { evidenceRef } : {}),
   }
   const logFile = receiptsLogPath(opts.stateDir, opts.env)
   mkdirSync(dirname(logFile), { recursive: true })
@@ -64,7 +105,10 @@ export function recordReceipt(
   return receipt
 }
 
-const isPromptReceipt = (row: unknown): row is PromptReceipt => isRecord(row) && row['schema'] === RECEIPT_SCHEMA
+const isPromptReceipt = (row: unknown): row is PromptReceipt =>
+  isRecord(row)
+  && row['schema'] === RECEIPT_SCHEMA
+  && (row['evidenceRef'] === undefined || isValidEvidenceRef(row['evidenceRef']))
 
 export function readReceipts(opts: { stateDir?: string | undefined; env?: Record<string, string | undefined> } = {}): PromptReceipt[] {
   const logFile = receiptsLogPath(opts.stateDir, opts.env)

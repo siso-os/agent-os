@@ -31,9 +31,21 @@ jobs:
       - name: Inspection, CLI and planted damage (no skips)
         shell: bash
         run: |
-          python3 -B -m unittest bin/tests/test_inspect.py bin/tests/test_siso_cli.py bin/tests/test_bin.py 2>&1 | tee "$RUNNER_TEMP/inspection.log"
+          python3 -B -m unittest bin/tests/test_inspect.py bin/tests/test_siso_cli.py bin/tests/test_bin.py bin/tests/test_ci_proof_plan.py 2>&1 | tee "$RUNNER_TEMP/inspection.log"
           grep -Eq '^Ran [1-9][0-9]* tests' "$RUNNER_TEMP/inspection.log"
           grep -qx 'OK' "$RUNNER_TEMP/inspection.log"
+      - name: CI proof plan (observation mode only; never skips jobs)
+        env:
+          GITHUB_EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+        run: |
+          python3 -B bin/ci-proof-plan.py --root . \
+            --event-name "${GITHUB_EVENT_NAME:-push}" \
+            --head-repo "${HEAD_REPO:-}" \
+            --base-repo "${BASE_REPO:-}" \
+            --out "$RUNNER_TEMP/ci-proof-plan.json" \
+            --summary
       - name: Canonical signed skill packs verify and tests
         run: |
           python3 runtime/skills/verify.py --all

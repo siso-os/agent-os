@@ -86,7 +86,7 @@
     },
     {
       "id": "theo-kill-useless-tests",
-      "title": "Purge Slow, Flaky & Useless Unit Tests",
+      "title": "Audit Slow, Flaky & Redundant Tests",
       "domain": "testing",
       "domains": [
         "testing",
@@ -97,22 +97,24 @@
       "sourceUrl": "https://x.com/theo/status/2136193767246094538",
       "effort": "medium",
       "prLabel": "TEST-PURGE",
-      "summary": "Baseline suite wall time + 10-run flake rate, protect tests that caught real 30-day regressions, and swarm-classify the rest as keep, trim, or delete.",
+      "summary": "Baseline suite wall time + 10-run flake rate, protect 30-day real regression catchers, fix slow fixtures, and trim only proven redundancy with proof parity.",
       "bricks": [
         "obj-test-purge",
         "ev-baseline-and-flakes",
         "top-bounded-fanout",
         "gate-no-number-no-theory",
+        "gate-proof-parity",
         "con-single-pr-receipt"
       ],
       "playbook": [
-        "Flag tests that actually caught PR CI failures or local agent bugs in the last 30 days as `good tests` before trimming.",
-        "If CI wall time does not measurably drop after pruning, identify the remaining serial bottleneck and fix it in the same PR."
+        "Flag tests that actually caught PR CI failures or local agent bugs in the last 30 days as `good tests` and protect them before editing any suite.",
+        "Fix slow fixtures, shared state, and flakes first; retire redundant tests only with a counterexample and unchanged defect coverage.",
+        "If CI wall time does not measurably drop after fixture changes, trace the remaining critical-path bottleneck in the same PR."
       ]
     },
     {
       "id": "theo-ci-speed-wins",
-      "title": "CI Win: Make CI 2x-4x Faster & Cheaper",
+      "title": "CI Win: Cut CI Latency on Fixed Capacity",
       "domain": "ci",
       "domains": [
         "ci",
@@ -123,18 +125,19 @@
       "sourceUrl": "https://x.com/theo/status/2136193768747589704",
       "effort": "medium",
       "prLabel": "CI Win",
-      "summary": "Parallelize CI stages, cut wasted build work, evaluate faster runners, and rank PRs by immediate speedup, 30-day savings, and risk.",
+      "summary": "Separate eligible queue wait from execution on fixed capacity, cut repeated build/test work, replay matched arrivals, and rank changes by verified 30-day savings and risk.",
       "bricks": [
         "obj-ci-speed-wins",
-        "ev-baseline-and-flakes",
-        "top-worktree-per-win",
+        "ev-ci-run-jobs",
+        "top-one-box",
         "gate-no-number-no-theory",
-        "con-30d-savings-scorecard",
+        "gate-proof-parity",
+        "con-ci-savings",
         "con-ranked-labeled-prs"
       ],
       "playbook": [
-        "Label every PR `CI Win` at the top with immediate speedup, projected 30-day hours and cost savings, and merge risk.",
-        "Benchmark runner alternatives or owned-hardware boxes where stock CI queues dominate wall time."
+        "Label every PR `CI Win` at the top with measured before/after critical-path p50/p95, separate 30-day elapsed and runner hours, and merge risk.",
+        "Keep capacity fixed and replay matched arrival streams instead of runner-shopping; preserve every required check and proof."
       ]
     }
   ]

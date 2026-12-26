@@ -49,7 +49,7 @@ Run `bin/agent-os` to list the individual tools.
 `bin/siso inspect --json` and `bin/siso map --json` produce identical reports for this checkout. Use `--ref HEAD` to inspect an immutable local commit, including sparse paths. The default reads Git's index and edits to tracked paths. Stage new inputs first. No checkout code is imported to discover verbs.
 
 <!-- BEGIN generated inventory -->
-**Tracked inventory** · 11 modules · 19 hooks · 6 skill packs · 284 test files · 40 frozen eval jobs
+**Tracked inventory** · 11 modules · 19 hooks · 6 skill packs · 285 test files · 40 frozen eval jobs
 
 **11 CLI verbs** · `bench` · `check` · `eval` · `have` · `inspect` · `map` · `ops` · `ship` · `site` · `ui` · `where`
 <!-- END generated inventory -->

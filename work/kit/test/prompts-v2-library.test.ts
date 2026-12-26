@@ -148,3 +148,44 @@ test('siso-prompt CLI search and compose reach every v2 mission', () => {
   const v = runCli(['verify', '--json'])
   assert.equal(v.status, 0, v.stdout + v.stderr)
 })
+
+test('CI speed catalog upgrade ships queue/reuse audits, upgraded missions, offline mashups, and conflict resolution', () => {
+  const cat = loadPromptsCatalog(ROOT)
+  assert.ok(cat.missions.length >= 30, `missions ${cat.missions.length}`)
+  assert.ok(cat.bricks.length >= 82, `bricks ${cat.bricks.length}`)
+
+  const compute = cat.missionById.get('theo-compute-wins')
+  assert.ok(compute?.bricks.includes('top-one-box'))
+  const ciWin = cat.missionById.get('theo-ci-speed-wins')
+  for (const bid of ['ev-ci-run-jobs', 'top-one-box', 'gate-proof-parity', 'con-ci-savings']) {
+    assert.ok(ciWin?.bricks.includes(bid), `theo-ci-speed-wins missing ${bid}`)
+  }
+  const testAudit = cat.missionById.get('theo-kill-useless-tests')
+  assert.ok(testAudit?.bricks.includes('gate-proof-parity'))
+  assert.match(testAudit?.summary ?? '', /30-day/i)
+  assert.doesNotMatch(testAudit?.summary ?? '', /\bdelete\b/i)
+
+  assert.equal(searchPrompts(cat, 'ci queue wait batch utilization', { kind: 'mission', limit: 1 })[0]?.id, 'siso-ci-queue-audit')
+  assert.equal(searchPrompts(cat, 'ci pass cache duplicate scans worktree', { kind: 'mission', limit: 1 })[0]?.id, 'siso-ci-reuse-audit')
+
+  // Offline composition with empty spellbook dir works cleanly with zero network/world hints.
+  const emptyWorld = mkTmp('siso-offline-world-')
+  const mash = composePrompt(cat, {
+    missions: ['siso-speed-audit-ratchet', 'theo-ci-speed-wins', 'theo-compute-wins'],
+    walls: ['Read receipts first', 'Fixed capacity'],
+    maxChars: 8000,
+    withWorld: true,
+    env: { SISO_WORLD_SPELLBOOK_DIR: emptyWorld },
+  })
+  assert.equal(mash.truncated, false)
+  assert.equal(mash.antiSlopFindings, 0)
+  assert.deepEqual(mash.worldHints, [])
+  assert.deepEqual(mash.conflictsResolved, [])
+  assert.ok(mash.prompt.indexOf('## Hard Walls') < mash.prompt.indexOf('## Objective'))
+
+  // Combining read-only CI audit then speed ratchet resolves contract conflict deterministically while preserving gates.
+  const staged = composePrompt(cat, { missions: ['siso-ci-queue-audit', 'siso-speed-audit-ratchet'], maxChars: 6000 })
+  assert.ok(staged.conflictsResolved.some((c) => c.kept === 'con-ci-speed-round' && c.dropped === 'con-ci-audit'))
+  assert.ok(staged.bricks.some((b) => b.id === 'gate-ci-progress'))
+  assert.ok(staged.bricks.some((b) => b.id === 'gate-ci-proof-parity'))
+})
