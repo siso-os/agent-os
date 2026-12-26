@@ -56,8 +56,10 @@ def result_gaps(contract, jobs, results):
 
 def judge(contract, jobs, results):
     gaps = job_gaps(contract, jobs) + result_gaps(contract, jobs, results)
+    status = contract.get('status', 'not_run') if not results else ('measured' if not gaps else 'incomplete')
+    base_meta = {'status': status, 'measured_runs': len(results), 'jobs_frozen': len(jobs)}
     if gaps:
-        return {'verdict': 'UNPROVEN', 'gaps': gaps}
+        return {'verdict': 'UNPROVEN', **base_meta, 'gaps': gaps}
     arms = {}
     for arm in contract['arms']:
         mine = [row for row in results if row['arm'] == arm]
@@ -65,11 +67,11 @@ def judge(contract, jobs, results):
         arms[arm] = {'cost': cost, 'passed': passed, 'cost_per_passed_job': cost / passed if passed else None}
     ours, stock = arms['ours'], arms['stock']
     if not ours['passed'] or not stock['passed']:
-        return {'verdict': 'DOES_NOT_BEAT_STOCK' if not ours['passed'] else 'UNPROVEN', 'arms': arms,
+        return {'verdict': 'DOES_NOT_BEAT_STOCK' if not ours['passed'] else 'UNPROVEN', **base_meta, 'arms': arms,
                 'gaps': ['an arm passed no job, so there is no price to compare']}
     cheaper = 1 - ours['cost_per_passed_job'] / stock['cost_per_passed_job']
     won = cheaper >= contract['min_improvement'] - 1e-9 and ours['passed'] >= stock['passed']
-    return {'verdict': 'BEATS_STOCK' if won else 'DOES_NOT_BEAT_STOCK', 'cheaper_by': round(cheaper, 4),
+    return {'verdict': 'BEATS_STOCK' if won else 'DOES_NOT_BEAT_STOCK', **base_meta, 'cheaper_by': round(cheaper, 4),
             'needed': contract['min_improvement'], 'arms': arms, 'gaps': []}
 
 

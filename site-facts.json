@@ -15,15 +15,18 @@
     "work"
   ],
   "counts": {
-    "tracked_files": 1269,
-    "modules": 10,
+    "tracked_files": 1290,
+    "modules": 11,
     "hooks": 19,
     "hook_profiles": 2,
-    "cli_verbs": 16,
-    "test_files": 280,
+    "skill_packs": 6,
+    "eval_jobs": 40,
+    "cli_verbs": 9,
+    "agent_os_parts": 16,
+    "test_files": 283,
     "test_files_by_ext": {
       ".mjs": 64,
-      ".py": 121,
+      ".py": 124,
       ".sh": 3,
       ".ts": 92
     }
@@ -32,7 +35,26 @@
     "baseline",
     "fleet"
   ],
+  "skill_packs": [
+    "agency-builder",
+    "agent-ship",
+    "bedrock-quality",
+    "eval-and-audit",
+    "great-library-lookup",
+    "machine-ops"
+  ],
   "cli_verbs": [
+    "bench",
+    "check",
+    "eval",
+    "have",
+    "ops",
+    "ship",
+    "site",
+    "ui",
+    "where"
+  ],
+  "agent_os_parts": [
     "budget",
     "check",
     "codegraph",
@@ -84,6 +106,14 @@
       "test_files": 2
     },
     {
+      "path": "runtime/skills",
+      "name": "skills",
+      "kind": "original",
+      "license": "MIT",
+      "files": 15,
+      "test_files": 1
+    },
+    {
       "path": "runtime/voice",
       "name": "siso-voice",
       "kind": "source",
@@ -96,8 +126,8 @@
       "name": "evals",
       "kind": "original",
       "license": "MIT",
-      "files": 4,
-      "test_files": 1
+      "files": 8,
+      "test_files": 2
     },
     {
       "path": "work/kit",
@@ -155,7 +185,7 @@
       "contract_schema": "siso.beat-stock/1",
       "contract_status": "not_run",
       "jobs_completed": 0,
-      "jobs_frozen": 0,
+      "jobs_frozen": 40,
       "jobs_target": 40,
       "min_improvement_pct": 20,
       "summary": "PENDING (0/40 run yet)"

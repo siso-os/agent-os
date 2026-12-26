@@ -1,0 +1,14 @@
+{
+  "schema": "siso.skill-pack/1",
+  "id": "agent-ship",
+  "version": "1.0.0",
+  "license": "MIT",
+  "domain": "agent-os",
+  "summary": "Zero-wait siso ship, single-copy lease claim/release, codegraph slicing, and 120k headless worker handoff discipline.",
+  "install_hint": "bin/siso ship --dry-run --json && python3 runtime/skills/verify.py --pack agent-ship",
+  "files": {
+    "SKILL.md": "d8223749572556c390d50b61f9c0af457be22e2a3fa6f91a43603a5e7bc2a659"
+  },
+  "content_sha256": "57fdc7842bee1648861223dd7478c31191be1f4cda0c290650f8c8ec648311ff",
+  "signatures": []
+}

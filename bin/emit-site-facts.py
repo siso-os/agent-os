@@ -55,7 +55,7 @@ def is_test_file(rel: str) -> bool:
     return bool(TEST_NAME.search(rel))
 
 
-def load_cli_verbs(root: Path) -> list[str]:
+def load_agent_os_parts(root: Path) -> list[str]:
     agent_os_path = root / "bin" / "agent-os"
     if not agent_os_path.is_file():
         return []
@@ -71,6 +71,33 @@ def load_cli_verbs(root: Path) -> list[str]:
         return sorted(getattr(module, "PARTS", {}).keys())
     finally:
         sys.dont_write_bytecode = prev_bytecode
+
+
+def load_cli_verbs(root: Path) -> list[str]:
+    siso_path = root / "bin" / "siso"
+    if not siso_path.is_file():
+        return load_agent_os_parts(root)
+    prev_bytecode = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        loader = importlib.machinery.SourceFileLoader("siso_umbrella_cli_inspect", str(siso_path))
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        if spec is None:
+            return load_agent_os_parts(root)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        verbs = getattr(module, "VERBS", {})
+        return sorted(verbs.keys()) if verbs else load_agent_os_parts(root)
+    finally:
+        sys.dont_write_bytecode = prev_bytecode
+
+
+def load_skill_packs(root: Path) -> list[str]:
+    index_path = root / "runtime" / "skills" / "index.json"
+    if not index_path.is_file():
+        return []
+    data = json.loads(index_path.read_text(encoding="utf-8"))
+    return sorted(row["id"] for row in data.get("packs", []) if isinstance(row, dict) and isinstance(row.get("id"), str))
 
 
 def count_eval_jobs(root: Path, contract: dict) -> dict:
@@ -142,6 +169,8 @@ def collect_facts(root: Path) -> dict:
     hooks_list = manifest.get("hooks", [])
     hook_profiles = sorted((manifest.get("profiles") or {}).keys())
     cli_verbs = load_cli_verbs(root)
+    agent_os_parts = load_agent_os_parts(root)
+    skill_packs = load_skill_packs(root)
     evals = count_eval_jobs(root, contract)
 
     return {
@@ -158,12 +187,17 @@ def collect_facts(root: Path) -> dict:
             "modules": len(modules),
             "hooks": len(hooks_list),
             "hook_profiles": len(hook_profiles),
+            "skill_packs": len(skill_packs),
+            "eval_jobs": evals["jobs_frozen"],
             "cli_verbs": len(cli_verbs),
+            "agent_os_parts": len(agent_os_parts),
             "test_files": len(test_files),
             "test_files_by_ext": dict(sorted(ext_counts.items())),
         },
         "hook_profiles": hook_profiles,
+        "skill_packs": skill_packs,
         "cli_verbs": cli_verbs,
+        "agent_os_parts": agent_os_parts,
         "modules": modules,
         "receipts": {
             "transcript_forensics": {
@@ -200,7 +234,7 @@ def format_status(facts: dict) -> str:
     lines = [
         f"SISO Agent OS ({facts['repo']}) · {facts['license']} · ships_to_clients={str(facts['ships_to_clients']).lower()}",
         f"  layout   : {len(facts['top_level_folders'])} folders ({', '.join(facts['top_level_folders'])})",
-        f"  inventory: {c['tracked_files']} files · {c['modules']} modules · {c['test_files']} test files · {c['cli_verbs']} CLI verbs",
+        f"  inventory: {c['tracked_files']} files · {c['modules']} modules · {c['skill_packs']} skill packs · {c['eval_jobs']} frozen eval jobs · {c['test_files']} test files · {c['cli_verbs']} CLI verbs",
         f"  hooks    : {c['hooks']} canonical hooks across {c['hook_profiles']} composable profiles ({', '.join(facts['hook_profiles'])})",
         f"  receipts : {tf['transcripts']} transcripts / {tf['model_calls']:,} calls -> {tf['verify_land_wait_pct']}% verify-land-wait, {tf['github_polling_pct']}% ({tf['github_polling_calls']:,} calls, ~{tf['github_polls_per_pr_avg']}/PR) GH polling",
         f"  codegraph: {cg['index_seconds']} s cold index · {cg['reindex_ms']} ms reindex · {cg['find_ms']} ms find · {cg['callers_ms']} ms callers",

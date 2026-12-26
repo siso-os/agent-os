@@ -1,0 +1,77 @@
+{
+  "schema": "siso.skills.index/1",
+  "license": "MIT",
+  "keyring": {
+    "schema": "siso.skills.keyring/1",
+    "rotation_policy": "Ed25519 keys rotate with active/rotated/revoked states; revoked keys fail closed.",
+    "keys": []
+  },
+  "packs": [
+    {
+      "id": "bedrock-quality",
+      "path": "runtime/skills/bedrock-quality",
+      "version": "1.0.0",
+      "license": "MIT",
+      "domain": "bedrock",
+      "summary": "Deterministic Bedrock quality gates: bench, speed-audit, code-grader, SCARS.json vaccines, and formal/DST checks.",
+      "content_sha256": "e63839c41001234730be1e47849fc2111e1a50f0f49d5f8ade02c3255e5ddb97",
+      "install_hint": "bin/siso have bedrock-quality && python3 runtime/skills/verify.py --pack bedrock-quality",
+      "skill_lines": 32
+    },
+    {
+      "id": "agency-builder",
+      "path": "runtime/skills/agency-builder",
+      "version": "1.0.0",
+      "license": "MIT",
+      "domain": "agency-os",
+      "summary": "Business OS / Agency OS patterns, PackTransition approvals, @siso/site-kit, uihub promote --mit-only, and visual verification.",
+      "content_sha256": "272bd538db675603edf5fb7a5ba12949502f02ec1a846ba5763b4cac9b6f5926",
+      "install_hint": "bin/siso ui && python3 runtime/skills/verify.py --pack agency-builder",
+      "skill_lines": 30
+    },
+    {
+      "id": "great-library-lookup",
+      "path": "runtime/skills/great-library-lookup",
+      "version": "1.0.0",
+      "license": "MIT",
+      "domain": "great-library",
+      "summary": "Selective offline build-time lookup (siso have, library.py), SPDX MIT-only promotion fence, and abstain-when-empty discipline.",
+      "content_sha256": "9918af487f570a370fcd764785ff138513be91167b9ce4c6e6d899aa03c600a4",
+      "install_hint": "bin/siso have great-library-lookup && python3 runtime/skills/verify.py --pack great-library-lookup",
+      "skill_lines": 29
+    },
+    {
+      "id": "agent-ship",
+      "path": "runtime/skills/agent-ship",
+      "version": "1.0.0",
+      "license": "MIT",
+      "domain": "agent-os",
+      "summary": "Zero-wait siso ship, single-copy lease claim/release, codegraph slicing, and 120k headless worker handoff discipline.",
+      "content_sha256": "57fdc7842bee1648861223dd7478c31191be1f4cda0c290650f8c8ec648311ff",
+      "install_hint": "bin/siso ship --dry-run --json && python3 runtime/skills/verify.py --pack agent-ship",
+      "skill_lines": 32
+    },
+    {
+      "id": "machine-ops",
+      "path": "runtime/skills/machine-ops",
+      "version": "1.0.0",
+      "license": "MIT",
+      "domain": "bedrock",
+      "summary": "Host capacity admission, bedrock-machine siso-disk checks, TUF-signed release verification, and expand-contract DB rollback drills.",
+      "content_sha256": "fee06802a468305f932764a1a5bf9fddf50f456bafdb57c9a7e1a46336f27798",
+      "install_hint": "bin/siso ops --dry-run --json && python3 runtime/skills/verify.py --pack machine-ops",
+      "skill_lines": 31
+    },
+    {
+      "id": "eval-and-audit",
+      "path": "runtime/skills/eval-and-audit",
+      "version": "1.0.0",
+      "license": "MIT",
+      "domain": "agent-os",
+      "summary": "Repro-first verification, blinded cross-family evals, 40-job BEATS_STOCK harness, and anti-slop audits.",
+      "content_sha256": "f313e916cf202c571c24b8503a7f119181ff6e420ec5aa3dc89a8dafd512413e",
+      "install_hint": "bin/siso eval --verify --json && python3 runtime/skills/verify.py --pack eval-and-audit",
+      "skill_lines": 31
+    }
+  ]
+}

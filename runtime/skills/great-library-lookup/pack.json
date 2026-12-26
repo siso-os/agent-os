@@ -1,0 +1,14 @@
+{
+  "schema": "siso.skill-pack/1",
+  "id": "great-library-lookup",
+  "version": "1.0.0",
+  "license": "MIT",
+  "domain": "great-library",
+  "summary": "Selective offline build-time lookup (siso have, library.py), SPDX MIT-only promotion fence, and abstain-when-empty discipline.",
+  "install_hint": "bin/siso have great-library-lookup && python3 runtime/skills/verify.py --pack great-library-lookup",
+  "files": {
+    "SKILL.md": "f469dccaededf13afa07a1c4a4c6add7552763ec55df6ec3f23fcc31747f737a"
+  },
+  "content_sha256": "9918af487f570a370fcd764785ff138513be91167b9ce4c6e6d899aa03c600a4",
+  "signatures": []
+}

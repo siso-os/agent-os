@@ -1,0 +1,14 @@
+{
+  "schema": "siso.skill-pack/1",
+  "id": "machine-ops",
+  "version": "1.0.0",
+  "license": "MIT",
+  "domain": "bedrock",
+  "summary": "Host capacity admission, bedrock-machine siso-disk checks, TUF-signed release verification, and expand-contract DB rollback drills.",
+  "install_hint": "bin/siso ops --dry-run --json && python3 runtime/skills/verify.py --pack machine-ops",
+  "files": {
+    "SKILL.md": "f08763471108b3bf2cb603cb3dad612946795a30832f6e6c8f137df1d5dd7cad"
+  },
+  "content_sha256": "fee06802a468305f932764a1a5bf9fddf50f456bafdb57c9a7e1a46336f27798",
+  "signatures": []
+}
