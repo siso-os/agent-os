@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Verify SISO Agent OS signed skill packs and run ToxicSkills + Privacy security linting.
+"""Lint skill pack sources or verify a complete distribution with a trusted keyring.
 
 Stdlib-only Python 3.12+ CLI and library. Fails closed on any schema violation, SHA-256
 mismatch, invalid/revoked Ed25519 signature, prompt injection, invisible Unicode character,
 unsafe shell pipe, secret/token leak, private path/tailnet leak, or non-MIT license.
 
 Usage:
-    python3 runtime/skills/verify.py --all [--json]
+    python3 runtime/skills/verify.py --all --mode source-lint [--json]
     python3 runtime/skills/verify.py --pack bedrock-quality [--json]
-    python3 runtime/skills/verify.py --all --keyring path/to/keyring.json --require-signature
+    python3 runtime/skills/verify.py --all --mode distribution --keyring /policy/keyring.json
+
+Use a trusted copy of this verifier and pin the distribution keyring independently
+of the download. Source lint permits unsigned packs and checks any signatures
+present, including against in-tree keys. Only distribution enforces external trust.
 """
 from __future__ import annotations
 
@@ -30,6 +34,11 @@ HERE = Path(__file__).resolve().parent
 INDEX_SCHEMA = "siso.skills.index/1"
 PACK_SCHEMA = "siso.skill-pack/1"
 KEYRING_SCHEMA = "siso.skills.keyring/1"
+# The downloaded index cannot decide which packs constitute a complete release.
+DISTRIBUTION_PACKS = frozenset({
+    "agency-builder", "agent-ship", "bedrock-quality",
+    "eval-and-audit", "great-library-lookup", "machine-ops",
+})
 ALLOWED_DOMAINS = frozenset({"bedrock", "agency-os", "agent-os", "great-library"})
 ALLOWED_LICENSES = frozenset({"MIT"})
 MAX_SKILL_LINES = 75
@@ -456,6 +465,16 @@ def lint_text(rel_path: str, text: str) -> list[dict[str, Any]]:
     return findings
 
 
+def _decode_json(text: str) -> Any:
+    def unique(pairs):
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            raise ValueError("duplicate JSON field")
+        return obj
+
+    return json.loads(text, object_pairs_hook=unique)
+
+
 def _parse_iso_utc(raw: str) -> datetime:
     text = raw.strip()
     if text.endswith("Z"):
@@ -471,14 +490,18 @@ def verify_signatures(
     keyring: dict[str, Any] | None,
     *,
     require_signature: bool = False,
+    active_only: bool = False,
     backend: str = "auto",
     now: datetime | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Verify optional or required Ed25519 signatures with key-rotation support."""
     findings: list[dict[str, Any]] = []
-    sigs = pack.get("signatures")
-    if sigs is None and "signature" in pack and pack["signature"] is not None:
-        sigs = [pack["signature"]]
+    legacy = pack.get("signature")
+    sigs = pack.get("signatures", [legacy] if legacy is not None else [])
+    if not isinstance(sigs, list) or ("signatures" in pack and legacy is not None):
+        findings.append({"rule": "signature/schema", "file": "pack.json", "line": 1,
+                         "message": "use a signatures list or one legacy signature"})
+        return findings, {"status": "invalid", "verified": 0}
     if not sigs:
         if require_signature:
             findings.append(
@@ -491,17 +514,6 @@ def verify_signatures(
             )
             return findings, {"status": "missing", "verified": 0}
         return findings, {"status": "unsigned", "verified": 0}
-
-    if not isinstance(sigs, list):
-        findings.append(
-            {
-                "rule": "signature/schema",
-                "file": "pack.json",
-                "line": 1,
-                "message": "signatures field must be a list",
-            }
-        )
-        return findings, {"status": "invalid", "verified": 0}
 
     if keyring is None:
         findings.append(
@@ -527,8 +539,12 @@ def verify_signatures(
 
     key_map: dict[str, dict[str, Any]] = {}
     for entry in keyring["keys"]:
-        if isinstance(entry, dict) and isinstance(entry.get("key_id"), str):
-            key_map[entry["key_id"]] = entry
+        key_id = entry.get("key_id") if isinstance(entry, dict) else None
+        if not isinstance(key_id, str) or not key_id.strip() or key_id in key_map:
+            findings.append({"rule": "signature/bad-keyring", "file": "keyring.json", "line": 1,
+                             "message": "key IDs must be unique non-empty strings"})
+            return findings, {"status": "invalid_keyring", "verified": 0}
+        key_map[key_id] = entry
 
     payload = canonical_signing_payload(
         str(pack.get("id", "")),
@@ -575,7 +591,7 @@ def verify_signatures(
             continue
 
         key_entry = key_map[key_id]
-        status = str(key_entry.get("status", "active"))
+        status = key_entry.get("status", None if active_only else "active")
         if status == "revoked":
             findings.append(
                 {
@@ -586,7 +602,7 @@ def verify_signatures(
                 }
             )
             continue
-        if status not in ("active", "rotated"):
+        if status not in ("active", "rotated") or (active_only and status != "active"):
             findings.append(
                 {
                     "rule": "signature/key-status",
@@ -608,7 +624,7 @@ def verify_signatures(
                     }
                 )
                 continue
-            if "not_after" in key_entry and check_time > _parse_iso_utc(str(key_entry["not_after"])):
+            if "not_after" in key_entry and check_time >= _parse_iso_utc(str(key_entry["not_after"])):
                 findings.append(
                     {
                         "rule": "signature/key-expired",
@@ -618,7 +634,7 @@ def verify_signatures(
                     }
                 )
                 continue
-        except ValueError as exc:
+        except (ValueError, OverflowError) as exc:
             findings.append(
                 {
                     "rule": "signature/bad-key-window",
@@ -677,24 +693,25 @@ def verify_signatures(
 def verify_pack(
     pack_dir: Path,
     *,
+    index_row: dict[str, Any] | None = None,
     keyring: dict[str, Any] | None = None,
     require_signature: bool = False,
+    active_only: bool = False,
     backend: str = "auto",
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Verify a single skill pack directory. Returns a structured verification receipt."""
-    pack_dir = pack_dir.resolve()
     findings: list[dict[str, Any]] = []
     manifest_path = pack_dir / "pack.json"
 
-    if not pack_dir.is_dir():
+    if pack_dir.is_symlink() or not pack_dir.is_dir():
         return {
             "id": pack_dir.name,
             "ok": False,
             "findings": [{"rule": "pack/missing-dir", "file": str(pack_dir.name), "line": 1, "message": "pack directory not found"}],
         }
 
-    if not manifest_path.is_file():
+    if manifest_path.is_symlink() or not manifest_path.is_file():
         return {
             "id": pack_dir.name,
             "ok": False,
@@ -702,7 +719,8 @@ def verify_pack(
         }
 
     try:
-        pack = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest_text = manifest_path.read_text(encoding="utf-8")
+        pack = _decode_json(manifest_text)
     except Exception as exc:
         return {
             "id": pack_dir.name,
@@ -727,11 +745,11 @@ def verify_pack(
         findings.append({"rule": "pack/version", "file": "pack.json", "line": 1, "message": "version must be valid semver"})
 
     license_id = pack.get("license")
-    if license_id not in ALLOWED_LICENSES:
+    if not isinstance(license_id, str) or license_id not in ALLOWED_LICENSES:
         findings.append({"rule": "license/non-mit", "file": "pack.json", "line": 1, "message": f"license {license_id!r} is not MIT"})
 
     domain = pack.get("domain")
-    if domain not in ALLOWED_DOMAINS:
+    if not isinstance(domain, str) or domain not in ALLOWED_DOMAINS:
         findings.append({"rule": "pack/domain", "file": "pack.json", "line": 1, "message": f"domain {domain!r} not in {sorted(ALLOWED_DOMAINS)}"})
 
     for req_str in ("summary", "install_hint"):
@@ -740,7 +758,7 @@ def verify_pack(
             findings.append({"rule": "pack/schema", "file": "pack.json", "line": 1, "message": f"{req_str} must be a non-empty string"})
 
     # Lint pack.json text itself for privacy/toxic leaks
-    findings.extend(lint_text("pack.json", manifest_path.read_text(encoding="utf-8")))
+    findings.extend(lint_text("pack.json", manifest_text))
 
     # Files & SHA-256 verification
     declared_files = pack.get("files")
@@ -750,15 +768,11 @@ def verify_pack(
     if not isinstance(declared_files, dict) or "SKILL.md" not in declared_files:
         findings.append({"rule": "pack/files", "file": "pack.json", "line": 1, "message": "files must be an object containing SKILL.md"})
     else:
-        actual_files = sorted(
-            p.relative_to(pack_dir).as_posix()
-            for p in pack_dir.rglob("*")
-            if p.is_file()
-            and p.name != "pack.json"
-            and "__pycache__" not in p.parts
-            and not p.name.endswith(".pyc")
-        )
-        for extra in sorted(set(actual_files) - set(declared_files.keys())):
+        actual_files = {
+            p.relative_to(pack_dir).as_posix() for p in pack_dir.rglob("*")
+            if p != manifest_path and (p.is_symlink() or not p.is_dir())
+        }
+        for extra in sorted(actual_files - declared_files.keys()):
             findings.append({"rule": "pack/unlisted-file", "file": extra, "line": 1, "message": f"unlisted file {extra!r} in pack directory"})
 
         for rel, expected_hash in sorted(declared_files.items()):
@@ -769,10 +783,11 @@ def verify_pack(
                 findings.append({"rule": "pack/bad-hash", "file": rel, "line": 1, "message": "declared hash must be 64-char lowercase hex sha256"})
                 continue
             target = pack_dir / rel
-            if not target.is_file() or target.is_symlink():
+            if rel not in actual_files or target.is_symlink() or not target.is_file():
                 findings.append({"rule": "pack/missing-file", "file": rel, "line": 1, "message": f"declared file {rel!r} is missing or a symlink"})
                 continue
-            actual_hash = sha256_file(target)
+            content = target.read_bytes()
+            actual_hash = sha256_bytes(content)
             computed_hashes[rel] = actual_hash
             if actual_hash != expected_hash:
                 findings.append(
@@ -783,7 +798,7 @@ def verify_pack(
                         "message": f"SHA-256 mismatch (expected {expected_hash[:12]}..., got {actual_hash[:12]}...)",
                     }
                 )
-            text = target.read_text(encoding="utf-8", errors="replace")
+            text = content.decode("utf-8", errors="replace")
             if rel == "SKILL.md":
                 skill_lines = len(text.splitlines())
                 if skill_lines == 0 or skill_lines > MAX_SKILL_LINES:
@@ -812,10 +827,24 @@ def verify_pack(
             }
         )
 
+    if index_row is not None:
+        fields = {name: pack.get(name) for name in ("version", "domain", "summary", "install_hint")}
+        fields.update(content_sha256=computed_content_sha, skill_lines=skill_lines)
+        for field, value in fields.items():
+            if index_row.get(field) != value:
+                label = "digest" if field == "content_sha256" else field
+                findings.append({
+                    "rule": f"index/{label}-mismatch", "file": "index.json", "line": 1,
+                    "message": f"index.json {field} does not match pack {pack_dir.name!r}",
+                })
+
+    # Authenticate the files we actually read, even when the manifest claims
+    # a different (correctly signed) digest.
     sig_findings, sig_info = verify_signatures(
-        pack,
+        {**pack, "content_sha256": computed_content_sha},
         keyring,
         require_signature=require_signature,
+        active_only=active_only,
         backend=backend,
         now=now,
     )
@@ -835,117 +864,156 @@ def verify_pack(
     }
 
 
+def _load_keyring(
+    root: Path, path: Path | None, embedded: Any, distribution: bool, findings: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Never fall back to downloaded policy after an explicit keyring error."""
+    def reject(rule, message):
+        findings.append({"rule": "signature/" + rule, "file": "keyring.json", "line": 1, "message": message})
+
+    if path is None:
+        if distribution:
+            reject("keyring-required", "distribution requires an independently pinned external --keyring")
+            return None
+        path = root / "keyring.json"
+        if not path.is_file():
+            return embedded if isinstance(embedded, dict) else None
+
+    try:
+        resolved = path.resolve()
+        if distribution and (Path(os.path.abspath(path)).is_relative_to(root) or resolved.is_relative_to(root)):
+            reject("keyring-not-external", "--keyring must be outside the downloaded skills tree")
+            return None
+        if not resolved.is_file():
+            raise ValueError("not a regular file")
+        keyring = _decode_json(resolved.read_text(encoding="utf-8"))
+        if (not isinstance(keyring, dict) or keyring.get("schema") != KEYRING_SCHEMA
+                or not isinstance(keyring.get("keys"), list)):
+            raise ValueError("invalid keyring schema")
+    except (OSError, ValueError, RuntimeError) as exc:
+        reject("bad-keyring", f"cannot load --keyring: {exc}")
+        return None
+    if distribution and not keyring["keys"]:
+        reject("empty-keyring", "distribution requires a non-empty external keyring")
+        return None
+    return keyring
+
+
 def verify_all(
     skills_root: Path = HERE,
     *,
     pack_names: list[str] | None = None,
     keyring_path: Path | None = None,
+    mode: str | None = None,
     require_signature: bool = False,
     backend: str = "auto",
     now: datetime | None = None,
 ) -> dict[str, Any]:
-    """Verify index.json and either all packs or selected packs under skills_root."""
+    """Lint selected sources or authenticate the full distribution, including for legacy callers."""
+    if mode not in (None, "source-lint", "distribution"):
+        raise ValueError(f"unknown verification mode: {mode!r}")
+    distribution = require_signature or mode == "distribution"
     skills_root = skills_root.resolve()
     index_path = skills_root / "index.json"
     index_findings: list[dict[str, Any]] = []
     index_packs: dict[str, dict[str, Any]] = {}
 
-    keyring: dict[str, Any] | None = None
-    if keyring_path is not None:
-        keyring = json.loads(keyring_path.read_text(encoding="utf-8"))
-    elif (skills_root / "keyring.json").is_file():
-        keyring = json.loads((skills_root / "keyring.json").read_text(encoding="utf-8"))
-
-    if index_path.is_file():
+    index_data = {}
+    if index_path.is_file() and not index_path.is_symlink():
         try:
-            index_data = json.loads(index_path.read_text(encoding="utf-8"))
-        except Exception as exc:
+            index_text = index_path.read_text(encoding="utf-8")
+            index_data = _decode_json(index_text)
+            if not isinstance(index_data, dict):
+                raise ValueError("index must be a JSON object")
+            index_findings.extend(lint_text("index.json", index_text))
+        except (OSError, ValueError) as exc:
             index_findings.append({"rule": "index/invalid-json", "file": "index.json", "line": 1, "message": str(exc)})
             index_data = {}
         if index_data.get("schema") != INDEX_SCHEMA:
             index_findings.append({"rule": "index/schema", "file": "index.json", "line": 1, "message": f"schema must be {INDEX_SCHEMA!r}"})
-        if index_data.get("license") not in ALLOWED_LICENSES:
+        if index_data.get("license") != "MIT":
             index_findings.append({"rule": "license/non-mit", "file": "index.json", "line": 1, "message": "index license must be MIT"})
-        if keyring is None and isinstance(index_data.get("keyring"), dict):
-            keyring = index_data["keyring"]
         raw_packs = index_data.get("packs")
         if not isinstance(raw_packs, list) or not raw_packs:
             index_findings.append({"rule": "index/packs", "file": "index.json", "line": 1, "message": "index.json must list packs"})
         else:
             for row in raw_packs:
-                if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+                if (not isinstance(row, dict) or not isinstance(row.get("id"), str)
+                        or not PACK_ID_RE.fullmatch(row["id"])):
                     index_findings.append({"rule": "index/row", "file": "index.json", "line": 1, "message": "invalid pack row in index.json"})
                     continue
                 if row["id"] in index_packs:
                     index_findings.append({"rule": "index/duplicate", "file": "index.json", "line": 1, "message": f"duplicate pack id {row['id']!r}"})
                     continue
-                if row.get("license") not in ALLOWED_LICENSES:
+                if row.get("license") != "MIT":
                     index_findings.append({"rule": "license/non-mit", "file": "index.json", "line": 1, "message": f"index row {row['id']!r} is not MIT"})
+                if row.get("path") != f"runtime/skills/{row['id']}":
+                    index_findings.append({"rule": "index/path", "file": "index.json", "line": 1,
+                                           "message": f"invalid pack path for {row['id']!r}"})
                 index_packs[row["id"]] = row
-        index_findings.extend(lint_text("index.json", index_path.read_text(encoding="utf-8")))
     else:
         index_findings.append({"rule": "index/missing", "file": "index.json", "line": 1, "message": "index.json is missing"})
 
-    if pack_names:
-        targets = list(pack_names)
+    keyring = _load_keyring(skills_root, keyring_path, index_data.get("keyring"), distribution, index_findings)
+    if distribution and index_packs.keys() != DISTRIBUTION_PACKS:
+        index_findings.append({"rule": "index/distribution-packs", "file": "index.json", "line": 1,
+                               "message": "distribution must contain the complete canonical set of skill packs"})
+    if pack_names and not distribution:
+        targets = list(dict.fromkeys(pack_names))
+        for name in targets:
+            if name not in index_packs:
+                index_findings.append({"rule": "index/unlisted-pack", "file": "index.json", "line": 1,
+                                       "message": f"pack {name!r} not listed in index.json"})
     else:
-        dir_packs = sorted(
-            p.name
-            for p in skills_root.iterdir()
+        dir_packs = {
+            p.name for p in skills_root.glob("*")
             if p.is_dir() and not p.name.startswith(".") and p.name not in ("tests", "__pycache__")
-        )
-        for missing in sorted(set(index_packs) - set(dir_packs)):
+        }
+        for missing in sorted(index_packs.keys() - dir_packs):
             index_findings.append({"rule": "index/missing-dir", "file": "index.json", "line": 1, "message": f"indexed pack {missing!r} has no directory"})
-        for unlisted in sorted(set(dir_packs) - set(index_packs)):
+        for unlisted in sorted(dir_packs - index_packs.keys()):
             index_findings.append({"rule": "index/unlisted-pack", "file": "index.json", "line": 1, "message": f"pack directory {unlisted!r} not listed in index.json"})
-        targets = sorted(set(index_packs) | set(dir_packs))
+        targets = sorted(index_packs.keys() | dir_packs)
 
     results: list[dict[str, Any]] = []
+    check_time = now or datetime.now(timezone.utc)
     for name in targets:
+        if not PACK_ID_RE.fullmatch(name):
+            index_findings.append({"rule": "index/row", "file": "index.json", "line": 1,
+                                   "message": f"invalid pack id {name!r}"})
+            continue
         receipt = verify_pack(
             skills_root / name,
+            index_row=index_packs.get(name),
             keyring=keyring,
-            require_signature=require_signature,
+            require_signature=distribution,
+            active_only=distribution,
             backend=backend,
-            now=now,
+            now=check_time,
         )
-        if name in index_packs:
-            idx_row = index_packs[name]
-            if idx_row.get("content_sha256") != receipt.get("content_sha256"):
-                receipt["findings"].append(
-                    {
-                        "rule": "index/digest-mismatch",
-                        "file": "index.json",
-                        "line": 1,
-                        "message": f"index.json content_sha256 does not match pack {name!r}",
-                    }
-                )
-            if idx_row.get("version") != receipt.get("version"):
-                receipt["findings"].append(
-                    {
-                        "rule": "index/version-mismatch",
-                        "file": "index.json",
-                        "line": 1,
-                        "message": f"index.json version does not match pack {name!r}",
-                    }
-                )
-            if idx_row.get("domain") != receipt.get("domain"):
-                receipt["findings"].append(
-                    {
-                        "rule": "index/domain-mismatch",
-                        "file": "index.json",
-                        "line": 1,
-                        "message": f"index.json domain does not match pack {name!r}",
-                    }
-                )
-            receipt["ok"] = len(receipt["findings"]) == 0
-        elif not pack_names:
+        if name not in index_packs:
             receipt["ok"] = False
         results.append(receipt)
 
     all_ok = not index_findings and all(r["ok"] for r in results) and len(results) > 0
+    signed_count = sum(r["ok"] and r["signature"]["status"] == "verified" for r in results)
+    unsigned = [r["id"] for r in results if r.get("signature", {}).get("status") in ("unsigned", "missing")]
+    if all_ok and signed_count == len(results):
+        signature_status = "verified"
+    elif unsigned and len(unsigned) == len(results):
+        signature_status = "unsigned"
+    elif unsigned and signed_count + len(unsigned) == len(results):
+        signature_status = "partial"
+    else:
+        signature_status = "failed"
     return {
         "schema": "siso.skills.verify/1",
+        "mode": "distribution" if distribution else "source-lint",
+        "signature_status": signature_status,
+        "total_packs": len(results),
+        "signed_count": signed_count,
+        "signed_packs": signed_count,
+        "unsigned_packs": unsigned,
         "packs_checked": len(results),
         "packs_passed": sum(1 for r in results if r["ok"]),
         "ok": all_ok,
@@ -955,22 +1023,27 @@ def verify_all(
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Verify SISO Agent OS signed skill packs and run ToxicSkills + Privacy linter.")
+    parser = argparse.ArgumentParser(description="Lint skill sources or verify a complete signed distribution.")
+    parser.add_argument("--mode", choices=("source-lint", "distribution"),
+                        help="source-lint permits unsigned sources (default), distribution requires all signed packs")
     parser.add_argument("--root", type=Path, default=HERE, help="skills root directory (default: runtime/skills)")
-    parser.add_argument("--pack", action="append", dest="packs", help="verify specific pack name (repeatable)")
+    parser.add_argument("--pack", action="append", dest="packs",
+                        help="select a source pack (repeatable). Distribution always checks the full set")
     parser.add_argument("--all", action="store_true", help="verify index.json and all packs (default)")
-    parser.add_argument("--keyring", type=Path, default=None, help="optional Ed25519 keyring JSON file")
-    parser.add_argument("--require-signature", action="store_true", help="fail closed if any pack is unsigned")
+    parser.add_argument("--keyring", type=Path, help="Ed25519 JSON keyring, independently pinned outside the download for distribution")
+    parser.add_argument("--require-signature", action="store_true", help="alias for --mode distribution")
     parser.add_argument("--backend", choices=("auto", "stdlib", "openssl"), default="auto", help="Ed25519 verification backend")
     parser.add_argument("--json", action="store_true", help="emit machine-readable JSON receipt")
     args = parser.parse_args(argv)
 
     if args.packs and args.all:
         parser.error("--pack and --all are mutually exclusive")
+    if args.mode == "source-lint" and args.require_signature:
+        parser.error("--require-signature requires distribution mode")
 
     if args.packs:
         for name in args.packs:
-            if not (args.root / name).is_dir():
+            if not PACK_ID_RE.fullmatch(name) or not (args.root / name).is_dir():
                 if args.json:
                     print(json.dumps({"ok": False, "error": f"unknown pack: {name}"}))
                 else:
@@ -981,6 +1054,7 @@ def main(argv: list[str] | None = None) -> int:
         args.root,
         pack_names=args.packs,
         keyring_path=args.keyring,
+        mode=args.mode,
         require_signature=args.require_signature,
         backend=args.backend,
     )
@@ -989,12 +1063,13 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(report, indent=2))
     else:
         for finding in report["index_findings"]:
-            print(f"FAIL [index.json:{finding['line']}] {finding['rule']}: {finding['message']}", file=sys.stderr)
+            print(f"FAIL [{finding['file']}:{finding['line']}] {finding['rule']}: {finding['message']}", file=sys.stderr)
         for pack in report["packs"]:
             if pack["ok"]:
                 print(
                     f"OK   {pack['id']}@{pack['version']} ({pack['domain']}, "
-                    f"{pack['skill_lines']} lines, sha256={pack['content_sha256'][:12]})"
+                    f"{pack['skill_lines']} lines, sha256={pack['content_sha256'][:12]}, "
+                    f"signature={pack['signature']['status']})"
                 )
             else:
                 for finding in pack["findings"]:
@@ -1003,10 +1078,12 @@ def main(argv: list[str] | None = None) -> int:
                         f"{finding['rule']}: {finding['message']}",
                         file=sys.stderr,
                     )
-        if report["ok"]:
-            print(f"skills-verify: OK ({report['packs_passed']}/{report['packs_checked']} packs verified, 0 findings)")
-        else:
-            print(f"skills-verify: FAILED ({report['packs_passed']}/{report['packs_checked']} packs passed)", file=sys.stderr)
+        print(
+            f"skills-verify: {report['mode']} {'OK' if report['ok'] else 'FAILED'} "
+            f"({report['packs_passed']}/{report['total_packs']} packs passed, "
+            f"signature_status={report['signature_status']}, signed_count={report['signed_count']})",
+            file=sys.stdout if report["ok"] else sys.stderr,
+        )
 
     return 0 if report["ok"] else 1
 

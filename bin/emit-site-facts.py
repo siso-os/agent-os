@@ -20,10 +20,12 @@ def format_status(facts: dict) -> str:
     tf = facts["receipts"]["transcript_forensics"]
     cg = facts["receipts"]["codegraphd"]
     ev = facts["receipts"]["evals"]
+    skills = facts["receipts"]["skills"]
     lines = [
         f"SISO Agent OS ({facts['repo']}) · {facts['license']} · ships_to_clients={str(facts['ships_to_clients']).lower()}",
         f"  layout   : {len(facts['top_level_folders'])} folders ({', '.join(facts['top_level_folders'])})",
         f"  inventory: {c['tracked_files']} files · {c['modules']} modules · {c['skill_packs']} skill packs · {c['eval_jobs']} frozen eval jobs · {c['test_files']} test files · {c['cli_verbs']} CLI verbs",
+        f"  skills   : {skills['signature_status']} ({c['skills_unsigned_count']}/{c['skill_packs']} without signatures)",
         f"  hooks    : {c['hooks']} canonical hooks across {c['hook_profiles']} composable profiles ({', '.join(facts['hook_profiles'])})",
         f"  receipts : {tf['transcripts']} transcripts / {tf['model_calls']:,} calls -> {tf['verify_land_wait_pct']}% verify-land-wait, {tf['github_polling_pct']}% ({tf['github_polling_calls']:,} calls, ~{tf['github_polls_per_pr_avg']}/PR) GH polling",
         f"  codegraph: {cg['index_seconds']} s cold index · {cg['reindex_ms']} ms reindex · {cg['find_ms']} ms find · {cg['callers_ms']} ms callers",
