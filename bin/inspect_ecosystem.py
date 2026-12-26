@@ -356,6 +356,21 @@ def is_test_file(rel: str) -> bool:
     return bool(TEST_NAME.search(rel))
 
 
+def skill_signatures(tree, skills):
+    """Inventory can prove absence. A signature declaration alone cannot prove origin."""
+    unsigned = []
+    for row in skills["packs"]:
+        pack = tree.json(row["path"] + "/pack.json")
+        require(pack["id"] == row["id"], "capability-set", "skill manifest id")
+        signatures = pack.get("signatures", [])
+        require(isinstance(signatures, list), "skill-signatures")
+        if not signatures and pack.get("signature") is None:
+            unsigned.append(row["id"])
+    all_unsigned = len(unsigned) == len(skills["packs"])
+    return {"signature_status": "unsigned" if all_unsigned else "unverified",
+            "signed_packs": 0 if all_unsigned else None, "unsigned_packs": sorted(unsigned)}
+
+
 def native_facts(tree, layers, sources, manifest, skills, verbs, parts):
     """Keep the original site-facts/1 detail for consumers of site --native."""
     # A deleted output can be repaired in one pass. Its index entry still counts.
@@ -398,6 +413,7 @@ def native_facts(tree, layers, sources, manifest, skills, verbs, parts):
     cli_verbs = sorted(verbs)
     agent_os_parts = sorted(parts)
     skill_packs = sorted(pack["id"] for pack in skills["packs"])
+    signatures = skill_signatures(tree, skills)
     evals = eval_receipt(tree)
 
     return {
@@ -415,6 +431,8 @@ def native_facts(tree, layers, sources, manifest, skills, verbs, parts):
             "hooks": len(hooks_list),
             "hook_profiles": len(hook_profiles),
             "skill_packs": len(skill_packs),
+            "skills_signed_count": signatures["signed_packs"],
+            "skills_unsigned_count": len(signatures["unsigned_packs"]),
             "eval_jobs": evals["jobs_frozen"],
             "cli_verbs": len(cli_verbs),
             "agent_os_parts": len(agent_os_parts),
@@ -427,6 +445,7 @@ def native_facts(tree, layers, sources, manifest, skills, verbs, parts):
         "agent_os_parts": agent_os_parts,
         "modules": modules,
         "receipts": {
+            "skills": signatures,
             "transcript_forensics": {
                 "transcripts": 700,
                 "model_calls": 219630,
@@ -509,7 +528,6 @@ def capabilities(tree, verbs, parts, hooks, skills):
         rows.append(dict(kind="hook", id=hook["id"], owner="runtime", mode="unknown",
                          evidence=ref(HOOKS, f"/hooks/{i}")))
     for i, pack in enumerate(skills["packs"]):
-        tree.read(pack["path"] + "/pack.json")
         rows.append(dict(kind="skill", id=pack["id"], owner="runtime", mode="unknown",
                          evidence=ref(SKILLS, f"/packs/{i}")))
     return sorted(rows, key=lambda row: (row["kind"], row["id"]))
@@ -558,7 +576,11 @@ def collect(tree):
     }
     inspection["counts"] = {**counts_for(inspection), "tests.discovered": counts["test_files"],
                             "evals.completed": ev["jobs_completed"], "evals.frozen": ev["jobs_frozen"],
-                            "files.tracked": counts["tracked_files"]}
+                            "files.tracked": counts["tracked_files"],
+                            "skills_unsigned_count": counts["skills_unsigned_count"]}
+    # The portable contract accepts only measured integer counts.
+    if counts["skills_signed_count"] is not None:
+        inspection["counts"]["skills_signed_count"] = counts["skills_signed_count"]
     require(set(contract["required"]) == inspection.keys() == contract["properties"].keys(), "contract-fields")
     require({v["id"] for v in contract["examples"]} == DOMAINS.keys(), "contract-vectors")
     for example in contract["examples"]:

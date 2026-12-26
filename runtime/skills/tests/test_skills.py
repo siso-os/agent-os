@@ -78,6 +78,7 @@ class LiveSkillPacksTest(unittest.TestCase):
         payload = json.loads(all_run.stdout)
         self.assertTrue(payload["ok"])
         self.assertEqual(payload["packs_checked"], 6)
+        self.assertEqual(payload["mode"], "source-lint")
 
         one_run = subprocess.run(
             [sys.executable, str(SKILLS_DIR / "verify.py"), "--pack", "bedrock-quality", "--json"],
@@ -95,6 +96,197 @@ class LiveSkillPacksTest(unittest.TestCase):
             text=True,
         )
         self.assertEqual(missing_run.returncode, 2)
+
+    def test_source_lint_reports_unsigned_checkout(self):
+        run = subprocess.run(
+            [sys.executable, SKILLS_DIR / "verify.py", "--all", "--mode", "source-lint", "--json"],
+            capture_output=True, text=True, check=True,
+        )
+        report = json.loads(run.stdout)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["mode"], "source-lint")
+        self.assertEqual(report["signature_status"], "unsigned")
+        self.assertEqual(report["total_packs"], 6)
+        self.assertEqual(report["signed_count"], 0)
+        self.assertEqual(report["signed_packs"], 0)
+        self.assertEqual(report["unsigned_packs"], sorted(EXPECTED_PACKS))
+        for pack in report["packs"]:
+            self.assertEqual(pack["signature"]["status"], "unsigned")
+
+
+class DistributionTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        cls.signed = root / "signed"
+        cls.signed.mkdir()
+        copy_skills_tree(cls.signed)
+        # A separate implementation signs the actual pack payloads. Only the
+        # public policy and signed copies survive fixture setup.
+        with tempfile.TemporaryDirectory() as signing:
+            key = Path(signing) / "test.pem"
+            message = Path(signing) / "payload"
+            subprocess.run(["openssl", "genpkey", "-algorithm", "Ed25519", "-out", key], check=True)
+            cls.public = subprocess.check_output(["openssl", "pkey", "-in", key, "-pubout"], text=True)
+            for path in cls.signed.glob("*/pack.json"):
+                pack = json.loads(path.read_text())
+                message.write_bytes(verify.canonical_signing_payload(
+                    pack["id"], pack["version"], pack["content_sha256"],
+                ))
+                signature = subprocess.check_output([
+                    "openssl", "pkeyutl", "-sign", "-rawin", "-inkey", key, "-in", message,
+                ])
+                pack["signatures"] = [{
+                    "algorithm": "ed25519", "key_id": "test",
+                    "signature_b64": base64.b64encode(signature).decode("ascii"),
+                }]
+                path.write_text(json.dumps(pack))
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = shutil.copytree(self.signed, Path(tmp.name) / "download")
+        self.keyring = Path(tmp.name) / "policy" / "keyring.json"
+        self.keyring.parent.mkdir()
+        self.key = {"key_id": "test", "status": "active", "public_key_pem": self.public}
+        self.write_policy([self.key])
+        self.manifest = self.root / "agent-ship" / "pack.json"
+
+    def write_policy(self, keys):
+        self.keyring.write_text(json.dumps({"schema": verify.KEYRING_SCHEMA, "keys": keys}))
+
+    def cli(self, *args, failure=None):
+        run = subprocess.run(
+            [sys.executable, SKILLS_DIR / "verify.py", "--root", self.root, "--json", *args],
+            capture_output=True, text=True,
+        )
+        self.assertEqual(run.returncode, int(failure is not None), run.stderr or run.stdout)
+        result = json.loads(run.stdout)
+        self.assertEqual(result["ok"], failure is None, result)
+        if failure:
+            findings = result["index_findings"] + [f for p in result["packs"] for f in p["findings"]]
+            self.assertIn(failure, [f["rule"] for f in findings], result)
+            self.assertNotEqual(result["signature_status"], "verified")
+        return result
+
+    def distribution(self, failure=None, *extra):
+        return self.cli("--all", "--mode", "distribution", "--keyring", self.keyring, *extra, failure=failure)
+
+    def test_all_signed_with_independent_policy(self):
+        for result in (
+            self.distribution(None, "--require-signature"),
+            self.distribution(),
+            self.cli("--all", "--require-signature", "--keyring", self.keyring),
+        ):
+            self.assertEqual(result["mode"], "distribution")
+            self.assertEqual(result["signature_status"], "verified")
+            self.assertEqual(result["signed_count"], 6)
+            self.assertEqual(result["packs_passed"], 6)
+            self.assertEqual(result["unsigned_packs"], [])
+        source = self.cli("--mode", "source-lint", "--keyring", self.keyring)
+        self.assertEqual(source["mode"], "source-lint")
+        self.assertEqual(source["signature_status"], "verified")
+
+    def test_one_missing_signature_and_source_partial(self):
+        pack = json.loads(self.manifest.read_text())
+        pack["signatures"] = []
+        self.manifest.write_text(json.dumps(pack))
+        result = self.distribution("signature/missing")
+        self.assertEqual(result["unsigned_packs"], ["agent-ship"])
+        self.cli("--pack", "bedrock-quality", "--require-signature", "--keyring", self.keyring,
+                 failure="signature/missing")
+        source = self.cli("--mode", "source-lint", "--keyring", self.keyring)
+        self.assertEqual(source["signed_count"], 5)
+        self.assertEqual(source["signature_status"], "partial")
+        self.assertEqual(source["unsigned_packs"], ["agent-ship"])
+
+    def test_one_byte_edit_and_rehashed_content(self):
+        skill = self.manifest.with_name("SKILL.md")
+        data = bytearray(skill.read_bytes())
+        data[0] ^= 1
+        skill.write_bytes(data)
+        result = self.distribution("hash/content-digest-mismatch")
+        self.assertEqual(result["signed_count"], 5)
+        damaged = next(p for p in result["packs"] if p["id"] == "agent-ship")
+        self.assertEqual(damaged["signature"]["status"], "failed")
+        self.assertEqual(damaged["signature"]["verified"], 0)
+        rehash_pack(self.root, "agent-ship")
+        self.distribution("signature/invalid")
+
+    def test_changed_manifest_metadata(self):
+        pack = json.loads(self.manifest.read_text())
+        pack["install_hint"] += "x"
+        self.manifest.write_text(json.dumps(pack))
+        self.distribution("index/install_hint-mismatch")
+
+    def test_valid_signature_does_not_hide_revoked_cosigner(self):
+        self.write_policy([self.key, {**self.key, "key_id": "old", "status": "revoked"}])
+        pack = json.loads(self.manifest.read_text())
+        pack["signatures"].append({**pack["signatures"][0], "key_id": "old"})
+        self.manifest.write_text(json.dumps(pack))
+        self.distribution("signature/revoked-key")
+
+    def test_invalid_signature(self):
+        pack = json.loads(self.manifest.read_text())
+        entry = pack["signatures"][0]
+        signature = bytearray(base64.b64decode(entry["signature_b64"]))
+        signature[0] ^= 1
+        entry["signature_b64"] = base64.b64encode(signature).decode("ascii")
+        self.manifest.write_text(json.dumps(pack))
+        self.distribution("signature/invalid")
+
+    def test_only_current_active_signers(self):
+        for change, rule in (
+            ({"status": "revoked"}, "signature/revoked-key"),
+            ({"status": "rotated"}, "signature/key-status"),
+            ({"status": "unknown"}, "signature/key-status"),
+            ({"key_id": "other"}, "signature/unknown-key"),
+            ({"not_after": "2000-01-01T00:00:00Z"}, "signature/key-expired"),
+            ({"not_before": "2999-01-01T00:00:00Z"}, "signature/key-not-yet-valid"),
+        ):
+            with self.subTest(change=change):
+                self.write_policy([{**self.key, **change}])
+                self.distribution(rule)
+        del self.key["status"]
+        self.write_policy([self.key])
+        self.distribution("signature/key-status")
+
+    def test_no_implicit_empty_or_ambiguous_policy(self):
+        bundled = self.root / "keyring.json"
+        shutil.copyfile(self.keyring, bundled)
+        self.cli("--mode", "distribution", failure="signature/keyring-required")
+        self.cli("--require-signature", failure="signature/keyring-required")
+        self.write_policy([])
+        self.distribution("signature/empty-keyring")
+        self.write_policy([{**self.key, "status": "revoked"}, self.key])
+        self.distribution("signature/bad-keyring")
+        self.keyring.write_text("{")
+        self.distribution("signature/bad-keyring")
+        self.keyring.unlink()
+        self.distribution("signature/bad-keyring")
+
+    def test_bundled_keyring_and_external_symlink_are_rejected(self):
+        bundled = self.root / "keyring.json"
+        shutil.copyfile(self.keyring, bundled)
+        nested = self.manifest.with_name("keyring.json")
+        shutil.copyfile(self.keyring, nested)
+        alias = self.keyring.with_name("alias.json")
+        alias.symlink_to(bundled)
+        internal_alias = self.root / "policy.json"
+        internal_alias.symlink_to(self.keyring)
+        for path in (self.root / "index.json", bundled, nested, alias, internal_alias):
+            with self.subTest(path=path):
+                self.cli("--mode", "distribution", "--keyring", path, failure="signature/keyring-not-external")
+
+    def test_removing_pack_and_index_entry_cannot_shrink_distribution(self):
+        shutil.rmtree(self.manifest.parent)
+        index = self.root / "index.json"
+        data = json.loads(index.read_text())
+        data["packs"] = [p for p in data["packs"] if p["id"] != "agent-ship"]
+        index.write_text(json.dumps(data))
+        self.distribution("index/distribution-packs")
 
 
 class PlantedBugAndSecurityLinterTest(unittest.TestCase):

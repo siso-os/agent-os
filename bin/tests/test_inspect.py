@@ -65,6 +65,8 @@ class Contract(unittest.TestCase):
         self.assertEqual({c["id"]: c["value"] for c in facts["counts"]}, info["counts"])
         self.assertEqual(info["counts"]["capabilities.mcp"], 0)
         self.assertEqual(info["counts"]["capabilities.cli"], 11)
+        self.assertEqual(info["counts"]["skills_signed_count"], 0)
+        self.assertEqual(info["counts"]["skills_unsigned_count"], 6)
         receipt = info["receipts"]["evals"]
         self.assertEqual(receipt, {"status": "not_run", "jobs_completed": 0, "jobs_target": 40, "score": None})
         self.assertEqual(facts["results"][0]["status"], "pending")
@@ -117,6 +119,20 @@ class GitInventory(unittest.TestCase):
         for name in reader.OUTPUTS:
             self.assertEqual((self.root / name).read_bytes(), self.source.read(name), name)
         self.assertEqual(self.run_emitter("--check").returncode, 0)
+
+    def test_inventory_never_promotes_signature_presence_to_verification(self):
+        native, _ = reader.collect(self.source)
+        self.assertEqual(native["receipts"]["skills"]["signature_status"], "unsigned")
+        path = "runtime/skills/agent-ship/pack.json"
+        pack = self.source.json(path)
+        pack["signatures"] = [{"key_id": "unknown"}]
+        self.mutate(path, reader.encode(pack))
+        native, outputs = reader.collect(reader.Tree(self.root))
+        self.assertEqual(native["receipts"]["skills"]["signature_status"], "unverified")
+        self.assertIsNone(native["counts"]["skills_signed_count"])
+        counts = reader.decode(outputs["ECOSYSTEM.json"])["inspection"]["counts"]
+        self.assertEqual(counts["skills_unsigned_count"], 5)
+        self.assertNotIn("skills_signed_count", counts)
 
     def test_same_count_verb_swap_fails_before_drift_and_leaves_ref_intact(self):
         source = self.source.read("bin/siso")
