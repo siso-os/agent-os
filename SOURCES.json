@@ -31,7 +31,7 @@
       "name": "siso-voice",
       "path": "runtime/voice",
       "repo": "https://github.com/siso-os/siso-voice",
-      "commit": "d48ce4da9773a7f8747e0d37b67bd797bec4fece",
+      "commit": "6ecdbb69b1532e34daa8e8ee50b18849194018c9",
       "date": "2026-12-26",
       "license": "MIT",
       "left_out": [
