@@ -1,4 +1,4 @@
-"""Tests for the thin 9-verb umbrella CLI `bin/siso`."""
+"""Tests for the thin umbrella CLI `bin/siso`."""
 from __future__ import annotations
 
 import json
@@ -12,7 +12,7 @@ from pathlib import Path
 BIN_DIR = Path(__file__).resolve().parents[1]
 REPO = BIN_DIR.parent
 SISO_BIN = BIN_DIR / "siso"
-EXPECTED_VERBS = ("where", "have", "bench", "check", "ship", "ui", "site", "ops", "eval")
+EXPECTED_VERBS = ("where", "have", "bench", "check", "ship", "ui", "site", "inspect", "map", "ops", "eval")
 
 
 def run_siso(*args: str, env: dict[str, str] | None = None, exe: Path = SISO_BIN) -> subprocess.CompletedProcess[str]:
@@ -23,7 +23,7 @@ def run_siso(*args: str, env: dict[str, str] | None = None, exe: Path = SISO_BIN
 
 
 class SisoUmbrellaCliTest(unittest.TestCase):
-    def test_top_level_help_and_json_list_exact_nine_verbs(self):
+    def test_top_level_help_and_json_list_exact_verbs(self):
         help_run = run_siso("--help")
         self.assertEqual(help_run.returncode, 0, help_run.stderr)
         for verb in EXPECTED_VERBS:
@@ -33,7 +33,7 @@ class SisoUmbrellaCliTest(unittest.TestCase):
         self.assertEqual(json_run.returncode, 0, json_run.stderr)
         data = json.loads(json_run.stdout)
         self.assertEqual(tuple(data["verbs"]), EXPECTED_VERBS)
-        self.assertEqual(len(data["verbs"]), 9)
+        self.assertEqual(len(data["verbs"]), len(EXPECTED_VERBS))
 
     def test_every_verb_supports_help(self):
         for verb in EXPECTED_VERBS:
@@ -157,11 +157,37 @@ class SisoUmbrellaCliTest(unittest.TestCase):
 
         live_json = run_siso("site", "--json")
         self.assertEqual(live_json.returncode, 0, live_json.stderr)
-        facts = json.loads(live_json.stdout)
+        self.assertEqual(live_json.stdout.encode(), (REPO / "site-facts.json").read_bytes())
+        self.assertEqual(json.loads(live_json.stdout)["schema"], "siso.site-facts/2")
+        native = run_siso("site", "--native", "--json")
+        self.assertEqual(native.returncode, 0, native.stderr)
+        facts = json.loads(native.stdout)
         self.assertEqual(facts["schema"], "siso.site-facts/1")
-        self.assertEqual(facts["counts"]["cli_verbs"], 9)
+        self.assertEqual(facts["counts"]["cli_verbs"], len(EXPECTED_VERBS))
         self.assertEqual(facts["counts"]["skill_packs"], 6)
         self.assertEqual(facts["counts"]["eval_jobs"], 40)
+
+    def test_inspect_and_map_agree_with_dispatch_and_committed_facts(self):
+        result = run_siso("inspect", "--json")
+        alias = run_siso("map", "--json")
+        self.assertEqual((result.returncode, alias.returncode), (0, 0), result.stdout)
+        self.assertEqual(result.stdout, alias.stdout)
+        data = json.loads(result.stdout)
+        self.assertTrue(data["complete"])
+        self.assertIsNone(data["gateway"])
+        self.assertEqual(len(data["repos"]), 1)
+        row = data["repos"][0]
+        self.assertEqual(row["inspection"], json.loads((REPO / "ECOSYSTEM.json").read_bytes())["inspection"])
+        self.assertEqual(row["facts"], json.loads((REPO / "site-facts.json").read_bytes()))
+        verbs = [item["id"] for item in row["inspection"]["capabilities"] if item["kind"] == "cli"]
+        self.assertEqual(verbs, sorted(EXPECTED_VERBS))
+
+    def test_inspection_missing_ref_leaks_no_local_path_or_git_error(self):
+        result = run_siso("inspect", "--ref", "no-such-revision", "--json")
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(json.loads(result.stdout)["status"], "incomplete")
+        self.assertNotIn(str(REPO), result.stdout + result.stderr)
+        self.assertNotIn("no-such-revision", result.stdout + result.stderr)
 
     def test_ops_verb_local_and_dry_run(self):
         dry = run_siso("ops", "--dry-run", "--json")

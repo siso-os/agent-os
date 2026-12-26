@@ -26,12 +26,14 @@ jobs:
           python-version: '3.12'
       - name: Layout, sources, import edges, single copies, private data
         run: python3 bin/check-repo.py
-      - name: Deterministic site-facts check
+      - name: Byte-for-byte inventory, boot page and site facts
         run: python3 bin/emit-site-facts.py --check
-      - name: The checker catches planted damage
-        run: python3 -m unittest bin/tests/test_bin.py
-      - name: Thin 9-verb siso umbrella CLI tests
-        run: python3 -m unittest bin/tests/test_siso_cli.py
+      - name: Inspection, CLI and planted damage (no skips)
+        shell: bash
+        run: |
+          python3 -B -m unittest bin/tests/test_inspect.py bin/tests/test_siso_cli.py bin/tests/test_bin.py 2>&1 | tee "$RUNNER_TEMP/inspection.log"
+          grep -Eq '^Ran [1-9][0-9]* tests' "$RUNNER_TEMP/inspection.log"
+          grep -qx 'OK' "$RUNNER_TEMP/inspection.log"
       - name: Canonical signed skill packs verify and tests
         run: |
           python3 runtime/skills/verify.py --all

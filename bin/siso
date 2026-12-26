@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-"""siso <verb> [options]: thin 9-verb umbrella CLI for SISO Agent OS.
+"""siso <verb> [options]: thin umbrella CLI for SISO Agent OS.
 
-Resolves multi-CLI sprawl with 9 canonical verbs across SISO's 4 non-stack domains:
+Resolves multi-CLI sprawl with canonical verbs across SISO's 4 non-stack domains:
   where   locate ADR-0031 domains, Agent OS layers, and internal modules
   have    search installed skill packs, hooks, tools, and capabilities before building
   bench   dispatch to `bedrock bench` (or emit install/usage receipt)
   check   run repo integrity (check-repo + skills verify + eval scar verifier)
   ship    delegate to zero-poll `bin/ship` / `bin/siso-lander`
   ui      inspect `agency-builder` skill pack & `uihub promote --mit-only` entry points
-  site    emit or verify deterministic `site-facts.json`
+  site    emit, verify or read portable and native facts
+  inspect verify tracked evidence, optionally probe live Code Mode
+  map     read the same inventory as inspect
   ops     delegate to `bedrock-machine` / local fleet admission & status checks
   eval    delegate to 40-job `work/evals/score.py` & `work/evals/scar_compiler.py`
 
@@ -69,7 +71,9 @@ VERBS: dict[str, str] = {
     "check": "run repo, skill pack, and frozen 40-job eval integrity checks",
     "ship": "delegate to zero-poll bin/ship or bin/siso-lander",
     "ui": "inspect agency-builder skill pack and uihub promote --mit-only",
-    "site": "emit or verify deterministic site-facts.json",
+    "site": "emit or verify the inventory and site facts",
+    "inspect": "verify tracked evidence and report the ecosystem inventory",
+    "map": "show the same verified inventory as inspect",
     "ops": "delegate to bedrock-machine or local fleet status checks",
     "eval": "delegate to work/evals/score.py and work/evals/scar_compiler.py",
 }
@@ -553,7 +557,10 @@ def cmd_site(argv: list[str]) -> int:
     mode.add_argument("--status", action="store_true", help="show concise status summary")
     parser.add_argument("--dry-run", action="store_true", help="show emit-site-facts command without running")
     parser.add_argument("--json", action="store_true", help="emit JSON output")
+    mode.add_argument("--native", action="store_true", help="with --json, keep native site-facts/1 detail")
     args = parser.parse_args(argv)
+    if args.native and not args.json:
+        parser.error("--native requires --json")
 
     script = ROOT / "bin" / "emit-site-facts.py"
     if args.check:
@@ -563,7 +570,7 @@ def cmd_site(argv: list[str]) -> int:
         cmd = [sys.executable, str(script)]
         mode_name = "emit"
     elif args.json and not args.status:
-        cmd = [sys.executable, str(script), "--stdout"]
+        cmd = [sys.executable, str(script), "--stdout", *(["--native"] if args.native else [])]
         mode_name = "stdout"
     else:
         cmd = [sys.executable, str(script), "--status"]
@@ -666,7 +673,7 @@ def cmd_ops(argv: list[str]) -> int:
             return done.returncode
         return subprocess.run(cmd).returncode
 
-    facts_run = subprocess.run([sys.executable, str(ROOT / "bin" / "emit-site-facts.py"), "--stdout"], capture_output=True, text=True)
+    facts_run = subprocess.run([sys.executable, str(ROOT / "bin" / "emit-site-facts.py"), "--stdout", "--native"], capture_output=True, text=True)
     facts = json.loads(facts_run.stdout) if facts_run.returncode == 0 else {}
     payload = {
         "verb": "ops",
@@ -758,6 +765,42 @@ def cmd_eval(argv: list[str]) -> int:
     return 0 if payload["ok"] else 1
 
 
+def _inventory(verb: str, argv: list[str]) -> int:
+    from inspect_ecosystem import encode, inspect
+
+    parser = argparse.ArgumentParser(prog=f"siso {verb}", description=VERBS[verb])
+    parser.add_argument("--json", action="store_true", help="print the inspection and site facts")
+    parser.add_argument("--ref", help="read an immutable local Git revision instead of tracked edits")
+    parser.add_argument("--live", action="store_true", help="allow an explicit loopback observation")
+    parser.add_argument("--gateway", action="store_true", help="probe Code Mode tools/list with --live")
+    args = parser.parse_args(argv)
+    if args.live != args.gateway:
+        parser.error("use --live and --gateway together")
+    payload, code = inspect(ROOT, ref=args.ref, gateway=args.gateway)
+    if args.json:
+        sys.stdout.buffer.write(encode(payload))
+    else:
+        row = payload["repos"][0]
+        print(f"{row['id']} · {row['state']}")
+        if row["inspection"]:
+            info = row["inspection"]
+            print(f"  {info['boot_bytes']} boot bytes · {len(info['capabilities'])} capabilities")
+            print("  " + " ".join(c["id"] for c in info["capabilities"] if c["kind"] == "cli"))
+        for issue in row["issues"]:
+            print("  " + issue["code"], issue["path"] or "")
+        if args.gateway:
+            print(f"  gateway {payload['gateway']['status']} · {payload['gateway']['verified_tools']} verified tools")
+    return code
+
+
+def cmd_inspect(argv: list[str]) -> int:
+    return _inventory("inspect", argv)
+
+
+def cmd_map(argv: list[str]) -> int:
+    return _inventory("map", argv)
+
+
 HANDLERS = {
     "where": cmd_where,
     "have": cmd_have,
@@ -766,6 +809,8 @@ HANDLERS = {
     "ship": cmd_ship,
     "ui": cmd_ui,
     "site": cmd_site,
+    "inspect": cmd_inspect,
+    "map": cmd_map,
     "ops": cmd_ops,
     "eval": cmd_eval,
 }
@@ -777,7 +822,7 @@ def main(argv: list[str] | None = None) -> int:
         lines = [
             "usage: siso <verb> [options]",
             "",
-            "Canonical 9-verb umbrella CLI for SISO Agent OS:",
+            f"Canonical {len(VERBS)}-verb umbrella CLI for SISO Agent OS:",
             *[f"  {verb:<8} {desc}" for verb, desc in VERBS.items()],
             "",
             "Run `siso <verb> --help` for per-verb options. Every verb supports --json.",
