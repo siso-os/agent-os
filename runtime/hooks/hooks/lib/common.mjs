@@ -1,7 +1,18 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, fstatSync, mkdirSync, openSync, readSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { overlay } from './overlay.mjs';
+
+// For words only, never for a guard: an overlay that cannot be read counts as none here.
+function ours() {
+  try { return overlay('kit-hooks'); } catch { return {}; }
+}
+
+// What a hook calls the person these agents work for.
+export function ownerName() {
+  return ours().ask?.owner || 'the owner';
+}
 
 export async function readPayload() {
   let raw = '';
@@ -20,6 +31,11 @@ export function stateRoot() {
 
 export function safeId(value) {
   return String(value || 'unknown').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
+}
+
+// Strip MCP server prefixes (`mcp__server__tool` or `mcp_server_sub_tool`) to recover the bare tool name.
+export function stripToolName(name) {
+  return typeof name === 'string' ? name.replace(/^mcp__.+?__/, '').replace(/^mcp_[^_]+_[^_]+_/, '') : '';
 }
 
 export function writeJsonAtomic(path, value) {
@@ -116,6 +132,29 @@ export function lastAssistantText(input, tailBytes = 262144) {
   return text;
 }
 
+// True when the Claude process running this hook was started from another Claude session's shell: a `claude -p`
+// worker, whose reply goes to a program. Claude Code gives a hook its own session's id and pid (CLAUDE_PID) even then,
+// so the outer session shows only in the process tree. False when it can't tell.
+export function startedByAgent(pid = Number(process.env.CLAUDE_PID) || process.ppid) {
+  const look = (id) => {
+    const [parent, ...name] = execFileSync('ps', ['-o', 'ppid=,comm=', '-p', String(id)],
+      { encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(/\s+/);
+    return { parent: Number(parent), claude: /claude/i.test(name.join(' ').split('/').pop()) };
+  };
+  try {
+    const self = look(pid);
+    if (!self.claude) return false;
+    for (let at = self.parent, hops = 0; at > 1 && hops < 12; hops += 1) {
+      const above = look(at);
+      if (above.claude) return true;
+      at = above.parent;
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 // A T3 thread as the local t3 CLI shows it, or null when it can't be read (another machine, no CLI, a slow server).
 export function t3Thread(threadId, cli = process.env.T3CODE_CLI_PATH) {
   if (!threadId || !cli) return null;
@@ -126,4 +165,35 @@ export function t3Thread(threadId, cli = process.env.T3CODE_CLI_PATH) {
   } catch {
     return null;
   }
+}
+
+// A house's standing team (DECISIONS 118): Markdown tables with the columns Persona | Domain | Thread | Model | Record,
+// in ~/SISO_Workspace/_data/leads/siso-team.md and, before it, the private overlay's `team_files`, as paths under ~
+// (SISO_TEAM_FILES, ':'-separated, overrides both). Each member is { persona, domain, thread, record, file }; the row whose Persona is "(lead)" is the team's
+// lead. Missing or unreadable files give no members.
+export function teamMembers() {
+  const expand = (p) => p.replace(/^~(?=\/|$)/, homedir());
+  const files = (process.env.SISO_TEAM_FILES ?? '').split(':').filter(Boolean).map(expand);
+  if (process.env.SISO_TEAM_FILES === undefined) {
+    files.push(...[...(ours().team_files ?? []), 'SISO_Workspace/_data/leads/siso-team.md'].map((file) => join(homedir(), file)));
+  }
+  const members = [];
+  for (const file of files) {
+    let text;
+    try { text = readFileSync(file, 'utf8'); } catch { continue; }
+    let columns = null;
+    for (const line of text.split('\n')) {
+      const row = line.trim();
+      if (!row.startsWith('|')) { columns = null; continue; }
+      const cells = row.replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim());
+      const names = cells.map((cell) => cell.toLowerCase());
+      if (names.includes('persona') && names.includes('thread') && names.includes('record')) { columns = names; continue; }
+      if (!columns || /^[\s:-]*$/.test(cells.join(''))) continue;
+      const get = (name) => (cells[columns.indexOf(name)] || '').replace(/`/g, '').trim();
+      const thread = get('thread');
+      if (!/^[\w:.-]+$/.test(thread)) continue;
+      members.push({ persona: get('persona'), domain: get('domain'), thread, record: get('record') ? expand(get('record')) : null, file });
+    }
+  }
+  return members;
 }

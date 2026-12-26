@@ -72,7 +72,6 @@ PROFILE_FILES = {
         (f"{HOME_FILES}/.local/bin/t3-db-backup", ".local/bin/t3-db-backup", None),
         ("files/mini/com.siso.t3-db-backup.plist", "Library/LaunchAgents/com.siso.t3-db-backup.plist", "launchd"),
         ("files/mini/com.siso.kit-rollout.plist", "Library/LaunchAgents/com.siso.kit-rollout.plist", "launchd"),
-        ("files/mini/com.siso.omarchy-land.plist", "Library/LaunchAgents/com.siso.omarchy-land.plist", "launchd"),
         ("files/mini/com.siso.mac-ci.plist", "Library/LaunchAgents/com.siso.mac-ci.plist", "launchd"),
         ("files/mini/com.siso.stalled.plist", "Library/LaunchAgents/com.siso.stalled.plist", "launchd"),
         ("files/mini/com.siso.ci-yesterday.plist", "Library/LaunchAgents/com.siso.ci-yesterday.plist", "launchd"),
@@ -85,6 +84,7 @@ RETIRED_PROFILE_FILES = {
     "mac-server": [
         ("Library/LaunchAgents/com.siso.mini-git-recursion-guard.plist", "launchd"),
         ("Library/LaunchAgents/com.siso.ci-box.plist", "launchd"),
+        ("Library/LaunchAgents/com.siso.omarchy-land.plist", "launchd"),
     ],
 }
 

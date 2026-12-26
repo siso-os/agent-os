@@ -1,0 +1,88 @@
+# $0 README hero video pipeline: Charmbracelet VHS v2 -> FFmpeg animated WebP (<1.5 MB) on orphan `media` branch + H.264 MP4 artifact.
+name: readme-media
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/tapes/**'
+      - '.github/workflows/readme-media.yml'
+permissions:
+  contents: write
+concurrency:
+  group: readme-media-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  TZ: UTC
+  SISO_OVERLAY: '0'
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: true
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Install FFmpeg
+        run: sudo apt-get update -qq && sudo apt-get install -yqq ffmpeg
+      - name: Render dark hero tape (VHS v2)
+        uses: charmbracelet/vhs-action@v3
+        with:
+          path: .github/tapes/hero-dark.tape
+      - name: Render light hero tape (VHS v2)
+        uses: charmbracelet/vhs-action@v3
+        with:
+          path: .github/tapes/hero-light.tape
+      - name: Transcode animated WebP (<1.5 MB) and normalize H.264 MP4
+        run: |
+          set -euo pipefail
+          mkdir -p .out/media
+          MAX_BYTES=1572864
+          for variant in dark light; do
+            src=".out/hero-${variant}.mp4"
+            mp4=".out/media/hero-${variant}-1080p.mp4"
+            webp=".out/media/hero-${variant}.webp"
+            ffmpeg -y -i "$src" -c:v libx264 -pix_fmt yuv420p -movflags +faststart "$mp4"
+            for q in 72 60 48; do
+              ffmpeg -y -i "$src" \
+                -vf "fps=15,scale=1080:-1:flags=lanczos" \
+                -c:v libwebp_anim -lossless 0 -preset drawing -compression_level 6 -q:v "$q" -loop 0 -an \
+                "$webp"
+              size=$(stat -c%s "$webp")
+              echo "hero-${variant}.webp (q=${q}): ${size} bytes"
+              if [ "$size" -lt "$MAX_BYTES" ]; then
+                break
+              fi
+            done
+            size=$(stat -c%s "$webp")
+            if [ "$size" -ge "$MAX_BYTES" ]; then
+              echo "::error::hero-${variant}.webp is ${size} bytes (>= ${MAX_BYTES} byte limit)"
+              exit 1
+            fi
+          done
+      - name: Upload H.264 MP4 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: readme-hero-mp4
+          path: .out/media/*.mp4
+          retention-days: 30
+      - name: Publish animated WebP assets to orphan media branch
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          cp .out/media/hero-dark.webp .out/media/hero-light.webp "$work/"
+          cd "$work"
+          git init -b media
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add hero-dark.webp hero-light.webp
+          git commit -m "media: render README dark/light animated WebP from ${GITHUB_SHA::7}"
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git push --force origin media

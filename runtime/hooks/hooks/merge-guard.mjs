@@ -12,7 +12,7 @@
 // `delegate` keeps its own guard for merges into that branch: `guard` is the hook beside this one that runs it. Partners' repos
 // are in the private overlay ("merge_rules" in kit-hooks.json). Any other repo: every check and status on the head finished and
 // passed (a status counts whoever wrote it: agent-fleet model).
-// A repo with `now` lands in batches (omarchy-land tick): a change riding one is refused here, and `now` lands it alone.
+// A repo with `now` lands in batches (`siso-lander` / `work/lander`): a change riding one is refused here, and `now` lands it alone.
 // Where GitHub itself holds the branch until its required checks pass (a ruleset: siso-os/siso-ecosystem), `gh pr merge` and
 // T3's `auto` only queue the change, so checks that are still running do not refuse them. Until 23 Dec they did, and each
 // agent had to sit out the checks: 44 of the 69 times one agent was woken in a night. A failed check, --admin and the API
@@ -27,7 +27,7 @@ import { overlay } from './lib/overlay.mjs';
 import { normalize } from './lib/shell-normalize.mjs';
 
 const RULES = {
-  'example-org/siso-omarchy': { checks: ['test'], now: 'omarchy-land <n> --now' },
+  'example-org/siso-omarchy': { checks: ['test'], now: 'siso-lander --once' },
   'example-org/siso': { checks: ['preflight', 'guard', 'gitleaks'] },
 };
 const GH = process.env.SISO_MERGE_GUARD_GH || 'gh';

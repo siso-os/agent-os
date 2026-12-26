@@ -8,15 +8,19 @@ import { isDeepStrictEqual } from 'node:util';
 
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(readFileSync(join(repositoryRoot, 'hooks.manifest.json'), 'utf8'));
+const AVAILABLE_PROFILES = Object.keys(manifest.profiles);
 const command = process.argv[2] || '';
 let options;
+let selectedProfiles;
 try {
   options = parseOptions(process.argv.slice(3));
+  selectedProfiles = resolveProfiles(options.profile || 'baseline');
 } catch (error) {
   console.error(`ERROR ${error.message}`);
   printUsage();
   process.exit(2);
 }
+const composedHosts = composeHostProfiles(selectedProfiles);
 const targetHome = resolve(options.home || homedir());
 const installRoot = join(targetHome, '.siso', 'agent-hooks', manifest.version);
 
@@ -29,12 +33,54 @@ function parseOptions(args) {
   };
   for (let index = 0; index < args.length; index += 1) {
     if (args[index] === '--home') parsed.home = valueAfter(index++, '--home');
+    else if (args[index] === '--profile') parsed.profile = valueAfter(index++, '--profile');
     else if (args[index] === '--dry-run') parsed.dryRun = true;
     else if (args[index] === '--no-claude') parsed.noClaude = true;
     else if (args[index] === '--no-codex') parsed.noCodex = true;
+    else if (args[index] === '--no-antigravity') parsed.noAntigravity = true;
     else throw new Error(`Unknown option: ${args[index]}`);
   }
   return parsed;
+}
+
+function resolveProfiles(raw) {
+  const names = raw === 'all' ? AVAILABLE_PROFILES : raw.split(',').map((name) => name.trim()).filter(Boolean);
+  if (!names.length) throw new Error('At least one profile must be selected');
+  const unique = [];
+  for (const name of names) {
+    if (!AVAILABLE_PROFILES.includes(name)) {
+      throw new Error(`Unknown profile: ${name} (valid: ${AVAILABLE_PROFILES.join(', ')}, all)`);
+    }
+    if (!unique.includes(name)) unique.push(name);
+  }
+  return unique;
+}
+
+function composeHostProfiles(profileNames) {
+  const hosts = {};
+  for (const profileName of profileNames) {
+    for (const [hostName, hostConfig] of Object.entries(manifest.profiles[profileName])) {
+      if (!hosts[hostName]) {
+        hosts[hostName] = {
+          target: hostConfig.target,
+          ...(hostConfig.format ? { format: hostConfig.format } : {}),
+          ...(hostConfig.section ? { section: hostConfig.section } : {}),
+          ...(hostConfig.optional_dir ? { optional_dir: hostConfig.optional_dir } : {}),
+          mods: [...(hostConfig.mods || [])],
+          events: {}
+        };
+      } else if (hostConfig.mods) {
+        for (const mod of hostConfig.mods) {
+          if (!hosts[hostName].mods.includes(mod)) hosts[hostName].mods.push(mod);
+        }
+      }
+      for (const [event, entries] of Object.entries(hostConfig.events || {})) {
+        hosts[hostName].events[event] ||= [];
+        hosts[hostName].events[event].push(...entries);
+      }
+    }
+  }
+  return hosts;
 }
 
 function shellQuote(value) {
@@ -42,7 +88,7 @@ function shellQuote(value) {
 }
 
 function printUsage() {
-  console.log('Usage: siso-hooks <install|doctor|uninstall> [--home PATH] [--dry-run] [--no-claude] [--no-codex]');
+  console.log('Usage: siso-hooks <install|doctor|uninstall> [--profile baseline|fleet|all] [--home PATH] [--dry-run] [--no-claude] [--no-codex] [--no-antigravity]');
 }
 
 function hookFilesById() {
@@ -56,45 +102,54 @@ function managedCommand(entry, files) {
   return `node ${shellQuote(join(installRoot, file))}${args ? ` ${args}` : ''}`;
 }
 
-function managedGroup(entry, files) {
-  const group = { hooks: [{
+function managedGroup(entry, files, format) {
+  const line = {
     type: 'command',
     command: managedCommand(entry, files),
+    ...(entry.if ? { if: entry.if } : {}),
     ...(entry.timeout ? { timeout: entry.timeout } : {}),
     ...(entry.async ? { async: true } : {})
-  }] };
+  };
+  if (format === 'antigravity' && !entry.matcher) return line;
+  const group = { hooks: [line] };
   if (entry.matcher) group.matcher = entry.matcher;
   return group;
 }
 
-function isManagedGroup(group) {
-  return Array.isArray(group?.hooks) && group.hooks.some((hook) =>
-    typeof hook.command === 'string' && hook.command.includes('/.siso/agent-hooks/'));
-}
-
 function stripManagedHooks(group) {
+  if (typeof group?.command === 'string') {
+    return group.command.includes('/.siso/agent-hooks/') ? null : group;
+  }
   const hooks = (group?.hooks || []).filter((hook) =>
     !(typeof hook.command === 'string' && hook.command.includes('/.siso/agent-hooks/')));
   return hooks.length ? { ...group, hooks } : null;
 }
 
-function applyProfile(profileName, mode) {
-  const profile = manifest.profiles[profileName];
-  const target = join(targetHome, profile.target);
+function hostSkipped(hostName, hostConfig) {
+  if (hostName === 'claude' && options.noClaude) return true;
+  if (hostName === 'codex' && options.noCodex) return true;
+  if (hostName === 'antigravity' && options.noAntigravity) return true;
+  if (hostConfig.optional_dir && !existsSync(join(targetHome, hostConfig.optional_dir))) return true;
+  return false;
+}
+
+function applyHost(hostName, hostConfig, mode) {
+  const target = join(targetHome, hostConfig.target);
+  const section = hostConfig.section || 'hooks';
   const prior = existsSync(target) ? readFileSync(target, 'utf8') : null;
   const existing = prior ? JSON.parse(prior) : {};
-  existing.hooks ||= {};
+  existing[section] ||= {};
 
-  for (const event of Object.keys(existing.hooks)) {
-    existing.hooks[event] = existing.hooks[event].map(stripManagedHooks).filter(Boolean);
-    if (existing.hooks[event].length === 0) delete existing.hooks[event];
+  for (const event of Object.keys(existing[section])) {
+    existing[section][event] = existing[section][event].map(stripManagedHooks).filter(Boolean);
+    if (existing[section][event].length === 0) delete existing[section][event];
   }
 
   if (mode === 'install') {
     const files = hookFilesById();
-    for (const [event, entries] of Object.entries(profile.events)) {
-      existing.hooks[event] ||= [];
-      existing.hooks[event].push(...entries.map((entry) => managedGroup(entry, files)));
+    for (const [event, entries] of Object.entries(hostConfig.events)) {
+      existing[section][event] ||= [];
+      existing[section][event].push(...entries.map((entry) => managedGroup(entry, files, hostConfig.format)));
     }
   }
 
@@ -116,19 +171,24 @@ function applyProfile(profileName, mode) {
 }
 
 function install() {
-  if (options.dryRun) console.log(`install: would copy portable hooks to ${installRoot}`);
+  if (options.dryRun) console.log(`install: would copy portable hooks (${selectedProfiles.join('+')}) to ${installRoot}`);
   else {
     mkdirSync(installRoot, { recursive: true });
     cpSync(join(repositoryRoot, 'hooks'), join(installRoot, 'hooks'), { recursive: true });
+    if (existsSync(join(repositoryRoot, 'mods'))) {
+      cpSync(join(repositoryRoot, 'mods'), join(installRoot, 'mods'), { recursive: true });
+    }
     cpSync(join(repositoryRoot, 'hooks.manifest.json'), join(installRoot, 'hooks.manifest.json'));
   }
-  if (!options.noClaude) applyProfile('claude', 'install');
-  if (!options.noCodex) applyProfile('codex', 'install');
+  for (const [hostName, hostConfig] of Object.entries(composedHosts)) {
+    if (!hostSkipped(hostName, hostConfig)) applyHost(hostName, hostConfig, 'install');
+  }
 }
 
 function uninstall() {
-  if (!options.noClaude) applyProfile('claude', 'uninstall');
-  if (!options.noCodex) applyProfile('codex', 'uninstall');
+  for (const [hostName, hostConfig] of Object.entries(composedHosts)) {
+    if (!hostSkipped(hostName, hostConfig)) applyHost(hostName, hostConfig, 'uninstall');
+  }
   console.log(`uninstall: payload preserved at ${installRoot}`);
 }
 
@@ -146,35 +206,38 @@ function doctor() {
       if (result.status !== 0) failures.push(`syntax failure: ${installed}`);
     }
   }
-  for (const [profileName, profile] of Object.entries(manifest.profiles)) {
-    if ((profileName === 'claude' && options.noClaude) || (profileName === 'codex' && options.noCodex)) continue;
-    const target = join(targetHome, profile.target);
+  const files = hookFilesById();
+  for (const [hostName, hostConfig] of Object.entries(composedHosts)) {
+    if (hostSkipped(hostName, hostConfig)) continue;
+    const target = join(targetHome, hostConfig.target);
+    const section = hostConfig.section || 'hooks';
     if (!existsSync(target)) {
       failures.push(`missing config: ${target}`);
       continue;
     }
     const parsed = JSON.parse(readFileSync(target, 'utf8'));
-    const files = hookFilesById();
-    const expectedByEvent = new Map(Object.entries(profile.events).map(([event, entries]) => [
+    const expectedByEvent = new Map(Object.entries(hostConfig.events).map(([event, entries]) => [
       event,
-      entries.map((entry) => managedGroup(entry, files))
+      entries.map((entry) => managedGroup(entry, files, hostConfig.format))
     ]));
-    for (const [event, entries] of Object.entries(profile.events)) {
-      const configuredGroups = parsed.hooks?.[event] || [];
+    for (const [event] of Object.entries(hostConfig.events)) {
+      const configuredGroups = parsed[section]?.[event] || [];
       for (const expected of expectedByEvent.get(event)) {
         const matches = configuredGroups.filter((group) => isDeepStrictEqual(group, expected));
         if (matches.length !== 1) {
-          failures.push(`${profileName} ${event} expected exactly one canonical group for ${expected.hooks[0].command}; found ${matches.length}`);
+          const cmd = expected.command || expected.hooks?.[0]?.command;
+          failures.push(`${hostName} ${event} expected exactly one canonical group for ${cmd}; found ${matches.length}`);
         }
       }
     }
-    for (const [event, groups] of Object.entries(parsed.hooks || {})) {
+    for (const [event, groups] of Object.entries(parsed[section] || {})) {
       for (const group of groups) {
-        const containsManaged = (group.hooks || []).some((hook) =>
-          typeof hook.command === 'string' && hook.command.includes('/.siso/agent-hooks/'));
+        const containsManaged = typeof group?.command === 'string'
+          ? group.command.includes('/.siso/agent-hooks/')
+          : (group.hooks || []).some((hook) => typeof hook.command === 'string' && hook.command.includes('/.siso/agent-hooks/'));
         if (!containsManaged) continue;
         const canonical = (expectedByEvent.get(event) || []).some((expected) => isDeepStrictEqual(group, expected));
-        if (!canonical) failures.push(`${profileName} ${event} contains a misplaced, altered, duplicate, or mixed managed group`);
+        if (!canonical) failures.push(`${hostName} ${event} contains a misplaced, altered, duplicate, or mixed managed group`);
       }
     }
   }
@@ -182,7 +245,7 @@ function doctor() {
     for (const failure of failures) console.error(`FAIL ${failure}`);
     process.exit(1);
   }
-  console.log(`PASS siso-agent-hooks ${manifest.version}: payload and configured references verified`);
+  console.log(`PASS siso-agent-hooks ${manifest.version} (${selectedProfiles.join('+')}): payload and configured references verified`);
 }
 
 if (command === 'install') install();

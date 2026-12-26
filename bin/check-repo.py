@@ -13,7 +13,7 @@ import sys
 from pathlib import Path
 
 ROOT_FILES = {'README.md', 'LICENSE', 'AGENTS.md', 'SOURCES.json', 'layers.json'}
-ROOT_MAY = ROOT_FILES | {'.gitignore'}
+ROOT_MAY = ROOT_FILES | {'.gitignore', 'site-facts.json'}
 LICENSES = {'MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', '0BSD'}
 CODE = {'.py', '.mjs', '.cjs', '.js', '.ts', '.tsx', '.sh', '.rs', '.c', '.swift'}
 RELATIVE = re.compile(r'(?<![\w./*-])(?:\.\./)+[\w.-][\w./-]*')

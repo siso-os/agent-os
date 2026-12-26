@@ -3,6 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { denyPreTool, readPayload, t3Thread } from './lib/common.mjs';
+import { findPrivacyLeaks } from './lib/privacy.mjs';
 import { commandFromPayload, isShellTool } from './lib/verification.mjs';
 
 const payload = await readPayload();
@@ -88,6 +89,20 @@ if (!isShellTool(toolName)) process.exit(0);
 
 let command = commandFromPayload(payload);
 const rawCommand = command.split('\n')[0].trim().slice(0, 200);
+
+// Outbound privacy guard: block public git commit / gh PR / gh issue commands carrying bare *.ts.net hosts,
+// tail<6hex> tokens, CGNAT 100.64.0.0/10 addresses, or local macOS/Linux home directory paths.
+// Checked before quote/heredoc stripping so message bodies are inspected; never echoes the leaked value.
+const outboundTarget = command
+  .replace(/(?:^|[;\n]|&&|\|\|)\s*cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*(?=&&|;|\n|$)/g, ' ')
+  .replace(/\bgit\s+-C\s+(?:'[^']*'|"[^"]*"|\S+)/g, 'git');
+if (/\b(?:git\s+(?:-[A-Za-z]\s+\S+\s+)*commit|gh\s+(?:pr|issue)\s+(?:create|comment|edit))\b/.test(outboundTarget)) {
+  const leaks = findPrivacyLeaks(outboundTarget);
+  if (leaks.length) {
+    denyPreTool(`SISO privacy guard: blocked outbound command containing private data (${leaks.join(', ')}). Strip or redact private hosts, tailnet tokens, CGNAT IPs, and home paths before committing or posting.`);
+    process.exit(0);
+  }
+}
 
 // House wall (17 Nov 2026): a seat may not run a command that names another house's fenced folders (lib/houses.mjs:
 // its credentials and seat configs, which hold logins). Check quoted text and heredocs too, since shells can execute

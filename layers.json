@@ -11,5 +11,8 @@
     { "folder": "docs", "order": null, "mayImport": [] },
     { "folder": "_archive", "order": null, "mayImport": [], "importForbidden": true }
   ],
-  "singleCopy": { "leases.py": "fleet/tools/control_plane/leases.py" }
+  "singleCopy": {
+    "leases.py": "fleet/tools/control_plane/leases.py",
+    "hooks.manifest.json": "runtime/hooks/hooks.manifest.json"
+  }
 }

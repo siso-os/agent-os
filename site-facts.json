@@ -1,0 +1,164 @@
+{
+  "schema": "siso.site-facts/1",
+  "repo": "siso-os/agent-os",
+  "domain": "agent-os",
+  "site": "https://agent-os.sisolabs.space",
+  "license": "MIT",
+  "ships_to_clients": false,
+  "evals_status": "PENDING",
+  "top_level_folders": [
+    "_archive",
+    "bin",
+    "docs",
+    "fleet",
+    "runtime",
+    "work"
+  ],
+  "counts": {
+    "tracked_files": 1269,
+    "modules": 10,
+    "hooks": 19,
+    "hook_profiles": 2,
+    "cli_verbs": 16,
+    "test_files": 280,
+    "test_files_by_ext": {
+      ".mjs": 64,
+      ".py": 121,
+      ".sh": 3,
+      ".ts": 92
+    }
+  },
+  "hook_profiles": [
+    "baseline",
+    "fleet"
+  ],
+  "cli_verbs": [
+    "budget",
+    "check",
+    "codegraph",
+    "evals",
+    "facts",
+    "hooks",
+    "kit",
+    "lander",
+    "lease",
+    "room",
+    "route",
+    "sessions",
+    "ship",
+    "status",
+    "tasks",
+    "tokens"
+  ],
+  "modules": [
+    {
+      "path": "fleet",
+      "name": "siso-fleet",
+      "kind": "source",
+      "license": "MIT",
+      "files": 435,
+      "test_files": 131
+    },
+    {
+      "path": "runtime/hooks",
+      "name": "siso-agent-hooks",
+      "kind": "source",
+      "license": "MIT",
+      "files": 66,
+      "test_files": 20
+    },
+    {
+      "path": "runtime/integrations",
+      "name": "siso-agent-integrations",
+      "kind": "source",
+      "license": "MIT",
+      "files": 38,
+      "test_files": 0
+    },
+    {
+      "path": "runtime/sessions",
+      "name": "siso-session-intelligence",
+      "kind": "source",
+      "license": "MIT",
+      "files": 26,
+      "test_files": 2
+    },
+    {
+      "path": "runtime/voice",
+      "name": "siso-voice",
+      "kind": "source",
+      "license": "MIT",
+      "files": 136,
+      "test_files": 0
+    },
+    {
+      "path": "work/evals",
+      "name": "evals",
+      "kind": "original",
+      "license": "MIT",
+      "files": 4,
+      "test_files": 1
+    },
+    {
+      "path": "work/kit",
+      "name": "siso-agent-stack",
+      "kind": "source",
+      "license": "MIT",
+      "files": 425,
+      "test_files": 92
+    },
+    {
+      "path": "work/lander",
+      "name": "siso-lander",
+      "kind": "source",
+      "license": "MIT",
+      "files": 14,
+      "test_files": 1
+    },
+    {
+      "path": "work/task-os",
+      "name": "siso-task-os",
+      "kind": "source",
+      "license": "MIT",
+      "files": 77,
+      "test_files": 26
+    },
+    {
+      "path": "work/token-meter",
+      "name": "siso-token-lifetime",
+      "kind": "source",
+      "license": "MIT",
+      "files": 24,
+      "test_files": 6
+    }
+  ],
+  "receipts": {
+    "transcript_forensics": {
+      "transcripts": 700,
+      "model_calls": 219630,
+      "verify_land_wait_pct": 51.8,
+      "github_polling_pct": 18.4,
+      "github_polling_calls": 74392,
+      "github_polls_per_pr_avg": 76,
+      "context_reread_pct": 95.7,
+      "source": "SISO 700-transcript forensic study (foundations-verdict)"
+    },
+    "codegraphd": {
+      "index_seconds": 2.44,
+      "reindex_ms": 69,
+      "find_ms": 1.1,
+      "callers_ms": 0.9,
+      "source": "siso-codegraphd README benchmark receipt"
+    },
+    "evals": {
+      "status": "PENDING",
+      "contract_schema": "siso.beat-stock/1",
+      "contract_status": "not_run",
+      "jobs_completed": 0,
+      "jobs_frozen": 0,
+      "jobs_target": 40,
+      "min_improvement_pct": 20,
+      "summary": "PENDING (0/40 run yet)"
+    }
+  }
+}

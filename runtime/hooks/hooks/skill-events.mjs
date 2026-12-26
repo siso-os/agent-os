@@ -2,6 +2,7 @@
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { readPayload, safeId, stateRoot } from './lib/common.mjs';
+import { redactPrivacy } from './lib/privacy.mjs';
 
 const payload = await readPayload();
 if (!payload) process.exit(0);
@@ -19,8 +20,8 @@ try {
     schema_version: 1,
     occurred_at: new Date().toISOString(),
     session_id: safeId(payload.session_id || payload.sessionId),
-    skill: String(skill).slice(0, 200),
-    cwd: typeof payload.cwd === 'string' ? payload.cwd : null
+    skill: redactPrivacy(String(skill)).slice(0, 200),
+    cwd: typeof payload.cwd === 'string' ? redactPrivacy(payload.cwd) : null
   })}\n`, { mode: 0o600 });
 } catch {
   // Telemetry is optional and must fail open.

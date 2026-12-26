@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Differential parity + integration tests for the native zero-dep Rust & C11 hooks:
-  - native/siso_diet_hook.rs  vs tools/context_diet/router.py & kit/hooks/hooks/diet-router.mjs
+  - native/siso_diet_hook.rs  vs tools/context_diet/router.py & ../runtime/hooks/hooks/diet-router.mjs
   - native/siso_spill.rs      vs tools/context_diet/spill.py
   - native/laptop_cap_guard.c vs bin/laptop-cap-guard (Linux)
 """
@@ -22,7 +22,7 @@ NATIVE_SRC = os.path.join(ROOT, "native")
 DIET_HOOK = os.path.join(BIN, "siso-diet-hook")
 SPILL_BIN = os.path.join(BIN, "siso-spill")
 GUARD_BIN = os.path.join(BIN, "laptop-cap-guard")
-NODE_ROUTER = os.path.join(ROOT, "kit", "hooks", "hooks", "diet-router.mjs")
+NODE_ROUTER = os.path.join(os.path.dirname(ROOT), "runtime", "hooks", "hooks", "diet-router.mjs")
 MB = 2 ** 20
 
 

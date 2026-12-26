@@ -53,7 +53,7 @@ SISO_REPO = f'{SISO_ORG}/siso'
 OMARCHY_REPO = f'{SISO_ORG}/{OMARCHY_NAME}'
 OURS = (*PRIVATE.get('owners', ()), SISO_ORG, 'siso-os')
 DOORS = {**PRIVATE.get('doors', {}),
-         SISO_REPO: 'bin/land --prove && bin/land', OMARCHY_REPO: 'omarchy-land {n}', 'siso-os/siso-ecosystem': 'gh pr merge {n} --auto -R {repo}'}
+         SISO_REPO: 'bin/land --prove && bin/land', OMARCHY_REPO: 'siso-lander --once', 'siso-os/siso-ecosystem': 'gh pr merge {n} --auto -R {repo}'}
 BY_HAND = 'gh pr merge {n} --squash --match-head-commit {head} -R {repo}, once its checks are green'
 CHANGE = '''number title url createdAt headRefOid
   mergeable baseRefName isCrossRepository repository { nameWithOwner defaultBranchRef { name
@@ -228,7 +228,7 @@ def inside(c):
             left = missing(other['head']['sha'])
             if left is not None and not own.keys() & left.keys():
                 o, r = repo.split('/')
-                # A train that names this one as a member counts as queued: omarchy-land lands every member and GitHub closes them. A member
+                # A train that names this one as a member counts as queued: siso-lander lands every member and GitHub closes them. A member
                 # closed before then is left out of the train built next, which takes open changes only (25 Dec: #804, #806 and #808 after #810).
                 train = re.match(r'^(hotfix/)?train[-/]', other['head'].get('ref') or '') and re.search(rf'^- #{n} ', other['body'] or '', re.M)
                 queued = train or github(f'{{ repository(owner: "{o}", name: "{r}") {{ pullRequest(number: {other["number"]}) {{ mergeQueueEntry {{ state }} }} }} }}')['repository']['pullRequest']['mergeQueueEntry']
@@ -427,7 +427,7 @@ def main(argv):
             print(f'pile     {len(pile):4}      {repo}  -> {rings[repo]}')
             tell(rings[repo], [key], f'PLEASE: {len(pile)} changes in {repo} are not in main an hour or more after their last push, the oldest after {max(pile):.0f} '
                                      'minutes. One late change is its own fault; this many is the landing machine. Is it running, and what did it say last? '
-                                     '`tail ~/Library/Logs/siso/omarchy-land.out` and `.err` on the Mini. (siso-stalled, once a day for each repo)')
+                                     '`siso-lander --once --dry-run` on the host. (siso-stalled, once a day for each repo)')
     return 1 if failures else 0
 
 

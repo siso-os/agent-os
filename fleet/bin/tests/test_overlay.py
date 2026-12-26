@@ -49,7 +49,7 @@ class OverlayLoaderTests(unittest.TestCase):
         for val in ("", "none", "NONE", "0", "false", "/dev/null"):
             with patch.dict(os.environ, {"SISO_OVERLAY": val}):
                 self.assertIsNone(overlay.overlay_root(repo_root=REPO))
-                self.assertEqual(overlay.load_overlay_json("factory/overlay/omarchy-land.json", {"x": 1}), {"x": 1})
+                self.assertEqual(overlay.load_overlay_json("factory/overlay/sample.json", {"x": 1}), {"x": 1})
 
     def test_local_only_ignores_external_checkout_on_public_tree(self):
         with tempfile.TemporaryDirectory() as td:
@@ -71,50 +71,6 @@ class OverlayLoaderTests(unittest.TestCase):
                 cfg.write_text("{not-json", encoding="utf-8")
                 with self.assertRaises(ValueError):
                     overlay.load_overlay_json("factory/overlay/sample.json", {})
-
-
-class OmarchyLandOverlayTests(unittest.TestCase):
-    def test_omarchy_land_loads_real_empty_and_fake_overlays(self):
-        ol = _load_script("omarchy_land_overlay_test", "bin/omarchy-land")
-        # Real overlay (default) keeps own repo plus private overlay repos
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("SISO_OVERLAY", None)   # a caller that switched the overlay off does not change this case
-            real = ol.load_repos(repo_root=REPO)
-        self.assertIn(ol.REPO, real)
-        if (REPO / "factory").is_dir():   # a public copy has no overlay of its own to add any
-            self.assertGreater(len(real), 1)
-        for name, conf in real.items():
-            if name == ol.REPO:
-                continue
-            for key in ("plan", "land", "each", "files"):
-                if key in conf:
-                    self.assertIsInstance(conf[key], tuple)
-
-        # Disabled overlay leaves only the own-repo default
-        with patch.dict(os.environ, {"SISO_OVERLAY": ""}):
-            empty = ol.load_repos(repo_root=REPO)
-            self.assertEqual(list(empty.keys()), [ol.REPO])
-
-        # Fake overlay loads arbitrary repo with list -> tuple conversion
-        with tempfile.TemporaryDirectory() as td:
-            ov = Path(td)
-            cfg = ov / "factory/overlay/omarchy-land.json"
-            cfg.parent.mkdir(parents=True)
-            cfg.write_text(json.dumps({
-                "example/app": {
-                    "base": "main",
-                    "workflow": "ci.yml",
-                    "check": "test",
-                    "branch": "train/",
-                    "files": [],
-                    "each": ["node", "ci.mjs", "{pr}"],
-                }
-            }), encoding="utf-8")
-            with patch.dict(os.environ, {"SISO_OVERLAY": str(ov)}):
-                fake = ol.load_repos(repo_root=REPO)
-                self.assertEqual(set(fake.keys()), {ol.REPO, "example/app"})
-                self.assertEqual(fake["example/app"]["files"], ())
-                self.assertEqual(fake["example/app"]["each"], ("node", "ci.mjs", "{pr}"))
 
 
 class CiRunOverlayTests(unittest.TestCase):

@@ -8,8 +8,8 @@ import { spawnSync } from 'node:child_process';
 const root = resolve(import.meta.dirname, '..');
 const cli = join(root, 'bin', 'siso-hooks.mjs');
 
-function command(home, operation) {
-  return spawnSync(process.execPath, [cli, operation, '--home', home], { encoding: 'utf8' });
+function command(home, operation, extra = []) {
+  return spawnSync(process.execPath, [cli, operation, '--home', home, ...extra], { encoding: 'utf8' });
 }
 
 test('clean temporary-home install is idempotent and doctor passes', () => {
@@ -27,8 +27,27 @@ test('clean temporary-home install is idempotent and doctor passes', () => {
   const managed = Object.values(settings.hooks).flat().flatMap((group) => group.hooks)
     .filter((hook) => hook.command.includes('/.siso/agent-hooks/'));
   const manifest = JSON.parse(readFileSync(join(root, 'hooks.manifest.json'), 'utf8'));
-  const expected = Object.values(manifest.profiles.claude.events).flat().length;
+  const expected = Object.values(manifest.profiles.baseline.claude.events).flat().length;
   assert.equal(managed.length, expected);
+});
+
+test('composable baseline + fleet profiles install, verify, and uninstall cleanly', () => {
+  const home = mkdtempSync(join(tmpdir(), 'siso-hooks-composed-'));
+  mkdirSync(join(home, '.gemini'), { recursive: true });
+  const installed = command(home, 'install', ['--profile', 'all']);
+  assert.equal(installed.status, 0, installed.stderr);
+  const doctor = command(home, 'doctor', ['--profile', 'baseline,fleet']);
+  assert.equal(doctor.status, 0, doctor.stderr);
+  const manifest = JSON.parse(readFileSync(join(root, 'hooks.manifest.json'), 'utf8'));
+  const claudeSettings = JSON.parse(readFileSync(join(home, '.claude', 'settings.json'), 'utf8'));
+  const claudeManaged = Object.values(claudeSettings.hooks).flat().flatMap((g) => g.hooks)
+    .filter((h) => h.command.includes('/.siso/agent-hooks/'));
+  const expectedClaude = Object.values(manifest.profiles.baseline.claude.events).flat().length
+    + Object.values(manifest.profiles.fleet.claude.events).flat().length;
+  assert.equal(claudeManaged.length, expectedClaude);
+  assert.ok(existsSync(join(home, '.gemini', 'config', 'hooks.json')));
+  assert.ok(existsSync(join(home, '.siso', 'agent-hooks', manifest.version, 'mods', 'siso-warm', '.claude-plugin', 'plugin.json')));
+  assert.equal(command(home, 'install', ['--profile', 'unknown']).status, 2);
 });
 
 test('install preserves unrelated existing hooks', () => {

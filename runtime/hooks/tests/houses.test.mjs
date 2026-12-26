@@ -64,18 +64,19 @@ test('ask-check sends a turn back once when the overlay cannot be read', () => {
 
 test('the manifest starts the hooks it should', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'hooks.manifest.json'), 'utf8'));
-  assert.deepEqual(manifest.profiles.claude.events.PreToolUse.map(e => e.hook),
+  const fleet = manifest.profiles.fleet;
+  assert.deepEqual(fleet.claude.events.PreToolUse.map(e => e.hook),
     ['diet-router', 'merge-guard', 'model-guard', 'model-guard', 'subagent-no-ask', 'watch-guard', 'watch-guard', 'session-guard']);
-  assert.deepEqual(manifest.profiles.codex.events.PreToolUse.map(e => e.hook), ['diet-router', 'subagent-no-ask', 'watch-guard']);
-  assert.deepEqual(manifest.profiles.antigravity.events.PreToolUse.map(e => e.hook),
+  assert.deepEqual(fleet.codex.events.PreToolUse.map(e => e.hook), ['diet-router', 'subagent-no-ask', 'watch-guard']);
+  assert.deepEqual(fleet.antigravity.events.PreToolUse.map(e => e.hook),
     ['diet-router', 'subagent-no-ask', 'model-guard', 'watch-guard']);
-  assert.deepEqual(Object.keys(manifest.profiles.antigravity.events), ['SessionStart', 'PreInvocation', 'PreToolUse', 'Stop']);
-  assert.deepEqual(manifest.profiles.antigravity.events.Stop.map(e => [e.hook, e.args]), [['ask-check', ['--agy']], ['end-check', ['--agy']]]);
-  assert.deepEqual(manifest.profiles.claude.events.Stop.map(e => e.hook), ['ask-check']);
-  assert.deepEqual(manifest.profiles.codex.events.Stop.map(e => e.hook), ['end-check']);
-  assert.deepEqual(manifest.profiles.antigravity.events.SessionStart.map(e => [e.hook, e.args, e.matcher]), [['lead-memory', ['--agy'], undefined]]);
-  assert.deepEqual(manifest.profiles.antigravity.events.PreInvocation.map(e => [e.hook, e.args, e.matcher]), [['lead-memory', ['--agy'], undefined], ['diet-router', ['--agy-drain'], undefined]]);
-  assert.ok(!manifest.profiles.claude.events.PostToolUse);
-  assert.ok(!manifest.profiles.codex.events.PostToolUse);
+  assert.deepEqual(Object.keys(fleet.antigravity.events), ['SessionStart', 'PreInvocation', 'PreToolUse', 'Stop']);
+  assert.deepEqual(fleet.antigravity.events.Stop.map(e => [e.hook, e.args]), [['ask-check', ['--agy']], ['end-check', ['--agy']]]);
+  assert.deepEqual(fleet.claude.events.Stop.map(e => e.hook), ['ask-check']);
+  assert.deepEqual(fleet.codex.events.Stop.map(e => e.hook), ['end-check']);
+  assert.deepEqual(fleet.antigravity.events.SessionStart.map(e => [e.hook, e.args, e.matcher]), [['lead-memory', ['--agy'], undefined]]);
+  assert.deepEqual(fleet.antigravity.events.PreInvocation.map(e => [e.hook, e.args, e.matcher]), [['lead-memory', ['--agy'], undefined], ['diet-router', ['--agy-drain'], undefined]]);
+  assert.ok(!fleet.claude.events.PostToolUse);
+  assert.ok(!fleet.codex.events.PostToolUse);
   assert.deepEqual(manifest.opt_in.ids, []);
 });

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { join } from 'node:path';
 import { readPayload, safeId, stateRoot, writeJsonAtomic } from './lib/common.mjs';
+import { redactPrivacy } from './lib/privacy.mjs';
 
 const payload = await readPayload();
 if (!payload) process.exit(0);
@@ -12,7 +13,7 @@ try {
     schema_version: 1,
     session_id: sessionId,
     lifecycle,
-    cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
+    cwd: typeof payload.cwd === 'string' ? redactPrivacy(payload.cwd) : null,
     agent_id: payload.agent_id ? safeId(payload.agent_id) : null,
     updated_at: new Date().toISOString()
   });

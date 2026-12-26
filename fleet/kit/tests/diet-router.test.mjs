@@ -6,12 +6,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
-const ROUTER = join(ROOT, 'kit/hooks/hooks/diet-router.mjs');
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const ROUTER = resolve(ROOT, '../runtime/hooks/hooks/diet-router.mjs');
 const HOOK = join(ROOT, 'bin/siso-diet-hook');
 
 function runRouter(payload, extraEnv = {}) {
-  const env = { ...process.env, PATH: `${join(ROOT, 'bin')}:${process.env.PATH || ''}`, ...extraEnv };
+  const env = { ...process.env, SISO_NATIVE_DISABLE: '1', PATH: `${join(ROOT, 'bin')}:${process.env.PATH || ''}`, ...extraEnv };
   delete env.SISO_DIET_RAW;
   if (!('SISO_DIET_HOOK' in extraEnv)) delete env.SISO_DIET_HOOK;
   const res = spawnSync(process.execPath, [ROUTER], {

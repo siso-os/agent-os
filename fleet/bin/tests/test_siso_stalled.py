@@ -251,7 +251,7 @@ class Stalled(unittest.TestCase):
         self.assertNotIn('72.9%', texts[226], 'that was written before the last push')
         self.assertIn('It is red in `ops/system-map/system-map.test.ts:22` ("every screen, address and table of the repo is in the map', texts[1220])
         self.assertFalse('land it now' in texts[1220] or 'Read this first' in texts[1220], 'its comment is the red itself, and is said once')
-        self.assertIn('Nothing I can see stops it. Do not wait for a machine: land it now with `omarchy-land 709`', texts[709])
+        self.assertIn('Nothing I can see stops it. Do not wait for a machine: land it now with `siso-lander --once`', texts[709])
         self.assertEqual([n for n, text in texts.items() if text and 'Nothing I can see stops it' in text], [709])
         self.open.clear()
         self.assertEqual(self.told(), ['maker'], 'the one that waited is told when the other has landed, and the merged one never')
@@ -284,7 +284,7 @@ class Stalled(unittest.TestCase):
         self.holder(818, 'h818', 'One run for 2 ready pull requests.\n\n- #813 689b6e3 one\n- #814 6df545f two\n')
         self.others[0]['head']['ref'] = 'hotfix/train-1225-1305'
         with mock.patch.object(st, 'github', lambda query: {'repository': {'pullRequest': {'mergeQueueEntry': None}}}):
-            self.assertEqual(self.told(), [], 'omarchy-land closes its members when the train lands')
+            self.assertEqual(self.told(), [], 'siso-lander closes its members when the train lands')
             self.assertEqual(st.inside(self.now(self.changes[0])), (818, True, False))
             for why, ref, body in (('a branch that is no train', 'feat/x', '- #814 6df545f two\n'), ('a train that does not name it', 'hotfix/train-1', '- #813 689b6e3 one\n')):
                 self.others[0].update(head={'sha': 'h818', 'ref': ref}, body=body)

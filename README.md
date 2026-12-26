@@ -1,46 +1,93 @@
-# siso-os/agent-os
-> **Domain:** Agent OS · **Role:** the factory: tools for running many coding agents on a few machines · **License:** MIT
+<p align="center">
+  <a href="https://agent-os.sisolabs.space">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/siso-os/agent-os/media/hero-dark.webp">
+      <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/siso-os/agent-os/media/hero-light.webp">
+      <img src="https://raw.githubusercontent.com/siso-os/agent-os/media/hero-dark.webp" width="100%" alt="SISO Agent OS live terminal demo: task queue, file leases, offline repo check, zero-poll lander, and live status">
+    </picture>
+  </a>
+</p>
 
-**What breaks if you switch this off:** our own agents slow down. No client's business stops, which is why it is a domain of its own ([ADR-0001](docs/decisions/ADR-0001-agent-os-boundary.md)).
-**Ships to client production:** No, never.
-**Layout (6 folders, edges enforced by `layers.json`):** `runtime/` → `fleet/` → `work/` → `bin/` · `docs/` · `_archive/` (retired, import-forbidden).
-**First check:** `python3 bin/check-repo.py` (offline, standard library only).
-**North-star metric:** cost per change that survives 7 days, at least 20% below the stock tool on 40 frozen jobs. **Not measured yet**: see [work/evals](work/evals/README.md). Partner metric that must not fall: jobs whose hidden tests pass.
-**Part of SISO Labs:** [github.com/siso-os](https://github.com/siso-os).
+<h1 align="center">SISO Agent OS</h1>
 
-| Folder | What is in it |
-|---|---|
-| [`runtime/hooks`](runtime/hooks) | Lifecycle hooks for Claude Code and Codex, installed and verified from one manifest |
-| [`runtime/sessions`](runtime/sessions) | Reads saved agent sessions, removes private text, scores what is left |
-| [`runtime/integrations`](runtime/integrations) | Experimental adapters: context filtering, a lossless compression sidecar, Claude models in Codex |
-| [`runtime/voice`](runtime/voice) | A macOS dictation app, forked from [FreeFlow](https://github.com/zachlatta/freeflow) |
-| [`fleet`](fleet) | The control plane: file leases, routing, room checks before a heavy job, a code graph |
-| [`work/kit`](work/kit) | Skills, spells and playbooks, with their checks |
-| [`work/task-os`](work/task-os) | One list of the work people and agents dropped, from chats, GitHub and plans |
-| [`work/lander`](work/lander) | Submits a change, then lands it with no model and no polling by agents |
-| [`work/token-meter`](work/token-meter) | A ledger of tokens spent per machine and project |
-| [`work/evals`](work/evals) | The contract and scorer for the 40-job test against the stock tool |
+<p align="center"><strong>Your coding agents burn 51.8% of their budget waiting, retrying, and polling GitHub 76 times per PR. Agent OS cuts the polling loop to zero.</strong></p>
 
-## Try it
+<p align="center">
+  <a href="https://agent-os.sisolabs.space"><strong>Live Site</strong></a> ·
+  <a href="#10-second-proof">10-Second Proof</a> ·
+  <a href="#measured-proof">Measured Proof</a> ·
+  <a href="#inside-the-box">Inside the Box</a> ·
+  <a href="https://www.sisolabs.space">SISO Labs</a>
+</p>
 
-Needs Python 3.14, a current Node 22 (22.23 is tested; 22.18 is too old for Task OS), git and [ripgrep](https://github.com/BurntSushi/ripgrep). The lander also needs `gh` and [gitleaks](https://github.com/gitleaks/gitleaks).
+<p align="center">
+  <a href="https://github.com/siso-os/agent-os/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/siso-os/agent-os/ci.yml?branch=main&label=CI&style=flat-square" alt="CI"></a>
+  <a href="site-facts.json"><img src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fraw.githubusercontent.com%2Fsiso-os%2Fagent-os%2Fmain%2Fsite-facts.json&query=%24.counts.hooks&label=canonical%20hooks&color=ff6a2b&style=flat-square" alt="Canonical Hooks"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="MIT License"></a>
+</p>
+
+---
+
+## 10-Second Proof
+
+Requires **Python 3.12+**, **Node 22+**, `git`, and [ripgrep](https://github.com/BurntSushi/ripgrep) (`work/lander` also uses `gh` and [gitleaks](https://github.com/gitleaks/gitleaks)). Everything below runs offline at `$0`:
 
 ```sh
 git clone https://github.com/siso-os/agent-os && cd agent-os
-python3 bin/check-repo.py                         # the layout, the sources, the boundaries, private data
-bin/agent-os                                      # every part, and the command behind it
-bin/agent-os lease --db /tmp/leases.db claim --owner me --repo org/app --paths src/login.py
-bin/agent-os tasks demo                           # Task OS on made-up data
-bin/ship --help                                   # submit a change and exit
-bin/siso-lander --once --dry-run                  # what the lander would do now
+python3 bin/check-repo.py                         # layout, sources, import edges, single copies, privacy leaks
+bin/agent-os status                               # live counts, verified receipts, and honest eval status
+bin/agent-os lease --db /tmp/leases.db claim --owner worker-1 --repo example/app --paths src/auth.ts
+bin/agent-os hooks --help                         # 1 canonical hook kit (baseline + fleet profiles)
+bin/agent-os tasks --help                         # unified queue across chats, GitHub, and plans
+bin/ship --help                                   # submit a change and exit; zero agent polling
 ```
 
-The cockpit we use is [T3 Code](https://github.com/pingdotgg/t3code). It stays upstream: [SOURCES.json](SOURCES.json) pins the commit and nothing of it is copied here.
+Run `bin/agent-os` with no arguments to list all 16 subcommands, or `python3 bin/emit-site-facts.py --check` to verify [`site-facts.json`](site-facts.json) matches the live tree byte-for-byte.
 
-## Where the code came from
+---
 
-This repo joins eight public repos and the lander from our private monorepo. [SOURCES.json](SOURCES.json) names each one's exact commit, licence and what was left out. The old repos are still up. History stays there. Third-party notices are in [docs/licenses](docs/licenses/README.md).
+## Measured Proof
 
-## License
+Every figure below comes from a verified study, benchmark receipt, or deterministic tree count in [`site-facts.json`](site-facts.json). Unrun benchmarks stay explicitly marked **`PENDING`**.
 
-[MIT](LICENSE). A subfolder's own `LICENSE` names its authors and applies to that folder.
+| Metric / System | Measured Result | Denominator / Contract | Evidence |
+|---|---|---|---|
+| **Verify, land & wait burn** | **51.8%** of weighted agent spend | **700** transcripts · **219,630** model calls | SISO forensic study ([`site-facts.json`](site-facts.json)) |
+| **GitHub CI/PR polling tax** | **18.4%** of spend (**74,392** calls, ~**76**/PR) | Same **700**-transcript corpus; replaced by `work/lander` + hooks | [`work/lander`](work/lander) · [`runtime/hooks`](runtime/hooks) |
+| **Context re-read tax** | **95.7%** of raw input tokens | Re-sent transcript history; capped by `diet-router` + `session-guard` | [`runtime/hooks`](runtime/hooks) · [`fleet`](fleet) |
+| **`siso-codegraphd` (Rust)** | **2.44 s** cold index · **69 ms** reindex · **1.1 ms** `find` · **0.9 ms** `callers` | Local benchmark receipt vs full-tree grep | [`fleet/tools/codegraph`](fleet/tools/codegraph) · [`site-facts.json`](site-facts.json) |
+| **Privacy & single-copy walls** | **19** canonical hooks (`baseline` + `fleet`), **0** duplicate manifests/landers | Blocks bare `*.ts.net`, `tail<6hex>`, CGNAT `100.64.0.0/10`, and home paths | [`bin/check-repo.py`](bin/check-repo.py) · [`runtime/sessions`](runtime/sessions) |
+| **40-job Stock vs Agent OS eval** | **`PENDING (0/40 run yet)`** | Target: `>= 20%` lower cost per 7-day surviving change; hidden-test pass rate must not fall | [`work/evals`](work/evals/README.md) · [`contract.json`](work/evals/contract.json) |
+
+---
+
+## Inside the Box
+
+Agent OS is organized into **6 strict top-level folders** (`runtime/` → `fleet/` → `work/` → `bin/`, plus `docs/` and import-forbidden `_archive/`), enforced on every commit by [`layers.json`](layers.json) and [`bin/check-repo.py`](bin/check-repo.py).
+
+| Module | What It Does | Entry Point |
+|---|---|---|
+| **Hooks & Sessions** ([`runtime/hooks`](runtime/hooks), [`runtime/sessions`](runtime/sessions)) | One canonical manifest (`baseline` + `fleet` profiles) for Claude Code, Codex, and Antigravity, plus local session redaction & intelligence. | `bin/agent-os hooks` · `bin/agent-os sessions` |
+| **Fleet Control Plane** ([`fleet`](fleet)) | SQLite file leases (`lease_claim`), machine headroom gates (`room`), model routing (`route`), context diet, and fast `codegraph` lookup. | `bin/agent-os lease` · `bin/agent-os room` · `bin/agent-os codegraph` |
+| **Zero-Poll Lander** ([`work/lander`](work/lander)) | Submits a PR and exits so agents never sit in polling loops; deterministic lander drains the queue with zero LLM tokens. | `bin/ship` · `bin/siso-lander` |
+| **Task OS** ([`work/task-os`](work/task-os)) | One live queue of work dropped across chats, GitHub, and plans, with atomic claim, preflight collision checks, and landing observation. | `bin/agent-os tasks` |
+| **Token Meter & Agent Kit** ([`work/token-meter`](work/token-meter), [`work/kit`](work/kit)) | Multi-machine token lifetime ledger plus verified skills, spells, and playbooks. | `bin/agent-os tokens` · `bin/agent-os kit` |
+| **Evals, Integrations & Voice** ([`work/evals`](work/evals), [`runtime/integrations`](runtime/integrations), [`runtime/voice`](runtime/voice)) | 40-job beat-stock contract & scorer (`PENDING`), context/adapter sidecars, and macOS local dictation fork. | `bin/agent-os evals` |
+
+### SISO Labs 4-Domain Map
+
+| Domain | Repo | Live Site | Role |
+|---|---|---|---|
+| **Bedrock** | [`siso-os/siso-ecosystem`](https://github.com/siso-os/siso-ecosystem) | [`bedrock.sisolabs.space`](https://bedrock.sisolabs.space) | Code kernel, drills, planted scars, formal & verification gates |
+| **Agency OS** | [`siso-os/agency-os`](https://github.com/siso-os/agency-os) | [`agency-os.sisolabs.space`](https://agency-os.sisolabs.space) | Modular business OS that ships to real client operations |
+| **Agent OS** *(this repo)* | [`siso-os/agent-os`](https://github.com/siso-os/agent-os) | [`agent-os.sisolabs.space`](https://agent-os.sisolabs.space) | Multi-agent factory: leases, hooks, lander, tasks, token ledger |
+| **Great Library** | [`siso-os/great-library`](https://github.com/siso-os/great-library) | [`library.sisolabs.space`](https://library.sisolabs.space) | Offline engineering knowledge, UI catalog, and public indexes |
+
+Our cockpit is [T3 Code](https://github.com/pingdotgg/t3code), kept upstream and pinned in [`SOURCES.json`](SOURCES.json) (nothing copied in). Full provenance and third-party notices live in [`SOURCES.json`](SOURCES.json) and [`docs/licenses`](docs/licenses/README.md).
+
+---
+
+## Boundary & License
+
+- **Switch-off contract ([ADR-0001](docs/decisions/ADR-0001-agent-os-boundary.md)):** Agent OS **never ships to client production** (`shipsToClients: false` in [`layers.json`](layers.json)). If you switch it off, coding agents slow down — zero client software breaks.
+- **License & Trademarks:** Released under the [MIT License](LICENSE) (subfolder `LICENSE` files apply to their respective folders). **SISO® and SISO Labs® names and marks remain trademarks of SISO Labs.**

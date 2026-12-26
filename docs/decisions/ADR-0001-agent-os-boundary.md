@@ -37,12 +37,10 @@ Agent OS is the factory only. Nothing here is installed on a client's production
 3. **We must beat the stock tool by at least 20%.** Same 40 frozen jobs, same model, scored on cost per job whose hidden tests pass, and passing no fewer jobs. If we do not, the parts that do not help are deleted. Until that run exists the claim is unproven. In code: `work/evals/`.
 4. **At most six top-level folders,** and imports go one way, as `layers.json` says. In code: `bin/check-repo.py`.
 
-## Known overlaps
+## Resolved overlaps and retirements
 
-These came in with the code and are not settled here. They work today. Merging them is later work, each in its own pull request.
-
-- `fleet/kit/hooks` and `runtime/hooks` are both hook sets. Fleet's guard merges and leases; runtime's are the portable baseline.
-- `fleet/bin/omarchy-land` is the older landing train for one repo. `work/lander` is the one for every other repo.
+- **Hook systems consolidated (`runtime/hooks/`):** `fleet/kit/hooks/` was merged into the single canonical `runtime/hooks/` with composable `baseline` + `fleet` profiles in `runtime/hooks/hooks.manifest.json` (enforced as a single copy by `layers.json` and `bin/check-repo.py`). Deprecated `ralph-loop.mjs` was deleted.
+- **Legacy lander retired (`fleet/bin/omarchy-land`):** Removed in favor of the canonical `work/lander/` (`bin/ship` + `bin/siso-lander`). All landing workflows now route through `work/lander/` or native GitHub Merge Queue (`--auto --squash`).
 
 ## What would reopen this
 

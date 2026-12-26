@@ -1,5 +1,5 @@
-// Hooks ported from Cursor's plugins (ralph-loop, advisor, continual-learning): feed each sample Claude Code inputs in
-// a temporary project and assert continue, stay quiet, or record. Touches no real project. Prints PASS when all hold.
+// Hooks ported from Cursor's plugins (advisor, continual-learning): feed each sample Claude Code inputs in
+// a temporary project and assert continue, stay quiet, or record. Touches no real project.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const hooks = join(resolve(import.meta.dirname, '..'), 'hooks');
+const root = resolve(import.meta.dirname, '..');
+const hooks = join(root, 'hooks');
 
 function project() {
   return mkdtempSync(join(tmpdir(), 'upstream-hooks-'));
@@ -15,7 +16,6 @@ function project() {
 
 function run(hook, args, payload, dir, extraEnv = {}) {
   const env = { ...process.env, CLAUDE_PROJECT_DIR: dir, ...extraEnv };
-  delete env.SISO_RALPH_LOOP;
   delete env.SISO_ADVISOR;
   const result = spawnSync(process.execPath, [join(hooks, hook), ...args], {
     input: JSON.stringify(payload), encoding: 'utf8', env, timeout: 5000
@@ -24,68 +24,10 @@ function run(hook, args, payload, dir, extraEnv = {}) {
   return result.stdout.trim() ? JSON.parse(result.stdout) : null;
 }
 
-function ralphState(dir, { iteration = 1, max = 0, promise = 'null', prompt = 'Build the thing.' } = {}) {
-  mkdirSync(join(dir, '.claude', 'ralph'), { recursive: true });
-  const promiseLine = promise === 'null' ? 'null' : `"${promise}"`;
-  writeFileSync(join(dir, '.claude', 'ralph', 'scratchpad.md'),
-    `---\niteration: ${iteration}\nmax_iterations: ${max}\ncompletion_promise: ${promiseLine}\n---\n\n${prompt}\n`);
-}
-
-const ralph = (dir, extra = {}) => run('ralph-loop.mjs', [], { session_id: 's1', hook_event_name: 'Stop', stop_hook_active: false, ...extra }, dir);
-
-test('ralph-loop: no state file lets the session end', () => {
-  assert.equal(ralph(project()), null);
-});
-
-test('ralph-loop: an active loop feeds the prompt back and counts the iteration', () => {
-  const dir = project();
-  ralphState(dir, { promise: 'COMPLETE' });
-  const out = ralph(dir, { last_assistant_message: 'still working' });
-  assert.equal(out.decision, 'block');
-  assert.equal(out.reason, '[Ralph loop iteration 2. To complete: output <promise>COMPLETE</promise> ONLY when genuinely true.]\n\nBuild the thing.');
-  assert.match(readFileSync(join(dir, '.claude', 'ralph', 'scratchpad.md'), 'utf8'), /^iteration: 2$/m);
-});
-
-test('ralph-loop: the completion promise in the reply ends the loop and clears state', () => {
-  const dir = project();
-  ralphState(dir, { promise: 'COMPLETE' });
-  assert.equal(ralph(dir, { last_assistant_message: 'All green. <promise> COMPLETE </promise>' }), null);
-  assert.equal(existsSync(join(dir, '.claude', 'ralph', 'scratchpad.md')), false);
-});
-
-test('ralph-loop: max_iterations ends the loop', () => {
-  const dir = project();
-  ralphState(dir, { iteration: 3, max: 3 });
-  assert.equal(ralph(dir), null);
-  assert.equal(existsSync(join(dir, '.claude', 'ralph', 'scratchpad.md')), false);
-});
-
-test('ralph-loop: a corrupted state file stops instead of looping', () => {
-  const dir = project();
-  ralphState(dir, { iteration: 'x' });
-  assert.equal(ralph(dir), null);
-});
-
-test('ralph-loop: another session sharing the checkout is never fed the prompt', () => {
-  const dir = project();
-  ralphState(dir);
-  assert.equal(ralph(dir).decision, 'block');
-  assert.equal(ralph(dir, { session_id: 's2' }), null);
-});
-
-test('ralph-loop: deprecated out of default claude Stop profile and warns on stderr when active', () => {
-  const manifest = JSON.parse(readFileSync(join(resolve(import.meta.dirname, '..'), 'hooks.manifest.json'), 'utf8'));
-  assert.equal(manifest.profiles.claude.events.Stop.some((entry) => entry.hook === 'ralph-loop'), false);
-  const dir = project();
-  ralphState(dir);
-  const env = { ...process.env, CLAUDE_PROJECT_DIR: dir };
-  delete env.SISO_RALPH_LOOP;
-  const result = spawnSync(process.execPath, [join(hooks, 'ralph-loop.mjs')], {
-    input: JSON.stringify({ session_id: 's1', hook_event_name: 'Stop', stop_hook_active: false }),
-    encoding: 'utf8', env, timeout: 5000
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stderr, /DEPRECATED:.*stop-gate\.ts/);
+test('deprecated ralph-loop hook is removed from disk and manifest', () => {
+  assert.equal(existsSync(join(hooks, 'ralph-loop.mjs')), false);
+  const manifest = JSON.parse(readFileSync(join(root, 'hooks.manifest.json'), 'utf8'));
+  assert.equal(manifest.hooks.some((entry) => entry.id === 'ralph-loop'), false);
 });
 
 function advisorState(dir, state = {}) {
@@ -156,9 +98,3 @@ test('continual-learning: asks for the memory update only after enough turns, th
   assert.match(out.reason, /^Run the `continual-learning` skill now\./);
   assert.equal(stop(3), null);
 });
-
-if (process.argv[1] === import.meta.filename) {
-  process.on('exit', (code) => {
-    if (code === 0) console.log('PASS upstream hooks: ralph-loop loops, ends and binds; advisor asks once, stays quiet on "?", logs consults; continual-learning waits for its thresholds');
-  });
-}

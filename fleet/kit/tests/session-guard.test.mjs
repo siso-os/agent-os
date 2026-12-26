@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LINES } from '../hooks/session-guard.mjs';
+import { LINES } from '../../../runtime/hooks/hooks/session-guard.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const HOOK = join(HERE, '..', 'hooks', 'session-guard.mjs');
-const OS = join(HERE, '..', '..', '..');
+const OS = resolve(HERE, '..', '..');
+const HOOK = resolve(OS, '..', 'runtime', 'hooks', 'hooks', 'session-guard.mjs');
 
 function chat(t) {
   const dir = mkdtempSync(join(tmpdir(), 'session-guard-'));

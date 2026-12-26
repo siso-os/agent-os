@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { join } from 'node:path';
 import { readPayload, safeId, stateRoot, writeJsonAtomic } from './lib/common.mjs';
+import { redactPrivacy } from './lib/privacy.mjs';
 
 const payload = await readPayload();
 if (!payload) process.exit(0);
@@ -10,9 +11,9 @@ try {
   writeJsonAtomic(join(stateRoot(), 'checkpoints', `${sessionId}.json`), {
     schema_version: 1,
     session_id: sessionId,
-    cwd: typeof payload.cwd === 'string' ? payload.cwd : null,
-    trigger: payload.trigger || 'PreCompact',
-    transcript_path: typeof payload.transcript_path === 'string' ? payload.transcript_path : null,
+    cwd: typeof payload.cwd === 'string' ? redactPrivacy(payload.cwd) : null,
+    trigger: typeof payload.trigger === 'string' ? redactPrivacy(payload.trigger) : 'PreCompact',
+    transcript_path: typeof payload.transcript_path === 'string' ? redactPrivacy(payload.transcript_path) : null,
     created_at: new Date().toISOString(),
     privacy: 'metadata-only; conversation bodies are not copied'
   });

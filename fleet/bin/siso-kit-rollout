@@ -24,7 +24,7 @@ to a person, and so is a repo with `merge: false` or no required check. `kit: fa
 
 `follows` is for the repo that cannot wait for a release: it takes one commit of the engine's main at a time, the newest, once that
 exact commit is proven: green in the merge queue, green on main, and through the certification a release gets, which this job starts.
-That repo's own lander lands the pull request (`omarchy-land`, every ready change, no hand). The next commit is taken when its build
+That repo's lander lands the pull request (`siso-lander`, every ready change, no hand). The next commit is taken when its build
 machine is free: `idle` names the check of everything its main has, green on main's tip for QUIET_MIN minutes. In a repo that never rests
 it is taken `every_hours` all the same. One that its main took back waits those hours too. One nobody took makes way after `every_hours`.
 
@@ -51,7 +51,7 @@ To add a repo, give it a row with the checks its main already has to pass. To st
 launchctl bootout gui/$(id -u)/com.siso.kit-rollout
 
 State: ~/.local/state/siso-kit-rollout/state.json (factory/keep.json watches it) and history.jsonl.
-The upgrade itself is Bedrock's `siso deliver`; the merge is bin/omarchy-land, which reads the checks again and pins the head.
+The upgrade itself is Bedrock's `siso deliver`; the merge goes through `siso-lander` (or `gh pr merge --squash --auto` when checks are enforced).
 """
 import argparse, collections, contextlib, copy, fcntl, hashlib, json, os, re, shutil, signal, subprocess, sys, threading, time
 from concurrent.futures import ThreadPoolExecutor
@@ -688,7 +688,11 @@ class World:
         return True
 
     def land(self, repo, pr, required):
-        run(HERE / 'omarchy-land', str(pr), '--repo', repo, *[x for r in required for x in ('--require', r)], timeout=120)
+        lander = shutil.which('siso-lander')
+        if lander:
+            run(lander, '--once', timeout=120)
+        else:
+            run('gh', 'pr', 'merge', str(pr), '-R', repo, '--squash', '--auto', timeout=120)
 
     def replace(self, repo, row, tag):
         """Take back an unfinished upgrade. Git deletes the branch only at the commit this job pushed, and that closes its pull request."""
