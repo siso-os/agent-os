@@ -1,0 +1,14 @@
+{
+  "schema": "siso.skill-pack/1",
+  "id": "eval-and-audit",
+  "version": "1.0.0",
+  "license": "MIT",
+  "domain": "agent-os",
+  "summary": "Repro-first verification, blinded cross-family evals, 40-job BEATS_STOCK harness, and anti-slop audits.",
+  "install_hint": "bin/siso eval --verify --json && python3 runtime/skills/verify.py --pack eval-and-audit",
+  "files": {
+    "SKILL.md": "d958a2bd949e57617a0c374d9f2b35608feebc87763ca01a33920dcc532b81b7"
+  },
+  "content_sha256": "f313e916cf202c571c24b8503a7f119181ff6e420ec5aa3dc89a8dafd512413e",
+  "signatures": []
+}

@@ -30,6 +30,12 @@ jobs:
         run: python3 bin/emit-site-facts.py --check
       - name: The checker catches planted damage
         run: python3 -m unittest bin/tests/test_bin.py
+      - name: Thin 9-verb siso umbrella CLI tests
+        run: python3 -m unittest bin/tests/test_siso_cli.py
+      - name: Canonical signed skill packs verify and tests
+        run: |
+          python3 runtime/skills/verify.py --all
+          python3 -m unittest runtime/skills/tests/test_skills.py
       - name: Install gitleaks
         run: |
           curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
@@ -43,8 +49,10 @@ jobs:
           python3 -m unittest work/lander/tests/test_ship_lander.py 2>&1 | tee "$RUNNER_TEMP/lander.log"
           grep -qE '^Ran (5[0-9]|[6-9][0-9]|[0-9]{3,}) tests' "$RUNNER_TEMP/lander.log"
           grep -qx 'OK' "$RUNNER_TEMP/lander.log"   # a skipped test would make it "OK (skipped=1)"
-      - name: Evals scorer
-        run: python3 -m unittest work/evals/tests/test_score.py
+      - name: Evals scorer and frozen 40-job scar compiler
+        run: |
+          python3 work/evals/scar_compiler.py --verify
+          python3 -m unittest work/evals/tests/test_score.py work/evals/tests/test_scar_compiler.py
   parts:   # each part's own tests, side by side
     runs-on: ubuntu-24.04
     timeout-minutes: 15

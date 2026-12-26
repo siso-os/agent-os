@@ -1,0 +1,14 @@
+{
+  "schema": "siso.skill-pack/1",
+  "id": "bedrock-quality",
+  "version": "1.0.0",
+  "license": "MIT",
+  "domain": "bedrock",
+  "summary": "Deterministic Bedrock quality gates: bench, speed-audit, code-grader, SCARS.json vaccines, and formal/DST checks.",
+  "install_hint": "bin/siso have bedrock-quality && python3 runtime/skills/verify.py --pack bedrock-quality",
+  "files": {
+    "SKILL.md": "90d3abff1ffedf6167f8799425fc0722ef5a1ee413e5b482f3cadeaab3f9d2d7"
+  },
+  "content_sha256": "e63839c41001234730be1e47849fc2111e1a50f0f49d5f8ade02c3255e5ddb97",
+  "signatures": []
+}

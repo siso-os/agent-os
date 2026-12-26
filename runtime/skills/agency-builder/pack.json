@@ -1,0 +1,14 @@
+{
+  "schema": "siso.skill-pack/1",
+  "id": "agency-builder",
+  "version": "1.0.0",
+  "license": "MIT",
+  "domain": "agency-os",
+  "summary": "Business OS / Agency OS patterns, PackTransition approvals, @siso/site-kit, uihub promote --mit-only, and visual verification.",
+  "install_hint": "bin/siso ui && python3 runtime/skills/verify.py --pack agency-builder",
+  "files": {
+    "SKILL.md": "21619553eb505c3b467e4f1eb07b89b45af481e87fd0fd5e3e803dc7cf53317a"
+  },
+  "content_sha256": "272bd538db675603edf5fb7a5ba12949502f02ec1a846ba5763b4cac9b6f5926",
+  "signatures": []
+}

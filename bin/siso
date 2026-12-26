@@ -1,0 +1,803 @@
+#!/usr/bin/env python3
+"""siso <verb> [options]: thin 9-verb umbrella CLI for SISO Agent OS.
+
+Resolves multi-CLI sprawl with 9 canonical verbs across SISO's 4 non-stack domains:
+  where   locate ADR-0031 domains, Agent OS layers, and internal modules
+  have    search installed skill packs, hooks, tools, and capabilities before building
+  bench   dispatch to `bedrock bench` (or emit install/usage receipt)
+  check   run repo integrity (check-repo + skills verify + eval scar verifier)
+  ship    delegate to zero-poll `bin/ship` / `bin/siso-lander`
+  ui      inspect `agency-builder` skill pack & `uihub promote --mit-only` entry points
+  site    emit or verify deterministic `site-facts.json`
+  ops     delegate to `bedrock-machine` / local fleet admission & status checks
+  eval    delegate to 40-job `work/evals/score.py` & `work/evals/scar_compiler.py`
+
+Stdlib-only Python 3.12+. Symlink-safe via `Path(__file__).resolve()`.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+
+DOMAINS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "bedrock",
+        "repo": "siso-os/siso-ecosystem",
+        "url": "https://github.com/siso-os/siso-ecosystem",
+        "site": "https://bedrock.sisolabs.space",
+        "ships_to_clients": True,
+        "role": "The floor: code checks, machine care, keys, drills, scars, and receipts.",
+    },
+    {
+        "id": "agency-os",
+        "repo": "siso-os/agency-os",
+        "url": "https://github.com/siso-os/agency-os",
+        "site": "https://agency-os.sisolabs.space",
+        "ships_to_clients": True,
+        "role": "The product: modular Business OS and client-facing applications.",
+    },
+    {
+        "id": "agent-os",
+        "repo": "siso-os/agent-os",
+        "url": "https://github.com/siso-os/agent-os",
+        "site": "https://agent-os.sisolabs.space",
+        "ships_to_clients": False,
+        "role": "The factory: multi-agent hooks, leases, zero-poll lander, tasks, skills, and evals.",
+    },
+    {
+        "id": "great-library",
+        "repo": "siso-os/great-library",
+        "url": "https://github.com/siso-os/great-library",
+        "site": "https://library.sisolabs.space",
+        "ships_to_clients": False,
+        "role": "The shelf: offline build-time engineering indexes, UI catalog, and MIT promotion fence.",
+    },
+)
+
+VERBS: dict[str, str] = {
+    "where": "locate ADR-0031 domains, layers, and internal agent-os modules",
+    "have": "search installed skill packs, hooks, and tools before building",
+    "bench": "dispatch to bedrock bench (or print install/usage receipt)",
+    "check": "run repo, skill pack, and frozen 40-job eval integrity checks",
+    "ship": "delegate to zero-poll bin/ship or bin/siso-lander",
+    "ui": "inspect agency-builder skill pack and uihub promote --mit-only",
+    "site": "emit or verify deterministic site-facts.json",
+    "ops": "delegate to bedrock-machine or local fleet status checks",
+    "eval": "delegate to work/evals/score.py and work/evals/scar_compiler.py",
+}
+
+
+def _read_json(path: Path, default: Any = None) -> Any:
+    if not path.is_file():
+        return default
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def _resolve_external_bin(env_var: str, binary_name: str) -> str | None:
+    override = os.environ.get(env_var, "").strip()
+    if override:
+        p = Path(override)
+        if p.is_file() and os.access(p, os.X_OK):
+            return str(p)
+        resolved = shutil.which(override)
+        if resolved:
+            return resolved
+    return shutil.which(binary_name)
+
+
+def _split_passthrough(argv: list[str]) -> tuple[list[str], list[str]]:
+    if "--" in argv:
+        idx = argv.index("--")
+        return argv[:idx], argv[idx + 1 :]
+    return argv, []
+
+
+def _emit(as_json: bool, payload: dict[str, Any], human_lines: list[str], *, stream=None) -> None:
+    out = stream or sys.stdout
+    if as_json:
+        out.write(json.dumps(payload, indent=2) + "\n")
+    else:
+        out.write("\n".join(human_lines) + "\n")
+
+
+# ---------------------------------------------------------------------------
+# Verb 1: where
+# ---------------------------------------------------------------------------
+def cmd_where(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="siso where", description=VERBS["where"])
+    parser.add_argument("query", nargs="*", help="optional domain, layer, or module filter terms")
+    parser.add_argument("--json", action="store_true", help="emit JSON output")
+    args = parser.parse_args(argv)
+
+    terms = [t.lower() for t in args.query]
+    layers_doc = _read_json(ROOT / "layers.json", {})
+    sources_doc = _read_json(ROOT / "SOURCES.json", {})
+    skills_doc = _read_json(ROOT / "runtime" / "skills" / "index.json", {})
+
+    def matches(blob: str) -> bool:
+        if not terms:
+            return True
+        low = blob.lower()
+        return all(t in low for t in terms)
+
+    domains = [d for d in DOMAINS if matches(json.dumps(d))]
+    layers = [layer for layer in layers_doc.get("layers", []) if matches(json.dumps(layer))]
+    modules = []
+    for row in sources_doc.get("sources", []):
+        entry = {"path": row["path"], "name": row["name"], "kind": "source", "license": row.get("license", "MIT")}
+        if matches(json.dumps(entry)):
+            modules.append(entry)
+    for row in sources_doc.get("original", []):
+        entry = {"path": row["path"], "name": Path(row["path"]).name, "kind": "original", "what": row.get("what", "")}
+        if matches(json.dumps(entry)):
+            modules.append(entry)
+    modules.sort(key=lambda m: m["path"])
+    packs = [p for p in skills_doc.get("packs", []) if matches(json.dumps(p))]
+
+    payload = {
+        "verb": "where",
+        "adr": "ADR-0031 / ADR-0001 (4 non-stack domains)",
+        "query": args.query,
+        "domains": domains,
+        "layers": layers,
+        "modules": modules,
+        "skill_packs": packs,
+    }
+    lines = ["SISO 4-Domain Map (ADR-0031 — not a stack):"]
+    for d in domains:
+        prod = "ships-to-clients" if d["ships_to_clients"] else "never-on-client-prod"
+        lines.append(f"  {d['id']:<14} {d['repo']:<24} [{prod}] {d['role']}")
+    if layers:
+        lines.append("\nAgent OS Layers (layers.json):")
+        for layer in layers:
+            may = ", ".join(layer.get("mayImport", [])) or "none"
+            lines.append(f"  {layer['folder']:<10} mayImport=[{may}]")
+    if modules:
+        lines.append("\nAgent OS Modules:")
+        for m in modules:
+            lines.append(f"  {m['path']:<24} ({m['kind']}) {m['name']}")
+    if packs:
+        lines.append("\nSkill Packs (runtime/skills):")
+        for p in packs:
+            lines.append(f"  {p['id']:<24} [{p['domain']}] {p['path']}")
+    _emit(args.json, payload, lines)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Verb 2: have
+# ---------------------------------------------------------------------------
+def cmd_have(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="siso have", description=VERBS["have"])
+    parser.add_argument("query", nargs="*", help="keywords to search installed capabilities")
+    parser.add_argument("--domain", choices=("bedrock", "agency-os", "agent-os", "great-library"), default=None)
+    parser.add_argument("--json", action="store_true", help="emit JSON output")
+    args = parser.parse_args(argv)
+
+    terms = [t.lower() for t in args.query]
+    skills_doc = _read_json(ROOT / "runtime" / "skills" / "index.json", {})
+    hooks_doc = _read_json(ROOT / "runtime" / "hooks" / "hooks.manifest.json", {})
+
+    catalog: list[dict[str, Any]] = []
+    for pack in skills_doc.get("packs", []):
+        catalog.append(
+            {
+                "kind": "skill-pack",
+                "id": pack["id"],
+                "domain": pack["domain"],
+                "license": pack.get("license", "MIT"),
+                "path": pack["path"],
+                "summary": pack["summary"],
+                "install_hint": pack.get("install_hint", ""),
+            }
+        )
+    for hook in hooks_doc.get("hooks", []):
+        catalog.append(
+            {
+                "kind": "hook",
+                "id": hook["id"],
+                "domain": "agent-os",
+                "license": "MIT",
+                "path": f"runtime/hooks/{hook['file']}",
+                "summary": hook.get("description", ""),
+                "profile": hook.get("profile", "baseline"),
+            }
+        )
+    for verb, desc in sorted(VERBS.items()):
+        catalog.append(
+            {
+                "kind": "cli-verb",
+                "id": f"siso {verb}",
+                "domain": "agent-os",
+                "license": "MIT",
+                "path": "bin/siso",
+                "summary": desc,
+            }
+        )
+    fleet_bin = ROOT / "fleet" / "bin"
+    if fleet_bin.is_dir():
+        for exe in sorted(fleet_bin.iterdir()):
+            if exe.is_file() and os.access(exe, os.X_OK) and not exe.name.endswith(".sh"):
+                catalog.append(
+                    {
+                        "kind": "fleet-tool",
+                        "id": exe.name,
+                        "domain": "agent-os",
+                        "license": "MIT",
+                        "path": f"fleet/bin/{exe.name}",
+                        "summary": f"fleet executable {exe.name}",
+                    }
+                )
+
+    matches = []
+    for item in catalog:
+        if args.domain and item["domain"] != args.domain:
+            continue
+        blob = f"{item['kind']} {item['id']} {item['domain']} {item['path']} {item['summary']}".lower()
+        if all(t in blob for t in terms):
+            matches.append(item)
+
+    payload = {
+        "verb": "have",
+        "query": args.query,
+        "domain": args.domain,
+        "abstained": len(matches) == 0,
+        "total_catalog": len(catalog),
+        "match_count": len(matches),
+        "matches": matches,
+    }
+    if not matches:
+        lines = [f"siso have: 0 matches for {' '.join(args.query)!r} (abstained; inspect Great Library or add a new capability)."]
+    else:
+        lines = [f"siso have: {len(matches)} matches (of {len(catalog)} registered capabilities):"]
+        for item in matches[:30]:
+            lines.append(f"  [{item['kind']:<10}] {item['id']:<26} ({item['domain']}) {item['summary'][:72]}")
+        if len(matches) > 30:
+            lines.append(f"  ... and {len(matches) - 30} more (pass --json or refine query)")
+    _emit(args.json, payload, lines)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Verb 3: bench
+# ---------------------------------------------------------------------------
+def cmd_bench(argv: list[str]) -> int:
+    own, extra = _split_passthrough(argv)
+    parser = argparse.ArgumentParser(prog="siso bench", description=VERBS["bench"])
+    parser.add_argument("--dry-run", action="store_true", help="print dispatch plan without executing")
+    parser.add_argument("--json", action="store_true", help="emit JSON output")
+    args, remainder = parser.parse_known_args(own)
+    passthrough = remainder + extra
+
+    binary = _resolve_external_bin("SISO_BEDROCK_BIN", "bedrock")
+    cmd = [binary or "bedrock", "bench", *passthrough]
+
+    if args.dry_run:
+        payload = {
+            "verb": "bench",
+            "dry_run": True,
+            "installed": binary is not None,
+            "command": cmd,
+            "env_override": "SISO_BEDROCK_BIN",
+            "install_hint": "Clone https://github.com/siso-os/siso-ecosystem and put `bedrock` on PATH or set SISO_BEDROCK_BIN.",
+        }
+        _emit(args.json, payload, [f"dry-run: {' '.join(cmd)} (installed={binary is not None})"])
+        return 0
+
+    if binary is None:
+        payload = {
+            "verb": "bench",
+            "ok": False,
+            "installed": False,
+            "exit_code": 2,
+            "command": cmd,
+            "install_hint": "Install Bedrock (`siso-os/siso-ecosystem`), add `bedrock` to PATH, or set SISO_BEDROCK_BIN=/path/to/bedrock.",
+            "usage": "bedrock bench [options]  # or inside siso-ecosystem: node bin/siso.ts bench",
+        }
+        _emit(
+            args.json,
+            payload,
+            [
+                "siso bench: `bedrock` binary not found on PATH or $SISO_BEDROCK_BIN.",
+                "  Install: https://github.com/siso-os/siso-ecosystem",
+                "  Usage  : bedrock bench [args]  (or: SISO_BEDROCK_BIN=/path/to/bedrock bin/siso bench)",
+            ],
+            stream=sys.stdout if args.json else sys.stderr,
+        )
+        return 2
+
+    if args.json:
+        done = subprocess.run(cmd, capture_output=True, text=True)
+        payload = {
+            "verb": "bench",
+            "ok": done.returncode == 0,
+            "installed": True,
+            "command": cmd,
+            "exit_code": done.returncode,
+            "stdout": done.stdout,
+            "stderr": done.stderr,
+        }
+        _emit(True, payload, [])
+        return done.returncode
+
+    return subprocess.run(cmd).returncode
+
+
+# ---------------------------------------------------------------------------
+# Verb 4: check
+# ---------------------------------------------------------------------------
+def cmd_check(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="siso check", description=VERBS["check"])
+    parser.add_argument("--dry-run", action="store_true", help="show integrity commands without running")
+    parser.add_argument("--json", action="store_true", help="emit JSON output")
+    args = parser.parse_args(argv)
+
+    plan = [
+        ("repo", [sys.executable, str(ROOT / "bin" / "check-repo.py")]),
+        ("skills", [sys.executable, str(ROOT / "runtime" / "skills" / "verify.py"), "--all", "--json"]),
+        ("evals", [sys.executable, str(ROOT / "work" / "evals" / "scar_compiler.py"), "--verify", "--json"]),
+    ]
+
+    if args.dry_run:
+        payload = {
+            "verb": "check",
+            "dry_run": True,
+            "checks": [{"name": name, "command": cmd} for name, cmd in plan],
+        }
+        _emit(args.json, payload, [f"dry-run [{name}]: {' '.join(cmd)}" for name, cmd in plan])
+        return 0
+
+    results = []
+    all_ok = True
+    for name, cmd in plan:
+        done = subprocess.run(cmd, capture_output=True, text=True)
+        passed = done.returncode == 0
+        all_ok = all_ok and passed
+        parsed = None
+        if done.stdout.strip().startswith("{"):
+            try:
+                parsed = json.loads(done.stdout)
+            except json.JSONDecodeError:
+                parsed = None
+        summary = (done.stdout.strip() or done.stderr.strip()).splitlines()[-1] if (done.stdout.strip() or done.stderr.strip()) else ""
+        results.append(
+            {
+                "name": name,
+                "ok": passed,
+                "exit_code": done.returncode,
+                "summary": summary if parsed is None else (f"ok={parsed.get('ok')}"),
+                "detail": parsed if parsed is not None else done.stdout.strip(),
+                "stderr": done.stderr.strip(),
+            }
+        )
+
+    payload = {"verb": "check", "ok": all_ok, "checks": results}
+    lines = []
+    for r in results:
+        tag = "OK  " if r["ok"] else "FAIL"
+        lines.append(f"{tag} {r['name']:<8} exit={r['exit_code']} {r['summary']}")
+        if not r["ok"] and r["stderr"]:
+            lines.append(r["stderr"])
+    lines.append(f"siso check: {'OK' if all_ok else 'FAILED'} ({sum(1 for r in results if r['ok'])}/{len(results)} gates passed)")
+    _emit(args.json, payload, lines, stream=sys.stdout if (all_ok or args.json) else sys.stderr)
+    return 0 if all_ok else 1
+
+
+# ---------------------------------------------------------------------------
+# Verb 5: ship
+# ---------------------------------------------------------------------------
+def cmd_ship(argv: list[str]) -> int:
+    own, extra = _split_passthrough(argv)
+    parser = argparse.ArgumentParser(prog="siso ship", description=VERBS["ship"])
+    parser.add_argument("--lander", action="store_true", help="delegate to bin/siso-lander instead of bin/ship")
+    parser.add_argument("--dry-run", action="store_true", help="show delegation command without executing")
+    parser.add_argument("--json", action="store_true", help="emit JSON output")
+    args, remainder = parser.parse_known_args(own)
+    passthrough = remainder + extra
+
+    target_name = "siso-lander" if args.lander else "ship"
+    target = ROOT / "bin" / target_name
+    cmd = [str(target), *passthrough]
+
+    if args.dry_run:
+        payload = {
+            "verb": "ship",
+            "dry_run": True,
+            "delegate": f"bin/{target_name}",
+            "target_exists": target.is_file(),
+            "command": cmd,
+        }
+        _emit(args.json, payload, [f"dry-run: {' '.join(cmd)}"])
+        return 0
+
+    if not target.is_file():
+        payload = {"verb": "ship", "ok": False, "error": f"delegate bin/{target_name} missing"}
+        _emit(args.json, payload, [f"siso ship: delegate bin/{target_name} not found"], stream=sys.stdout if args.json else sys.stderr)
+        return 2
+
+    if args.json:
+        done = subprocess.run(cmd, capture_output=True, text=True)
+        payload = {
+            "verb": "ship",
+            "ok": done.returncode == 0,
+            "delegate": f"bin/{target_name}",
+            "exit_code": done.returncode,
+            "stdout": done.stdout,
+            "stderr": done.stderr,
+        }
+        _emit(True, payload, [])
+        return done.returncode
+
+    return subprocess.run(cmd).returncode
+
+
+# ---------------------------------------------------------------------------
+# Verb 6: ui
+# ---------------------------------------------------------------------------
+def cmd_ui(argv: list[str]) -> int:
+    own, extra = _split_passthrough(argv)
+    parser = argparse.ArgumentParser(prog="siso ui", description=VERBS["ui"])
+    parser.add_argument("--run", action="store_true", help="dispatch to `uihub` if installed")
+    parser.add_argument("--dry-run", action="store_true", help="preview uihub dispatch plan without executing")
+    parser.add_argument("--json", action="store_true", help="emit JSON output")
+    args, remainder = parser.parse_known_args(own)
+    passthrough = remainder + extra
+
+    pack_path = ROOT / "runtime" / "skills" / "agency-builder" / "pack.json"
+    pack = _read_json(pack_path, {})
+    uihub_bin = _resolve_external_bin("SISO_UIHUB_BIN", "uihub")
+    planned_args = passthrough or ["promote", "--mit-only"]
+    cmd = [uihub_bin or "uihub", *planned_args]
+
+    if args.dry_run:
+        payload = {
+            "verb": "ui",
+            "dry_run": True,
+            "skill_pack": pack.get("id", "agency-builder"),
+            "skill_pack_path": "runtime/skills/agency-builder/SKILL.md",
+            "uihub_installed": uihub_bin is not None,
+            "command": cmd,
+            "entry_points": [
+                "uihub promote --mit-only <component>",
+                "python3 runtime/skills/verify.py --pack agency-builder",
+            ],
+        }
+        _emit(args.json, payload, [f"dry-run: {' '.join(cmd)} (uihub_installed={uihub_bin is not None})"])
+        return 0
+
+    if args.run or passthrough:
+        if uihub_bin is None:
+            payload = {
+                "verb": "ui",
+                "ok": False,
+                "uihub_installed": False,
+                "exit_code": 2,
+                "command": cmd,
+                "skill_pack": pack.get("id", "agency-builder"),
+                "install_hint": "Install Great Library UI tools (`siso-os/great-library`), add `uihub` to PATH, or set SISO_UIHUB_BIN.",
+            }
+            _emit(
+                args.json,
+                payload,
+                [
+                    "siso ui: `uihub` not found on PATH or $SISO_UIHUB_BIN.",
+                    "  Install: https://github.com/siso-os/great-library",
+                    "  Skill  : runtime/skills/agency-builder/SKILL.md",
+                ],
+                stream=sys.stdout if args.json else sys.stderr,
+            )
+            return 2
+        if args.json:
+            done = subprocess.run(cmd, capture_output=True, text=True)
+            _emit(
+                True,
+                {
+                    "verb": "ui",
+                    "ok": done.returncode == 0,
+                    "command": cmd,
+                    "exit_code": done.returncode,
+                    "stdout": done.stdout,
+                    "stderr": done.stderr,
+                },
+                [],
+            )
+            return done.returncode
+        return subprocess.run(cmd).returncode
+
+    payload = {
+        "verb": "ui",
+        "ok": True,
+        "skill_pack": {
+            "id": pack.get("id", "agency-builder"),
+            "version": pack.get("version", ""),
+            "domain": pack.get("domain", "agency-os"),
+            "license": pack.get("license", "MIT"),
+            "summary": pack.get("summary", ""),
+            "content_sha256": pack.get("content_sha256", ""),
+            "path": "runtime/skills/agency-builder/SKILL.md",
+        },
+        "uihub_installed": uihub_bin is not None,
+        "entry_points": {
+            "promote_mit_only": "uihub promote --mit-only <component>",
+            "site_kit": "@siso/site-kit",
+            "verify_skill": "python3 runtime/skills/verify.py --pack agency-builder",
+        },
+    }
+    lines = [
+        f"siso ui · skill pack: {payload['skill_pack']['id']}@{payload['skill_pack']['version']} ({payload['skill_pack']['license']})",
+        f"  guide  : {payload['skill_pack']['path']}",
+        f"  summary: {payload['skill_pack']['summary']}",
+        f"  uihub  : {'installed' if uihub_bin else 'not on PATH (set SISO_UIHUB_BIN or install siso-os/great-library)'}",
+        "  promote: uihub promote --mit-only <component>",
+    ]
+    _emit(args.json, payload, lines)
+    return 0
+
+
+# ---------------------------------------------------------------------------
+# Verb 7: site
+# ---------------------------------------------------------------------------
+def cmd_site(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="siso site", description=VERBS["site"])
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="verify site-facts.json matches live tree")
+    mode.add_argument("--emit", action="store_true", help="write site-facts.json at repo root")
+    mode.add_argument("--status", action="store_true", help="show concise status summary")
+    parser.add_argument("--dry-run", action="store_true", help="show emit-site-facts command without running")
+    parser.add_argument("--json", action="store_true", help="emit JSON output")
+    args = parser.parse_args(argv)
+
+    script = ROOT / "bin" / "emit-site-facts.py"
+    if args.check:
+        cmd = [sys.executable, str(script), "--check"]
+        mode_name = "check"
+    elif args.emit:
+        cmd = [sys.executable, str(script)]
+        mode_name = "emit"
+    elif args.json and not args.status:
+        cmd = [sys.executable, str(script), "--stdout"]
+        mode_name = "stdout"
+    else:
+        cmd = [sys.executable, str(script), "--status"]
+        mode_name = "status"
+
+    if args.dry_run:
+        payload = {"verb": "site", "dry_run": True, "mode": mode_name, "command": cmd}
+        _emit(args.json, payload, [f"dry-run: {' '.join(cmd)}"])
+        return 0
+
+    done = subprocess.run(cmd, capture_output=True, text=True)
+    if args.json:
+        if mode_name == "stdout" and done.returncode == 0:
+            sys.stdout.write(done.stdout)
+            return 0
+        payload = {
+            "verb": "site",
+            "mode": mode_name,
+            "ok": done.returncode == 0,
+            "exit_code": done.returncode,
+            "output": (done.stdout.strip() or done.stderr.strip()),
+        }
+        _emit(True, payload, [])
+        return done.returncode
+
+    if done.stdout:
+        sys.stdout.write(done.stdout)
+    if done.stderr:
+        sys.stderr.write(done.stderr)
+    return done.returncode
+
+
+# ---------------------------------------------------------------------------
+# Verb 8: ops
+# ---------------------------------------------------------------------------
+def cmd_ops(argv: list[str]) -> int:
+    own, extra = _split_passthrough(argv)
+    parser = argparse.ArgumentParser(prog="siso ops", description=VERBS["ops"])
+    parser.add_argument("--machine", action="store_true", help="dispatch explicitly to `bedrock-machine`")
+    parser.add_argument("--dry-run", action="store_true", help="preview ops dispatch plan without executing")
+    parser.add_argument("--json", action="store_true", help="emit JSON output")
+    args, remainder = parser.parse_known_args(own)
+    passthrough = remainder + extra
+
+    bm_bin = _resolve_external_bin("SISO_BEDROCK_MACHINE_BIN", "bedrock-machine")
+    room_bin = ROOT / "fleet" / "bin" / "siso-room"
+    route_bin = ROOT / "fleet" / "bin" / "siso-route"
+    cmd = [bm_bin or "bedrock-machine", *(passthrough or ["siso-disk", "--check"])]
+
+    if args.dry_run:
+        payload = {
+            "verb": "ops",
+            "dry_run": True,
+            "bedrock_machine_installed": bm_bin is not None,
+            "bedrock_machine_command": cmd,
+            "local_fleet_tools": {
+                "room": str(room_bin.relative_to(ROOT)),
+                "route": str(route_bin.relative_to(ROOT)),
+                "skill_pack": "runtime/skills/machine-ops/SKILL.md",
+            },
+        }
+        _emit(args.json, payload, [f"dry-run: {' '.join(cmd)} (bedrock_machine_installed={bm_bin is not None})"])
+        return 0
+
+    if args.machine or passthrough:
+        if bm_bin is None:
+            payload = {
+                "verb": "ops",
+                "ok": False,
+                "bedrock_machine_installed": False,
+                "exit_code": 2,
+                "command": cmd,
+                "install_hint": "Install `bedrock-machine` (`siso-os/siso-ecosystem`), add it to PATH, or set SISO_BEDROCK_MACHINE_BIN.",
+            }
+            _emit(
+                args.json,
+                payload,
+                [
+                    "siso ops: `bedrock-machine` not found on PATH or $SISO_BEDROCK_MACHINE_BIN.",
+                    "  Install: https://github.com/siso-os/siso-ecosystem",
+                    "  Local  : run `bin/siso ops` without --machine for local fleet status checks.",
+                ],
+                stream=sys.stdout if args.json else sys.stderr,
+            )
+            return 2
+        if args.json:
+            done = subprocess.run(cmd, capture_output=True, text=True)
+            _emit(
+                True,
+                {
+                    "verb": "ops",
+                    "ok": done.returncode == 0,
+                    "command": cmd,
+                    "exit_code": done.returncode,
+                    "stdout": done.stdout,
+                    "stderr": done.stderr,
+                },
+                [],
+            )
+            return done.returncode
+        return subprocess.run(cmd).returncode
+
+    facts_run = subprocess.run([sys.executable, str(ROOT / "bin" / "emit-site-facts.py"), "--stdout"], capture_output=True, text=True)
+    facts = json.loads(facts_run.stdout) if facts_run.returncode == 0 else {}
+    payload = {
+        "verb": "ops",
+        "ok": facts_run.returncode == 0,
+        "bedrock_machine_installed": bm_bin is not None,
+        "fleet_tools": {
+            "siso_room": room_bin.is_file(),
+            "siso_route": route_bin.is_file(),
+            "leases": (ROOT / "fleet" / "tools" / "control_plane" / "leases.py").is_file(),
+        },
+        "skill_pack": "runtime/skills/machine-ops/SKILL.md",
+        "repo_counts": facts.get("counts", {}),
+    }
+    lines = [
+        f"siso ops · bedrock-machine={'installed' if bm_bin else 'not installed (local fleet checks active)'}",
+        f"  fleet tools : siso-room={payload['fleet_tools']['siso_room']} · siso-route={payload['fleet_tools']['siso_route']} · leases={payload['fleet_tools']['leases']}",
+        f"  skill pack  : {payload['skill_pack']}",
+        f"  repo counts : {payload['repo_counts'].get('modules', 0)} modules · {payload['repo_counts'].get('hooks', 0)} hooks · {payload['repo_counts'].get('skill_packs', 0)} skill packs",
+    ]
+    _emit(args.json, payload, lines)
+    return 0 if payload["ok"] else 1
+
+
+# ---------------------------------------------------------------------------
+# Verb 9: eval
+# ---------------------------------------------------------------------------
+def cmd_eval(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(prog="siso eval", description=VERBS["eval"])
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--verify", action="store_true", help="verify frozen 40-job jobs.jsonl integrity")
+    mode.add_argument("--score", type=Path, default=None, metavar="RESULTS_JSONL", help="score a two-arm results.jsonl file")
+    mode.add_argument("--export", choices=("harbor", "inspect"), default=None, help="export 40-job suite to Harbor or Inspect AI")
+    parser.add_argument("--dry-run", action="store_true", help="preview eval commands without running")
+    parser.add_argument("--json", action="store_true", help="emit JSON output")
+    args = parser.parse_args(argv)
+
+    compiler = ROOT / "work" / "evals" / "scar_compiler.py"
+    scorer = ROOT / "work" / "evals" / "score.py"
+
+    if args.verify:
+        cmd = [sys.executable, str(compiler), "--verify", *(["--json"] if args.json else [])]
+        if args.dry_run:
+            _emit(args.json, {"verb": "eval", "dry_run": True, "mode": "verify", "command": cmd}, [f"dry-run: {' '.join(cmd)}"])
+            return 0
+        return subprocess.run(cmd).returncode
+
+    if args.export:
+        cmd = [sys.executable, str(compiler), "--export", args.export]
+        if args.dry_run:
+            _emit(args.json, {"verb": "eval", "dry_run": True, "mode": f"export:{args.export}", "command": cmd}, [f"dry-run: {' '.join(cmd)}"])
+            return 0
+        return subprocess.run(cmd).returncode
+
+    if args.score is not None:
+        cmd = [sys.executable, str(scorer), str(args.score)]
+        if args.dry_run:
+            _emit(args.json, {"verb": "eval", "dry_run": True, "mode": "score", "command": cmd}, [f"dry-run: {' '.join(cmd)}"])
+            return 0
+        return subprocess.run(cmd).returncode
+
+    verify_cmd = [sys.executable, str(compiler), "--verify", "--json"]
+    score_cmd = [sys.executable, str(scorer)]
+    if args.dry_run:
+        payload = {"verb": "eval", "dry_run": True, "mode": "status", "commands": [verify_cmd, score_cmd]}
+        _emit(args.json, payload, [f"dry-run: {' '.join(verify_cmd)}", f"dry-run: {' '.join(score_cmd)}"])
+        return 0
+
+    v_done = subprocess.run(verify_cmd, capture_output=True, text=True)
+    s_done = subprocess.run(score_cmd, capture_output=True, text=True)
+    v_data = json.loads(v_done.stdout) if v_done.stdout.strip().startswith("{") else {"ok": False}
+    s_data = json.loads(s_done.stdout) if s_done.stdout.strip().startswith("{") else {"verdict": "UNPROVEN"}
+
+    payload = {
+        "verb": "eval",
+        "ok": bool(v_data.get("ok")),
+        "jobs_frozen": v_data.get("jobs_count", 0),
+        "domain_counts": v_data.get("domain_counts", {}),
+        "suite_sha256": v_data.get("suite_sha256", ""),
+        "verdict": s_data.get("verdict", "UNPROVEN"),
+        "status": s_data.get("status", "not_run"),
+        "measured_runs": s_data.get("measured_runs", 0),
+    }
+    lines = [
+        f"siso eval · frozen={payload['jobs_frozen']}/40 · verdict={payload['verdict']} · status={payload['status']} (measured_runs={payload['measured_runs']})",
+        f"  suite sha256 : {payload['suite_sha256'][:12]}",
+        "  run scorer   : bin/siso eval --score <results.jsonl>  (exit 0 only for BEATS_STOCK)",
+    ]
+    _emit(args.json, payload, lines)
+    return 0 if payload["ok"] else 1
+
+
+HANDLERS = {
+    "where": cmd_where,
+    "have": cmd_have,
+    "bench": cmd_bench,
+    "check": cmd_check,
+    "ship": cmd_ship,
+    "ui": cmd_ui,
+    "site": cmd_site,
+    "ops": cmd_ops,
+    "eval": cmd_eval,
+}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] in ("-h", "--help", "help"):
+        lines = [
+            "usage: siso <verb> [options]",
+            "",
+            "Canonical 9-verb umbrella CLI for SISO Agent OS:",
+            *[f"  {verb:<8} {desc}" for verb, desc in VERBS.items()],
+            "",
+            "Run `siso <verb> --help` for per-verb options. Every verb supports --json.",
+        ]
+        print("\n".join(lines))
+        return 0
+    if args[0] == "--json":
+        print(json.dumps({"cli": "siso", "verbs": list(VERBS.keys()), "descriptions": VERBS}, indent=2))
+        return 0
+
+    verb = args[0]
+    handler = HANDLERS.get(verb)
+    if handler is None:
+        if "--json" in args[1:]:
+            print(json.dumps({"ok": False, "error": f"unknown verb: {verb}", "verbs": list(VERBS.keys())}, indent=2))
+        else:
+            print(f"siso: unknown verb {verb!r}. Valid verbs: {', '.join(VERBS)}", file=sys.stderr)
+        return 2
+    return handler(args[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
