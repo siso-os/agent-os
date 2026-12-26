@@ -2,8 +2,8 @@
 import importlib.machinery
 import importlib.util
 import json
-import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -11,6 +11,7 @@ from pathlib import Path
 
 BIN = Path(__file__).resolve().parents[1]
 REPO = BIN.parent
+sys.path.insert(0, str(BIN))
 
 
 def load(name):
@@ -23,6 +24,7 @@ def load(name):
 check, agent_os, emit_facts = load('check-repo.py'), load('agent-os'), load('emit-site-facts.py')
 SHA = 'a' * 40
 GOOD = {
+    'site-facts.json': '{}', 'ECOSYSTEM.json': '{}',
     'README.md': '', 'AGENTS.md': '', 'LICENSE': 'MIT', 'layers.json': (REPO / 'layers.json').read_text(),
     'SOURCES.json': json.dumps({
         'sources': [{'name': 'f', 'path': 'fleet', 'commit': SHA, 'date': '2026-12-26', 'license': 'MIT'},
@@ -55,8 +57,9 @@ class CheckRepo(unittest.TestCase):
     def test_a_sound_repo_has_no_problems(self):
         self.assertEqual(self.found(), [])
 
-    def test_site_facts_is_allowed_at_root(self):
-        self.assertEqual(self.found(files={'site-facts.json': '{}\n'}), [])
+    def test_both_generated_json_files_are_required(self):
+        for name in ('site-facts.json', 'ECOSYSTEM.json'):
+            self.assertCaught({name: None}, 'layout')
 
     def test_layout(self):
         for files in ({'extra/a.md': ''}, {'NOTES.md': ''}, {'README.md': None}, {'docs/a.md': None}):
@@ -166,25 +169,12 @@ class SiteFacts(unittest.TestCase):
         self.assertEqual(ev['status'], 'PENDING')
         self.assertEqual(ev['summary'], 'PENDING (0/40 run yet)')
 
-    def test_check_flag_passes_when_fresh_and_fails_on_drift(self):
-        fresh = subprocess.run(['python3', str(BIN / 'emit-site-facts.py'), '--check'], capture_output=True, text=True)
-        self.assertEqual(fresh.returncode, 0, fresh.stderr)
-
+    def test_checker_rejects_a_non_git_directory(self):
         with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            for rel in ('layers.json', 'SOURCES.json', 'runtime/hooks/hooks.manifest.json', 'work/evals/contract.json', 'bin/agent-os'):
-                src = REPO / rel
-                dst = root / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src, dst)
-            subprocess.run(['git', 'init', '-q', folder], check=True)
-            wrote = subprocess.run(['python3', str(BIN / 'emit-site-facts.py'), '--root', folder], capture_output=True, text=True)
-            self.assertEqual(wrote.returncode, 0, wrote.stderr)
-            ok = subprocess.run(['python3', str(BIN / 'emit-site-facts.py'), '--root', folder, '--check'], capture_output=True, text=True)
-            self.assertEqual(ok.returncode, 0, ok.stderr)
-            (root / 'site-facts.json').write_text('{"schema":"drifted"}\n', encoding='utf-8')
-            drifted = subprocess.run(['python3', str(BIN / 'emit-site-facts.py'), '--root', folder, '--check'], capture_output=True, text=True)
-            self.assertEqual(drifted.returncode, 1)
+            run = subprocess.run([sys.executable, str(BIN / 'emit-site-facts.py'), '--root', folder, '--check'],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn('git-input', run.stderr)
 
 
 if __name__ == '__main__':

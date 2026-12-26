@@ -12,8 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-ROOT_FILES = {'README.md', 'LICENSE', 'AGENTS.md', 'SOURCES.json', 'layers.json'}
-ROOT_MAY = ROOT_FILES | {'.gitignore', 'site-facts.json'}
+ROOT_FILES = {'README.md', 'LICENSE', 'AGENTS.md', 'SOURCES.json', 'layers.json', 'ECOSYSTEM.json', 'site-facts.json'}
+ROOT_MAY = ROOT_FILES | {'.gitignore'}
 LICENSES = {'MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', '0BSD'}
 CODE = {'.py', '.mjs', '.cjs', '.js', '.ts', '.tsx', '.sh', '.rs', '.c', '.swift'}
 RELATIVE = re.compile(r'(?<![\w./*-])(?:\.\./)+[\w.-][\w./-]*')
@@ -143,8 +143,14 @@ def problems(root):
 def main():
     parser = argparse.ArgumentParser(description='Check the layout, sources, import edges, single copies and private data.')
     parser.add_argument('--root', default=Path(__file__).resolve().parents[1])
-    count, found = problems(parser.parse_args().root)
-    print('\n'.join(found) or f'check-repo: {count} files, {len(CHECKS)} checks, no problems')
+    root = parser.parse_args().root
+    count, found = problems(root)
+    # Keep the existing workspace safety checks independent of the tracked inventory.
+    check = Path(__file__).with_name('emit-site-facts.py')
+    done = subprocess.run([sys.executable, '-B', str(check), '--root', root, '--check'], capture_output=True, text=True)
+    if done.returncode:
+        found.append('inspection: ' + done.stderr.strip())
+    print('\n'.join(found) or f'check-repo: {count} files, {len(CHECKS) + 1} checks, no problems')
     return bool(found)
 
 

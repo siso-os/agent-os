@@ -1,0 +1,246 @@
+"""Conformance examples, real Git mutations and fail-closed MCP discovery."""
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+BIN = Path(__file__).resolve().parents[1]
+ROOT = BIN.parent
+sys.path.insert(0, str(BIN))
+import inspect_ecosystem as reader
+
+
+class Contract(unittest.TestCase):
+    def test_all_five_vectors_obey_identity_and_evidence_rules(self):
+        doc = reader.decode((ROOT / "docs/inspection-v1.json").read_bytes())
+        examples = doc["examples"]
+        self.assertCountEqual([v["id"] for v in examples], reader.DOMAINS)
+        self.assertEqual(len(set(reader.DOMAINS.values())), 4)
+        self.assertEqual(reader.DOMAINS["bedrock-machine"], "bedrock")
+        inventory = reader.decode((ROOT / "ECOSYSTEM.json").read_bytes())["inspection"]
+        for v in examples + [inventory]:
+            with self.subTest(repo=v["id"], status=v["status"]):
+                self.assertEqual(set(v), set(doc["required"]))
+                self.assertEqual(set(v), set(doc["properties"]))
+                reader.validate(v)
+                with self.assertRaisesRegex(reader.InspectionError, "identity"):
+                    reader.validate({**v, "domain": "other"})
+                with self.assertRaisesRegex(reader.InspectionError, "status"):
+                    reader.validate({**v, "status": "healthy"})
+        for v in examples:
+            with self.assertRaisesRegex(reader.InspectionError, "missing-evidence"):
+                reader.validate({**v, "status": "verified"})
+
+    def test_conformance_mutations_use_the_documented_error_codes(self):
+        contract = reader.decode((ROOT / "docs/inspection-v1.json").read_bytes())
+        examples = {row["id"]: row for row in contract["examples"]}
+        self.assertEqual({v["base"] for v in contract["x-conformance"]}, set(examples))
+        for vector in contract["x-conformance"]:
+            with self.subTest(vector=vector):
+                row = {**examples[vector["base"]], **vector["patch"]}
+                if vector["error"] is None:
+                    reader.validate(row)
+                else:
+                    with self.assertRaises(reader.InspectionError) as raised:
+                        reader.validate(row)
+                    self.assertEqual(raised.exception.code, vector["error"])
+
+    def test_public_projection_and_pending_evaluation(self):
+        info = reader.decode((ROOT / "ECOSYSTEM.json").read_bytes())["inspection"]
+        facts = reader.decode((ROOT / "site-facts.json").read_bytes())
+        defs = reader.decode((ROOT / "docs/inspection-v1.json").read_bytes())["$defs"]
+        for kind, rows in (("facts", [facts]), ("count", facts["counts"]), ("result", facts["results"]),
+                           ("capability", info["capabilities"]), ("component", info["components"]),
+                           ("source", info["sources"]), ("edge", info["edges"]),
+                           ("check", info["checks"]), ("probe", info["benchmarks"])):
+            for row in rows:
+                self.assertEqual(set(row), set(defs[kind]["required"]), kind)
+        self.assertEqual(info["status"], "verified")
+        self.assertEqual(info["boot_bytes"], len((ROOT / "AGENTS.md").read_bytes()))
+        self.assertEqual(facts["inputsSha256"], info["inputsSha256"])
+        self.assertEqual(facts["inventorySha256"], reader.digest(reader.encode(info)))
+        self.assertEqual({c["id"]: c["value"] for c in facts["counts"]}, info["counts"])
+        self.assertEqual(info["counts"]["capabilities.mcp"], 0)
+        self.assertEqual(info["counts"]["capabilities.cli"], 11)
+        receipt = info["receipts"]["evals"]
+        self.assertEqual(receipt, {"status": "not_run", "jobs_completed": 0, "jobs_target": 40, "score": None})
+        self.assertEqual(facts["results"][0]["status"], "pending")
+        self.assertIsNone(facts["results"][0]["value"])
+        for status in ("not_run", "measured"):
+            with self.assertRaisesRegex(reader.InspectionError, "eval-evidence"):
+                reader.validate({**info, "receipts": {"evals": {**receipt, "status": status, "score": 0}}})
+
+    def test_duplicate_json_fields_are_invalid(self):
+        with self.assertRaisesRegex(reader.InspectionError, "duplicate-key"):
+            reader.decode(b'{"status":"incomplete","status":"verified"}')
+
+
+class GitInventory(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        # Copy only the tracked candidate, including pre-commit edits. No dependence
+        # on a remote, checkout layout, configured Git identity or untracked inputs.
+        cls.source = reader.Tree(ROOT)
+        for name, data in cls.source.files.items():
+            path = cls.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+            path.chmod(int(cls.source.modes[name], 8))
+        reader.git(cls.root, "init", "-q")
+        reader.git(cls.root, "add", "-f", ".")
+        reader.git(cls.root, "-c", "user.name=fixture", "-c", "user.email=fixture@example.com",
+                   "-c", "commit.gpgSign=false", "commit", "-qm", "fixture")
+
+    def mutate(self, name, data):
+        path = self.root / name
+        self.addCleanup(path.write_bytes, path.read_bytes())
+        path.write_bytes(data)
+
+    def run_emitter(self, *args):
+        return subprocess.run([sys.executable, "-B", BIN / "emit-site-facts.py", "--root", self.root, *args],
+                              capture_output=True, text=True)
+
+    def test_untracked_files_do_not_change_any_rendered_byte(self):
+        baseline = self.run_emitter("--check")
+        self.assertEqual(baseline.returncode, 0, baseline.stderr)
+        outside = self.root / "bin/tests/test_untracked.py"
+        self.addCleanup(outside.unlink)
+        outside.write_bytes(b"raise AssertionError")
+        run = self.run_emitter()
+        self.assertEqual(run.returncode, 0, run.stderr)
+        for name in reader.OUTPUTS:
+            self.assertEqual((self.root / name).read_bytes(), self.source.read(name), name)
+        self.assertEqual(self.run_emitter("--check").returncode, 0)
+
+    def test_same_count_verb_swap_fails_before_drift_and_leaves_ref_intact(self):
+        source = self.source.read("bin/siso")
+        swapped = source.replace(b'"where": "locate', b'"whence": "locate', 1)
+        self.assertNotEqual(swapped, source)
+        self.assertEqual(swapped.split(b"HANDLERS =")[1], source.split(b"HANDLERS =")[1])
+        self.mutate("bin/siso", swapped)
+        check = self.run_emitter("--check")
+        self.assertEqual(check.returncode, 1)
+        self.assertIn("capability-set", check.stderr)
+        pinned, code = reader.inspect(self.root, ref="HEAD")
+        self.assertEqual(code, 0, pinned)
+        self.assertEqual(pinned["repos"][0]["state"], "verified")
+
+    def test_dispatch_must_name_the_right_function(self):
+        self.mutate("bin/siso", self.source.read("bin/siso").replace(b'"where": cmd_where', b'"where": cmd_have'))
+        check = self.run_emitter("--check")
+        self.assertEqual(check.returncode, 1)
+        self.assertIn("capability-set", check.stderr)
+
+    def test_missing_cli_cannot_fall_back_to_parts(self):
+        cli = self.root / "bin/siso"
+        self.addCleanup(cli.chmod, 0o755)
+        self.addCleanup(cli.write_bytes, cli.read_bytes())
+        cli.unlink()
+        report, code = reader.inspect(self.root)
+        self.assertEqual(code, 2)
+        self.assertEqual(report["status"], "incomplete")
+        self.assertIsNone(report["repos"][0]["inspection"])
+
+    def test_all_outputs_are_checked_as_raw_bytes(self):
+        for name in reader.OUTPUTS:
+            original = self.source.read(name)
+            damaged = original.replace(b"**Tracked inventory**", b"**Edited inventory**") if name == "README.md" else original.replace(b"\n", b"\r\n")
+            self.mutate(name, damaged)
+        check = self.run_emitter("--check")
+        self.assertEqual(check.returncode, 1, check.stderr)
+        for name in reader.OUTPUTS:
+            self.assertIn("DRIFT " + name, check.stderr)
+
+    def test_deleted_output_is_detected_and_repaired_in_one_render(self):
+        target = self.root / "site-facts.json"
+        self.addCleanup(target.write_bytes, target.read_bytes())
+        target.unlink()
+        check = self.run_emitter("--check")
+        self.assertEqual(check.returncode, 1)
+        self.assertIn("MISSING site-facts.json", check.stderr)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.run_emitter().returncode, 0)
+        self.assertEqual(target.read_bytes(), self.source.read("site-facts.json"))
+        self.assertEqual(self.run_emitter("--check").returncode, 0)
+
+    def test_unpaired_or_duplicate_markers_are_rejected(self):
+        doc = self.source.read("README.md")
+        for broken in (doc.replace(reader.END, b""), doc + reader.START,
+                       reader.END + reader.START, doc.replace(reader.START, b"")):
+            with self.assertRaisesRegex(reader.InspectionError, "inventory-markers"):
+                reader.replace_inventory(broken, b"")
+
+    def test_multibyte_boot_budget_includes_final_lf(self):
+        template = self.source.read(reader.TEMPLATE)
+        padding = 4096 - len(self.source.read("AGENTS.md")) - len("é".encode())
+        exact = "é".encode() + b"x" * padding + template
+        self.mutate(reader.TEMPLATE, exact)
+        _, outputs = reader.collect(reader.Tree(self.root))
+        self.assertEqual(len(outputs["AGENTS.md"]), 4096)
+        self.mutate(reader.TEMPLATE, b"x" + exact)
+        run = self.run_emitter("--check")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("boot-bytes", run.stderr)
+
+    def test_claimed_score_without_a_run_cannot_be_emitted(self):
+        contract = self.source.json(reader.EVALS)
+        self.mutate(reader.EVALS, reader.encode({**contract, "score": 0.95}))
+        run = self.run_emitter("--stdout")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("eval-evidence", run.stderr)
+        self.assertEqual(run.stdout, "")
+
+
+class Gateway(unittest.TestCase):
+    @staticmethod
+    def tool(name):
+        return {"name": name, "inputSchema": {"type": "object"}}
+
+    def assert_unknown(self, callback):
+        observation, code = reader.probe_gateway(callback)
+        self.assertEqual(code, 2)
+        self.assertEqual(observation, {"status": "unknown", "verified_tools": 0})
+
+    def test_r4_exception_with_six_ranked_hints_and_no_direct_result(self):
+        gateway = Mock()
+        gateway.list_tools.side_effect = RuntimeError("offline")
+        hints = [{**self.tool(f"hint{i}"), "available": True, "rank": i} for i in range(6)]
+        gateway.search.return_value = hints
+        self.assert_unknown(gateway.list_tools)
+        gateway.search.assert_not_called()
+        self.assert_unknown(lambda _: {"tools": hints})
+        self.assert_unknown(lambda _: {"tools": [self.tool("one")], "fallback": True})
+        self.assert_unknown(lambda _: {"tools": [{**self.tool("one"), "source": "ranked"}]})
+        self.assert_unknown(lambda _: {"tools": [self.tool("cached")], "origin": "cached"})
+        self.assert_unknown(lambda _: {"tools": []})
+
+    def test_repeated_cursor_empty_tail_or_duplicate_discards_every_page(self):
+        for tail in ({"tools": [self.tool("two")], "nextCursor": "again"},
+                     {"tools": []}, {"tools": [self.tool("one")]}, OSError("lost")):
+            pages = Mock(side_effect=[{"tools": [self.tool("one")], "nextCursor": "again"}, tail])
+            self.assert_unknown(pages)
+            self.assertEqual(pages.call_count, 2)
+
+    def test_direct_complete_pages_count_exact_tools(self):
+        pages = Mock(side_effect=[{"tools": [self.tool("one")], "nextCursor": "page"},
+                                  {"tools": [self.tool("two")]}])
+        observation, code = reader.probe_gateway(pages)
+        self.assertEqual((code, observation["status"], observation["verified_tools"]), (0, "verified", 2))
+
+    def test_live_failure_does_not_change_offline_evidence(self):
+        with patch.object(reader.http.client, "HTTPConnection", side_effect=OSError("offline")):
+            report, code = reader.inspect(ROOT, gateway=True)
+        self.assertEqual(code, 2)
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["gateway"], {"status": "unknown", "verified_tools": 0})
+        self.assertEqual(report["repos"][0]["state"], "verified")
+
+
+if __name__ == "__main__":
+    unittest.main()
