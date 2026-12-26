@@ -6,6 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PARTS = {  # name: (command, what it does)
+    'status': (['python3', 'bin/emit-site-facts.py'], 'live repo status, module counts, receipts, and eval state'),
     'ship': (['work/lander/ship'], 'submit a change and exit'),
     'lander': (['work/lander/siso-lander'], 'land queued changes, with no model'),
     'budget': (['python3', 'work/lander/lander/budget.py'], 'should this worker session hand over now?'),
@@ -20,6 +21,10 @@ PARTS = {  # name: (command, what it does)
     'kit': (['node', 'work/kit/bin/siso-install.ts'], 'install the skills, or check them'),
     'evals': (['python3', 'work/evals/score.py'], 'do we beat the stock tool? The 40-job verdict'),
     'check': (['python3', 'bin/check-repo.py'], 'is this repo still what it says it is?'),
+    'facts': (['python3', 'bin/emit-site-facts.py'], 'emit or --check deterministic site-facts.json'),
+}
+FIXED_ARGS = {
+    'status': ['--status'],
 }
 
 
@@ -32,7 +37,8 @@ def main(argv):
         print(f"agent-os: no part called {argv[0]!r}. Parts: {', '.join(PARTS)}", file=sys.stderr)
         return 2
     command = PARTS[argv[0]][0]
-    command = [*command[:-1], str(ROOT / command[-1]), *argv[1:]]
+    extra = FIXED_ARGS.get(argv[0], [])
+    command = [*command[:-1], str(ROOT / command[-1]), *extra, *argv[1:]]
     sys.stdout.flush()
     os.execvp(command[0], command)
 

@@ -25,7 +25,7 @@ function runIn(base, relativePath, payload, args = [], environment = {}) {
   return spawnSync(process.execPath, [join(base, relativePath), ...args], {
     input: typeof payload === 'string' ? payload : JSON.stringify(payload),
     encoding: 'utf8',
-    env: { ...process.env, ...environment }
+    env: { ...process.env, SISO_OVERLAY: '0', ...environment }
   });
 }
 
@@ -120,7 +120,7 @@ test('plan guard: a seat may not start T3 work on another house\'s provider, nes
     }
   }
   const manifest = JSON.parse(readFileSync(join(root, 'hooks.manifest.json'), 'utf8'));
-  assert.ok(manifest.profiles.claude.events.PreToolUse.some((entry) => entry.hook === 'safety-guard'
+  assert.ok(manifest.profiles.baseline.claude.events.PreToolUse.some((entry) => entry.hook === 'safety-guard'
     && entry.matcher === '^mcp__t3-code__(delegate_task|t3_thread_launch|create_threads|t3_thread_configure|t3_thread_send|t3_thread_organize|link_pull_requests?)$'));
 });
 

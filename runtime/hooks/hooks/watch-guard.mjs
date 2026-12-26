@@ -11,7 +11,7 @@ import { stripToolName as strip } from './lib/common.mjs';
 import { overlay } from './lib/overlay.mjs';
 
 const LANDS_ITSELF = {
-  'example-org/siso-omarchy': 'leave it open and go on, omarchy-land lands it once green',
+  'example-org/siso-omarchy': 'leave it open and go on, siso-lander lands it once green',
   'siso-os/siso-ecosystem': 'queue auto-merge (gh pr merge <n> --repo siso-os/siso-ecosystem --auto --squash) — GitHub holds it until required checks pass',
   'example-org/siso': 'use bin/land --prove && bin/land instead of watching checks (never use gh pr merge --auto on siso: no required checks enforced)',
 };

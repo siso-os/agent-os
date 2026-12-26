@@ -12,6 +12,8 @@ const HOOKS = resolve(import.meta.dirname, '../hooks');
 process.env.SISO_CAN_MOVE = join(tmpdir(), 'no-can-move-here');
 process.env.SISO_GITLEAKS = join(tmpdir(), 'no-gitleaks-here');
 delete process.env.T3CODE_THREAD_ID; // nor do the chats open on it: model-guard counts the writers beside this thread
+delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+process.env.T3CODE_HOME = join(tmpdir(), 'no-t3-here');
 
 const SHARED = '/srv/work/shop';
 const wall = (command, options = {}) => refusal(command, { cwd: SHARED, disk: false, ...options })?.slice(1, 4) ?? null;

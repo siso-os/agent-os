@@ -1,13 +1,16 @@
-"""check-repo catches each kind of planted damage, and every part agent-os names is there to start."""
+"""check-repo catches each kind of planted damage, agent-os routes every part, and emit-site-facts is deterministic."""
 import importlib.machinery
 import importlib.util
 import json
+import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 BIN = Path(__file__).resolve().parents[1]
+REPO = BIN.parent
 
 
 def load(name):
@@ -17,16 +20,17 @@ def load(name):
     return module
 
 
-check, agent_os = load('check-repo.py'), load('agent-os')
+check, agent_os, emit_facts = load('check-repo.py'), load('agent-os'), load('emit-site-facts.py')
 SHA = 'a' * 40
 GOOD = {
-    'README.md': '', 'AGENTS.md': '', 'LICENSE': 'MIT', 'layers.json': (BIN.parent / 'layers.json').read_text(),
+    'README.md': '', 'AGENTS.md': '', 'LICENSE': 'MIT', 'layers.json': (REPO / 'layers.json').read_text(),
     'SOURCES.json': json.dumps({
         'sources': [{'name': 'f', 'path': 'fleet', 'commit': SHA, 'date': '2026-12-26', 'license': 'MIT'},
                     {'name': 'h', 'path': 'runtime/hooks', 'commit': SHA, 'date': '2026-12-26', 'license': 'MIT'}],
         'original': [{'path': 'work/evals'}],
         'external': [{'name': 't', 'commit': SHA, 'date': '2026-12-26', 'license': 'MIT', 'vendored': False}]}),
     'fleet/LICENSE': 'MIT', 'fleet/tools/control_plane/leases.py': 'x = 1\n', 'runtime/hooks/LICENSE': 'MIT',
+    'runtime/hooks/hooks.manifest.json': '{}\n',
     'runtime/hooks/a.mjs': "import './b.mjs';\n", 'runtime/hooks/b.mjs': '', 'work/evals/s.py': "P = '../../fleet/LICENSE'\n",
     'bin/run': "#!/bin/sh\nexec ../work/evals/s.py\n", 'docs/a.md': '', '_archive/README.md': '',
 }
@@ -51,6 +55,9 @@ class CheckRepo(unittest.TestCase):
     def test_a_sound_repo_has_no_problems(self):
         self.assertEqual(self.found(), [])
 
+    def test_site_facts_is_allowed_at_root(self):
+        self.assertEqual(self.found(files={'site-facts.json': '{}\n'}), [])
+
     def test_layout(self):
         for files in ({'extra/a.md': ''}, {'NOTES.md': ''}, {'README.md': None}, {'docs/a.md': None}):
             self.assertCaught(files, 'layout')
@@ -72,6 +79,9 @@ class CheckRepo(unittest.TestCase):
     def test_a_second_leases_file(self):
         self.assertCaught({'work/evals/leases.py': ''}, 'copies')
 
+    def test_a_second_hooks_manifest(self):
+        self.assertCaught({'fleet/kit/hooks/hooks.manifest.json': '{}\n'}, 'copies')
+
     def test_private(self):
         # Built from pieces the scanner does not join, so this file stays clean itself.
         planted = ['/Use%s/jo/x' % 'rs', '/home/%s/x' % 'realname', '100.%d.1.2' % 101, 'tail%s' % 'abc123', 'box.realnet.%s.net' % 'ts',
@@ -88,7 +98,30 @@ class CheckRepo(unittest.TestCase):
 class AgentOs(unittest.TestCase):
     def test_every_part_is_there(self):
         for name, (command, _) in agent_os.PARTS.items():
-            self.assertTrue((BIN.parent / command[-1]).is_file(), name)
+            self.assertTrue((REPO / command[-1]).is_file(), name)
+
+    def test_required_unified_verbs_smoke(self):
+        for verb in ('status', 'ship', 'tasks', 'hooks', 'check', 'facts'):
+            self.assertIn(verb, agent_os.PARTS)
+
+        status = subprocess.run([str(BIN / 'agent-os'), 'status'], capture_output=True, text=True)
+        self.assertEqual(status.returncode, 0, status.stderr)
+        self.assertIn('PENDING (0/40 run yet)', status.stdout)
+
+        facts = subprocess.run([str(BIN / 'agent-os'), 'facts', '--check'], capture_output=True, text=True)
+        self.assertEqual(facts.returncode, 0, facts.stderr)
+        self.assertIn('site-facts: OK', facts.stdout)
+
+        check_run = subprocess.run([str(BIN / 'agent-os'), 'check'], capture_output=True, text=True)
+        self.assertEqual(check_run.returncode, 0, check_run.stderr)
+
+        hooks_help = subprocess.run([str(BIN / 'agent-os'), 'hooks', '--help'], capture_output=True, text=True)
+        self.assertEqual(hooks_help.returncode, 0, hooks_help.stderr)
+        self.assertIn('siso-hooks', hooks_help.stdout)
+
+        tasks_help = subprocess.run([str(BIN / 'agent-os'), 'tasks', '--help'], capture_output=True, text=True)
+        self.assertEqual(tasks_help.returncode, 0, tasks_help.stderr)
+        self.assertIn('task-os:', tasks_help.stdout)
 
     def test_the_pointers_reach_the_lander(self):
         for command in (['ship'], ['siso-lander'], ['agent-os', 'ship'], ['agent-os', 'lander']):
@@ -97,6 +130,61 @@ class AgentOs(unittest.TestCase):
 
     def test_an_unknown_part_is_refused(self):
         self.assertEqual(subprocess.run([str(BIN / 'agent-os'), 'nope'], capture_output=True).returncode, 2)
+
+
+class SiteFacts(unittest.TestCase):
+    def test_emit_site_facts_schema_receipts_and_speed(self):
+        t0 = time.monotonic()
+        facts = emit_facts.collect_facts(REPO)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 2.0, f'emit-site-facts took {elapsed:.2f}s (> 2.0s budget)')
+
+        self.assertEqual(facts['schema'], 'siso.site-facts/1')
+        self.assertEqual(facts['repo'], 'siso-os/agent-os')
+        self.assertEqual(facts['evals_status'], 'PENDING')
+        self.assertEqual(facts['ships_to_clients'], False)
+        self.assertEqual(len(facts['top_level_folders']), 6)
+
+        counts = facts['counts']
+        self.assertGreater(counts['tracked_files'], 100)
+        self.assertGreater(counts['test_files'], 50)
+        self.assertEqual(counts['hooks'], 19)
+        self.assertEqual(counts['hook_profiles'], 2)
+
+        tf = facts['receipts']['transcript_forensics']
+        self.assertEqual(tf['transcripts'], 700)
+        self.assertEqual(tf['model_calls'], 219630)
+        self.assertEqual(tf['verify_land_wait_pct'], 51.8)
+        self.assertEqual(tf['github_polling_pct'], 18.4)
+        self.assertEqual(tf['github_polling_calls'], 74392)
+
+        cg = facts['receipts']['codegraphd']
+        self.assertEqual(cg['index_seconds'], 2.44)
+        self.assertEqual(cg['find_ms'], 1.1)
+
+        ev = facts['receipts']['evals']
+        self.assertEqual(ev['status'], 'PENDING')
+        self.assertEqual(ev['summary'], 'PENDING (0/40 run yet)')
+
+    def test_check_flag_passes_when_fresh_and_fails_on_drift(self):
+        fresh = subprocess.run(['python3', str(BIN / 'emit-site-facts.py'), '--check'], capture_output=True, text=True)
+        self.assertEqual(fresh.returncode, 0, fresh.stderr)
+
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for rel in ('layers.json', 'SOURCES.json', 'runtime/hooks/hooks.manifest.json', 'work/evals/contract.json', 'bin/agent-os'):
+                src = REPO / rel
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+            subprocess.run(['git', 'init', '-q', folder], check=True)
+            wrote = subprocess.run(['python3', str(BIN / 'emit-site-facts.py'), '--root', folder], capture_output=True, text=True)
+            self.assertEqual(wrote.returncode, 0, wrote.stderr)
+            ok = subprocess.run(['python3', str(BIN / 'emit-site-facts.py'), '--root', folder, '--check'], capture_output=True, text=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            (root / 'site-facts.json').write_text('{"schema":"drifted"}\n', encoding='utf-8')
+            drifted = subprocess.run(['python3', str(BIN / 'emit-site-facts.py'), '--root', folder, '--check'], capture_output=True, text=True)
+            self.assertEqual(drifted.returncode, 1)
 
 
 if __name__ == '__main__':

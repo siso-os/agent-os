@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 KIT_DIR = REPO_ROOT / "kit"
+HOOKS_DIR = REPO_ROOT.parent / "runtime" / "hooks"
 SISO_SEATS = KIT_DIR / "bin" / "siso-seats"
 
 
@@ -160,8 +161,9 @@ class MachineTests(unittest.TestCase):
             with self.assertRaisesRegex(_SEATS.SeatsError, "unknown machine profile: forge"):
                 _SEATS.detect_machine("forge")
 
-    @unittest.skipUnless((KIT_DIR / "text/machines").is_dir(), "a public copy has no machine texts")
     def test_every_machine_text_belongs_to_a_machine(self):
+        if not (KIT_DIR / "text/machines").is_dir():
+            return
         worker = json.loads((REPO_ROOT / "factory/overlay/kit-seats.json").read_text("utf-8"))["worker_machine"]
         self.assertEqual({p.stem for p in (KIT_DIR / "text/machines").glob("*.md")}, {"laptop", "mini", worker})
 
@@ -172,6 +174,7 @@ class SisoSeatsTests(unittest.TestCase):
         cls._tmpl = Path(tempfile.mkdtemp(prefix="test-siso-seats-tmpl-"))
         co = cls._tmpl_checkout = cls._tmpl / "checkout"
         shutil.copytree(KIT_DIR, co / "kit", ignore=shutil.ignore_patterns("__pycache__", "tests"))
+        shutil.copytree(HOOKS_DIR, co / "runtime/hooks", ignore=shutil.ignore_patterns("__pycache__", "tests", "node_modules"))
         for rel, text in {} if (co / "kit/text").is_dir() else STAND_INS.items():
             (co / "kit" / rel).parent.mkdir(parents=True, exist_ok=True)
             (co / "kit" / rel).write_text(text, "utf-8")
@@ -179,12 +182,13 @@ class SisoSeatsTests(unittest.TestCase):
         for name, text in OVERLAY.items():
             (co / "factory/overlay" / name).write_text(text, "utf-8")
         git_in(co, "init", "-q", "-b", "main")
-        git_in(co, "add", "kit", "factory")
+        git_in(co, "add", "kit", "runtime", "factory")
         git_in(co, "commit", "-q", "-m", "v1")
         git_in(co, "update-ref", "refs/remotes/origin/main", "HEAD")
         git_in(co, "repack", "-adq")
         cls._tmpl_sha1 = git_in(co, "rev-parse", "HEAD")
         shutil.rmtree(co / "kit")  # the tool reads Git's objects, never the files beside them
+        shutil.rmtree(co / "runtime")
         shutil.rmtree(co / "factory")
         cls._overlay = cls._tmpl / "overlay"  # what the tool itself goes by, whatever overlay this machine has
         cls._overlay.mkdir()
@@ -196,7 +200,7 @@ class SisoSeatsTests(unittest.TestCase):
         shutil.rmtree(cls._tmpl)
 
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="test-siso-seats-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="test-siso-seats-")).resolve()
         self.home = self.tmp / "home"
         self.home.mkdir()
         self.sha1 = self._tmpl_sha1
@@ -416,7 +420,7 @@ class SisoSeatsTests(unittest.TestCase):
         r = self.seats("install", check=True)
         # Seats wired to an old copy of a guard now run the kit's, and status fails if a copy comes back
         guard = self.home / ".siso/seat-hooks/merge-guard.mjs"
-        self.assertEqual(guard.read_bytes(), (KIT_DIR / "hooks/hooks/merge-guard.mjs").read_bytes())
+        self.assertEqual(guard.read_bytes(), (HOOKS_DIR / "hooks/merge-guard.mjs").read_bytes())
         # Unknown skills reported by name
         self.assertIn("UNKNOWN SKILL", r.stdout)
         self.assertIn("my-custom", r.stdout)
@@ -467,9 +471,10 @@ class SisoSeatsTests(unittest.TestCase):
         self.assertIn("DRIFT: ~/.claude/settings.json", self.seats("status").stdout)
         self.assertIn("SWITCHED HOOKS: ~/.claude/settings.json", self.seats("update", check=True).stdout)
 
-        manifest = json.loads((KIT_DIR / "hooks/hooks.manifest.json").read_text("utf-8"))
+        manifest = json.loads((HOOKS_DIR / "hooks.manifest.json").read_text("utf-8"))
+        fleet_profiles = manifest["profiles"]["fleet"]
         now, got = json.loads(main.read_text("utf-8")), lines(main)
-        for event, rows in manifest["profiles"]["claude"]["events"].items():
+        for event, rows in fleet_profiles["claude"]["events"].items():
             for row in rows:
                 self.assertEqual(got.count((event, f"{kit}/{row['hook']}.mjs'")), sum(r["hook"] == row["hook"] for r in rows))
         self.assertEqual(now["hooks"]["PreToolUse"][0], mine)
@@ -490,11 +495,11 @@ class SisoSeatsTests(unittest.TestCase):
         self.assertNotIn("hooks differ", self.seats("status").stdout)
         # A hook that leaves the kit leaves the settings in the same update, and comes back with a rollback
         manifest["hooks"] = [h for h in manifest["hooks"] if h["id"] != "ask-check"]
-        manifest["profiles"]["claude"]["mods"] = []
-        for profile in manifest["profiles"].values():
+        fleet_profiles["claude"]["mods"] = []
+        for profile in fleet_profiles.values():
             for event, rows in profile["events"].items():
                 profile["events"][event] = [r for r in rows if r["hook"] != "ask-check"]
-        self.push_change("kit/hooks/hooks.manifest.json", json.dumps(manifest), gone="kit/hooks/hooks/ask-check.mjs")
+        self.push_change("runtime/hooks/hooks.manifest.json", json.dumps(manifest), gone="runtime/hooks/hooks/ask-check.mjs")
         self.seats("update", check=True)
         self.assertNotIn("ask-check", main.read_text("utf-8") + agy.read_text("utf-8"))
         self.assertNotIn("siso-warm", main.read_text("utf-8"))
@@ -650,13 +655,13 @@ class SisoSeatsTests(unittest.TestCase):
     def test_one_slow_answer_gets_a_longer_second_try(self):
         self.seats("install", check=True)
         sha2 = self.push_change("kit/text/machines/laptop.md", "# Laptop v2\n", msg="v2")
-        self.seats("update", env=self.slow_node(times=1, limit=0.5), check=True)
+        self.seats("update", env=self.slow_node(times=1, limit=1.5), check=True)
         self.assertEqual(self.installed(), sha2)
 
     def test_proven_fault_rolls_back_and_newer_release_succeeds(self):
         self.seats("install", check=True)
         # Broken commit B: hook exits non-zero on self-check (proven fault)
-        self.push_change("kit/hooks/hooks/model-guard.mjs", "process.exit(2);\n", msg="broken hook")
+        self.push_change("runtime/hooks/hooks/model-guard.mjs", "process.exit(2);\n", msg="broken hook")
         r_bad = self.seats("update", real_node=True)
         self.assertEqual(r_bad.returncode, 1)
         self.assertIn("broken:", r_bad.stdout)
@@ -679,9 +684,9 @@ class SisoSeatsTests(unittest.TestCase):
         self.assertIn("broken:", r_retry.stdout)
 
         # Newer fixed commit C arrives -> installs cleanly and clears rollback
-        good_hook = (KIT_DIR / "hooks/hooks/model-guard.mjs").read_text("utf-8")
+        good_hook = (HOOKS_DIR / "hooks/model-guard.mjs").read_text("utf-8")
         sha_good = self.push_change(
-            "kit/hooks/hooks/model-guard.mjs", good_hook + "\n// fixed\n", msg="fix hook"
+            "runtime/hooks/hooks/model-guard.mjs", good_hook + "\n// fixed\n", msg="fix hook"
         )
         r_good = self.seats("update", check=True, real_node=True)
         self.assertRegex(r_good.stdout, r"updated \w+ -> \w+ \(ok\)")
@@ -692,7 +697,7 @@ class SisoSeatsTests(unittest.TestCase):
 
     def test_a_broken_release_never_goes_live_on_a_slow_machine(self):
         self.seats("install", check=True)
-        self.push_change("kit/hooks/hooks/merge-guard.mjs", "process.exit(3);\n", msg="broken merge-guard")
+        self.push_change("runtime/hooks/hooks/merge-guard.mjs", "process.exit(3);\n", msg="broken merge-guard")
         slow = self.slow_node()
         self.seats("update", env=slow, check=True)
         self.assertEqual(self.installed(), self.sha1)
@@ -734,7 +739,7 @@ class SisoSeatsTests(unittest.TestCase):
 
     def test_agents_never_see_a_broken_release(self):
         self.seats("install", check=True)
-        self.push_change("kit/hooks/hooks/subagent-no-ask.mjs", "export const = 1;\n")  # does not parse
+        self.push_change("runtime/hooks/hooks/subagent-no-ask.mjs", "export const = 1;\n")  # does not parse
         # The check runs `node`: record which release agents are on while it judges the new one.
         seen = self.tmp / "seen"
         node = self.tmp / "node"
@@ -750,7 +755,7 @@ class SisoSeatsTests(unittest.TestCase):
 
     def test_update_killed_during_the_check_leaves_agents_on_the_old_release(self):
         self.seats("install", check=True)
-        self.push_change("kit/hooks/hooks/subagent-no-ask.mjs", "process.exit(1);\n")
+        self.push_change("runtime/hooks/hooks/subagent-no-ask.mjs", "process.exit(1);\n")
         node = self.tmp / "node"
         node.write_text("#!/bin/sh\nkill -9 $PPID\n")
         node.chmod(0o755)

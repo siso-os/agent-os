@@ -1,14 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { overlay } from '../hooks/lib/overlay.mjs';
 
 const root = resolve(import.meta.dirname, '..');
-const repoRoot = resolve(root, '..', '..');
-const realTools = join(repoRoot, 'tools');
+const fakeTools = mkdtempSync(join(tmpdir(), 'siso-fake-route-'));
+mkdirSync(join(fakeTools, 'control_plane'), { recursive: true });
+writeFileSync(join(fakeTools, 'control_plane', 'route.py'), 'def launch_refusal(model, helper=False):\n    return None\n');
 
 function run(relativePath, payload, args = [], environment = {}) {
   const env = { ...process.env };
@@ -57,10 +58,10 @@ test('hooks.manifest.json registers watch-guard and model-guard across target ho
   const ids = new Set(manifest.hooks.map((h) => h.id));
   assert.ok(ids.has('watch-guard'));
   for (const profileName of ['claude', 'codex', 'antigravity']) {
-    const pre = manifest.profiles[profileName].events.PreToolUse.map((e) => e.hook);
+    const pre = manifest.profiles.fleet[profileName].events.PreToolUse.map((e) => e.hook);
     assert.ok(pre.includes('watch-guard'), `${profileName} missing watch-guard`);
   }
-  assert.ok(manifest.profiles.antigravity.events.PreToolUse.some((e) => e.hook === 'model-guard'));
+  assert.ok(manifest.profiles.fleet.antigravity.events.PreToolUse.some((e) => e.hook === 'model-guard'));
 });
 
 test('watch-guard blocks watch_pull_request and gh watch forms on auto-landed repos, never blocks safe commands', () => {
@@ -77,7 +78,7 @@ test('watch-guard blocks watch_pull_request and gh watch forms on auto-landed re
     assert.equal(res.status, 0);
     const out = JSON.parse(res.stdout).hookSpecificOutput;
     assert.equal(out.permissionDecision, 'deny', repo);
-    assert.match(out.permissionDecisionReason, /omarchy-land|auto-land|bin\/land|--auto --squash/);
+    assert.match(out.permissionDecisionReason, /siso-lander|auto-land|bin\/land|--auto --squash/);
     // merge-guard refuses a hand merge there, so this guard may not send anybody to one (25 Dec 2026)
     if (/siso-omarchy/.test(out.permissionDecisionReason)) assert.doesNotMatch(out.permissionDecisionReason, /gh pr merge/);
   }
@@ -144,7 +145,7 @@ test('watch-guard: a partner repo is auto-landed only where the private overlay 
 });
 
 test('model-guard enforces scout tiering + shared-checkout writer cap while allowing worktrees, remote launches, Helium batches, and Antigravity', () => {
-  const env = { SISO_MODEL_RULE_TOOLS: realTools };
+  const env = { SISO_MODEL_RULE_TOOLS: fakeTools };
 
   // Good scouts pass; heavy model / high effort on scout denied (incl. Bash acp-mcp-call & Antigravity --agy)
   assert.equal(run('hooks/model-guard.mjs', {

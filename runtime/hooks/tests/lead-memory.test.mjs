@@ -32,7 +32,7 @@ const row = (n, status, words = 10) => `| ${n} | task ${n} ${'word '.repeat(word
 const rowsOf = (block) => block.split('\n').filter((l) => /^\| \d+ \|/.test(l));
 
 test('the claude matcher includes resume, and a SessionStart resume gets the lead its memory and owner.md pointer', () => {
-  const matcher = manifest.profiles.claude.events.SessionStart.find((e) => e.hook === 'lead-memory').matcher;
+  const matcher = manifest.profiles.fleet.claude.events.SessionStart.find((e) => e.hook === 'lead-memory').matcher;
   for (const source of ['startup', 'resume', 'clear', 'compact']) assert.match(source, new RegExp(matcher), source);
   const { context } = lead(row(1, 'doing'), 'resume');
   assert.match(context, /You are Test lead, a standing lead \(hook lead-memory, on resume\)/);

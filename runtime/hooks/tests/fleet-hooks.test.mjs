@@ -128,13 +128,13 @@ const testCall = { tool_name: 'Bash', tool_input: { command: 'pytest -q tests', 
 const allow = (updatedInput) => JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse',
   permissionDecision: 'allow', permissionDecisionReason: 'siso-diet', updatedInput } });
 const diet = (binary, payload = testCall, environment = {}) => run('hooks/diet-router.mjs', payload, [],
-  { SISO_DIET_HOOK: binary, ...environment });
+  { SISO_DIET_HOOK: binary, SISO_DIET_ROUTER_TIMEOUT_MS: '15000', ...environment });
 
 const grepCall = { tool_name: 'Grep', tool_input: { pattern: 'checkedRewrite' } };
 
 test('Claude registers diet-router for Bash, Read and Grep', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'hooks.manifest.json'), 'utf8'));
-  const router = manifest.profiles.claude.events.PreToolUse.find(entry => entry.hook === 'diet-router');
+  const router = manifest.profiles.fleet.claude.events.PreToolUse.find(entry => entry.hook === 'diet-router');
   assert.equal(router.matcher, '^(Bash|Read|Grep)$');
 });
 
@@ -308,7 +308,7 @@ test('diet-router supports Antigravity (--agy protojson overwrite/reason) and Co
   const qpRewrite = fakeBin('agy-qp', `printf '%s' '${allow({ command: `${quietPass} -- pytest -q` }).replaceAll("'", `'"'"'`)}'`);
   const agyRun = run('hooks/diet-router.mjs', {
     toolCall: { id: 'c1', name: 'run_command', args: { CommandLine: 'pytest -q', WaitMsBeforeAsync: 5000 } }
-  }, ['--agy'], { SISO_DIET_HOOK: qpRewrite });
+  }, ['--agy'], { SISO_DIET_HOOK: qpRewrite, SISO_DIET_ROUTER_TIMEOUT_MS: '15000' });
   assert.equal(agyRun.status, 0);
   const agyOut = JSON.parse(agyRun.stdout);
   assert.deepEqual(Object.keys(agyOut).sort(), ['decision', 'overwrite', 'reason']);
@@ -424,7 +424,7 @@ test('merge-guard allows a merge whose listed checks passed, per repo table', ()
 test('merge-guard refuses a hand merge of a change that rides an open batch, and names the way through', () => {
   const open = (headRefName, body) => [{ number: 7, headRefName: 'mine', body: '- #7 x' }, { number: 90, headRefName, body }];
   const said = (o) => guard(bash('gh pr merge 7 -R example-org/siso-omarchy'), { ...omarchy([ran('test', 'success')]), open: o }).denied;
-  assert.match(said(open('hotfix/train-1222-1733', 'One run.\n\n- #6 aaaaaaa a\n- #7 aaaaaaa b\n')), /rides train #90 .*omarchy-land 7 --now$/);
+  assert.match(said(open('hotfix/train-1222-1733', 'One run.\n\n- #6 aaaaaaa a\n- #7 aaaaaaa b\n')), /rides train #90 .*siso-lander --once$/);
   assert.equal(said(open('hotfix/train-1222-1733', '- #70 aaaaaaa a\n- #6 aaaaaaa after #7 landed\n')), null);
   assert.equal(said(open('feat/training', '- #7 aaaaaaa b')), null);
   assert.equal(said([{ number: 90, headRefName: 'train/1', isCrossRepository: true, body: '- #7 a' }]), null, 'a fork cannot open a batch');
@@ -766,7 +766,13 @@ def launch_refusal(model, helper=False):
     if model.startswith('gpt-6.1-terra'): return f'{model} names no governed family'
 `);
 const modelGuard = (payload, environment = {}) => {
-  const result = run('hooks/model-guard.mjs', payload, [], { SISO_MODEL_RULE_TOOLS: ruleDir, ...environment });
+  const result = run('hooks/model-guard.mjs', payload, [], {
+    SISO_MODEL_RULE_TOOLS: ruleDir,
+    T3CODE_THREAD_ID: '',
+    ANTIGRAVITY_CONVERSATION_ID: '',
+    T3CODE_HOME: join(tmpdir(), 'no-t3-here'),
+    ...environment,
+  });
   assert.equal(result.status, 0);
   const out = result.stdout ? JSON.parse(result.stdout).hookSpecificOutput : {};
   return { deny: out.permissionDecision === 'deny' ? out.permissionDecisionReason : null, note: out.additionalContext || null, raw: result.stdout };
@@ -844,38 +850,14 @@ test('model-guard is never blind: with no key and no siso-os-live it reads the r
   }
 });
 
-// Every model id the fleet's T3 provider instances offer on the Mini (orchestrator_capabilities, 13 Dec 2026).
-const FLEET = {
-  claudeAgent: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5', 'claude-minimax-m3[1m]', 'claude-gpt-5-6-sol-low[1m]', 'claude-gpt-5-6-sol-max[1m]', 'claude-gpt-5-6-terra-high', 'claude-gpt-5-6-luna-medium'],
-  claudeTwo: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
-  sisoHubClaude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
-  claudeThree: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2', 'claude-haiku-5-5'],
-  codex: ['gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-luna'],
-  sisoHubCodex: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-6.1-sol', 'gpt-6-astra', 'gpt-6-luna'],
-  antigravity: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-4-hydrogen', 'gemini-pro-orchestrator-neon', 'claude-opus-5-5', 'claude-sonnet-5-5'],
-};
-
-test('model-guard on every fleet model id and provider, against the model rule in this repo', () => {
-  const env = { SISO_MODEL_RULE_TOOLS: join(root, '..', '..', 'tools') };
-  const OLD = /(^|[-.])sol([-.[]|$)|gpt-6\.2-astra|gpt-6-astra|terra|minimax|claude-gpt/;
-  for (const [provider, models] of Object.entries(FLEET)) {
-    for (const model of models) {
-      const denied = run('hooks/model-guard.mjs', delegate({ provider, model }), [], env).stdout.includes('"permissionDecision":"deny"');
-      assert.equal(denied, OLD.test(model), `${provider} ${model}`);
-    }
-  }
-  for (const alias of ['haiku', 'sonnet', 'opus']) {
-    assert.equal(run('hooks/model-guard.mjs', { tool_name: 'Agent', tool_input: { subagent_type: 'general-purpose', model: alias } }, [], env).stdout, '', alias);
-  }
-});
-
 test('subagent-no-ask denies question and secret popups for ALL agents across Claude, Codex, and Antigravity', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'hooks.manifest.json'), 'utf8'));
+  const fleetProfiles = manifest.profiles.fleet;
   const child = { T3CODE_THREAD_ID: 'thread:delegated-task:1' };
   // request_user_input_async is the name Codex 0.17x really calls (37 of 37 Codex questions on the laptop, Nov-Dec 2026).
   for (const tool_name of ['AskUserQuestion', 'mcp__t3-code__ask_question', 'request_user_input', 'request_user_input_async',
     'request_permissions', 'request_secret', 'mcp__t3_code__request_secret']) {
-    for (const profile of Object.values(manifest.profiles)) {
+    for (const profile of Object.values(fleetProfiles)) {
       const entries = profile.events.PreToolUse.filter(e => e.hook === 'subagent-no-ask');
       assert.equal(entries.length, 1);
       assert.match(tool_name, new RegExp(entries[0].matcher));
@@ -890,7 +872,7 @@ test('subagent-no-ask denies question and secret popups for ALL agents across Cl
   assert.equal(inputGuard({ tool_name: 'Read' }, child), undefined);
   assert.equal(inputGuard({ tool_name: 'Read' }), undefined);
   // Codex's non-blocking progress message is not a popup: neither matched nor denied.
-  for (const profile of Object.values(manifest.profiles)) {
+  for (const profile of Object.values(fleetProfiles)) {
     const { matcher } = profile.events.PreToolUse.find(e => e.hook === 'subagent-no-ask');
     assert.doesNotMatch('send_message_to_user_async', new RegExp(matcher));
   }

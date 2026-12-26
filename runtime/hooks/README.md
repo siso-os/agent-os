@@ -1,72 +1,53 @@
 # Agent hooks
 
-Portable lifecycle hooks for Claude Code and Codex. The package installs one audited hook payload, generates host-specific configuration, preserves unrelated hooks, and verifies every configured file reference.
-
-<!-- siso-bigger:start siso-agent-hooks. Written by bigger.py from bigger.json in SISO's platform repo. Edit it there, not here. -->
-## The bigger picture
-
-<a href="https://www.sisolabs.space/ecosystem/zoom/#siso-agent-hooks"><picture><source media="(max-width: 600px)" srcset="https://www.sisolabs.space/ecosystem/zoom/siso-agent-hooks-phone.svg"><img src="https://www.sisolabs.space/ecosystem/zoom/siso-agent-hooks.svg" width="820" alt="A slow zoom out from Agent Hooks, to the part of SISO it belongs to, to all seven parts, to every kind of business."></picture></a>
-
-Agents are going to run a lot of the world's businesses. They'll need software that's right, tools they can trust, and somewhere to look things up. We build those parts, in the open where we can, and each one makes the others better. The aim: any business says how it works, and gets a system of its own.
-
-| | Agent Hooks |
-|---|---|
-| **Where it fits** | One of seven tools in Agent Kit, which makes the agents good. |
-| **Today** | Small guards for Claude Code and Codex. One refuses to wipe your home folder. Another asks for proof before the agent says it's done. |
-| **At 100 times the size** | Every way an agent has ever broken something is a guard that's switched on before it starts. |
-| **The impossible job** | An agent you can leave alone with your business, because the thing you fear is the thing it can't do. |
-
-The last two rows are where we're heading, not what it does yet. [See how all the parts fit together](https://www.sisolabs.space/ecosystem/).
-<!-- siso-bigger:end -->
+Canonical lifecycle and fleet hooks for Claude Code, Codex, and Antigravity. One audited payload and one `hooks.manifest.json` with composable profiles (`baseline` + `fleet`) install host-specific configuration, preserve unrelated hooks, and verify every configured reference.
 
 ## Install
 
 Requires Node.js 20 or newer.
 
-Clone this repository and run the commands from its root:
-
 ```bash
-git clone https://github.com/siso-os/siso-agent-hooks.git
-cd siso-agent-hooks
-node bin/siso-hooks.mjs install
-node bin/siso-hooks.mjs doctor
+node bin/siso-hooks.mjs install                         # baseline profile (default)
+node bin/siso-hooks.mjs install --profile fleet         # fleet control-plane hooks
+node bin/siso-hooks.mjs install --profile all           # baseline + fleet composed
+node bin/siso-hooks.mjs doctor [--profile baseline|fleet|all]
 ```
 
-The installer writes versioned source under `~/.siso/agent-hooks/`, merges SISO-managed entries into `~/.claude/settings.json` and `~/.codex/hooks.json`, and creates a mode-`0600` backup before changing an existing configuration file.
-
-Codex requires review of new or changed non-managed hooks. After installation, open `/hooks` in Codex, inspect the exact definitions, and trust them before expecting the commands to run. Codex parses but does not currently execute asynchronous command hooks, so its generated profile uses synchronous handlers.
-
-It never imports a live settings file and never copies prompts, responses, transcripts, credentials, personal memory, databases, or private topology.
+The installer writes versioned source under `~/.siso/agent-hooks/`, merges SISO-managed entries into host configs (`~/.claude/settings.json`, `~/.codex/hooks.json`, and `~/.gemini/config/hooks.json` when `.gemini` exists), and writes a mode-`0600` backup before editing an existing file.
 
 ## Included hooks
 
-| Hook | What it does |
-| --- | --- |
-| `agent-state` | Records whether the agent is working or idle, for dashboards |
-| `checkpoint` | Saves a small recovery note before the conversation is compacted, without its text |
-| `context-guard` | Warns when the conversation is getting large |
-| `safety-guard` | Blocks shell and Git commands that could destroy a lot at once, and applies a few rules to T3 Code threads |
-| `skill-events` | Logs which skills were used, without prompts or replies |
-| `verify-stop` | After code changes, asks for a check to be run before the agent says it is done |
-| `verification-state` | Keeps track of file changes and of the checks that passed |
-| `pending-stop` | Stops a turn ending while the session's own background command or pull request is still open (up to 3 times), and checks how the final reply is written |
-| `ralph-loop` | Deprecated — replaced by `siso-os/siso-ecosystem` `packages/compound/stop-gate.ts` (`siso-compound stop-check --hook`); removed from the default Claude Code profile, kept for compatibility |
-| `advisor` | After edits, asks the agent to get a second opinion before finishing; off until switched on |
-| `continual-learning` | Every so often, asks the agent to update its memory; included but not switched on |
+| Hook | Profile | What it does |
+| --- | --- | --- |
+| `agent-state` | `baseline` | Records privacy-reduced working/idle lifecycle state for operator surfaces |
+| `checkpoint` | `baseline` | Saves a privacy-reduced metadata-only recovery note before compaction |
+| `context-guard` | `baseline` | Warns when the conversation crosses a configurable size threshold |
+| `safety-guard` | `baseline` | Blocks destructive broad commands, privacy leaks in public commands, and cross-house T3 launches |
+| `skill-events` | `baseline` | Logs privacy-reduced skill invocation telemetry without prompts or replies |
+| `verify-stop` | `baseline` | Requires a post-mutation verification command before a completion claim |
+| `verification-state` | `baseline` | Tracks file mutations and verification commands from tool lifecycle events |
+| `pending-stop` | `baseline` | Stops a turn ending while the session's own background command or PR is still open |
+| `advisor` | `baseline` | Opt-in pre-completion advisor consult after code edits |
+| `continual-learning` | `baseline` | Opt-in memory-update prompt (never wired into default profiles) |
+| `lead-memory` | `fleet` | Injects standing-lead objectives, memory, and open task rows on session start/resume/compact |
+| `diet-router` | `fleet` | Routes Bash/Read/Grep through `siso-diet-hook` for output capping and symbol hints (fails open) |
+| `merge-guard` | `fleet` | Denies merges unless required checks passed on the head commit and enforces shell safety walls |
+| `model-guard` | `fleet` | Validates model names against `control_plane.route.launch_refusal`, enforces scout tiering, and caps concurrent writers |
+| `subagent-no-ask` | `fleet` | Denies interactive question, permission, and secret popups across all supported hosts |
+| `watch-guard` | `fleet` | Blocks passive PR watching on auto-landed repos and redirects to `work/lander` or `--auto --squash` |
+| `session-guard` | `fleet` | Emits one handover hint when a worker crosses context thresholds (100k / 120k tokens) |
+| `ask-check` | `fleet` | Bounces closing replies that needlessly ask for permission on reversible DEV work |
+| `end-check` | `fleet` | Runs `.agents/hooks/stop-verify.sh` on Codex/Antigravity turn end when code changed |
 
-Claude Code gets every hook except `ralph-loop` (deprecated) and `continual-learning`. Codex gets `agent-state`, `checkpoint`, `context-guard`, `safety-guard`, `verification-state` and `verify-stop`.
-
-`hooks.manifest.json` is the complete machine-readable event map for both hosts.
+`hooks.manifest.json` is the single machine-readable event map (`layers.json` enforces a single copy across `agent-os`). Deprecated `ralph-loop` has been removed.
 
 ## Commands
 
 ```bash
-node bin/siso-hooks.mjs install [--home PATH] [--dry-run]
-node bin/siso-hooks.mjs doctor [--home PATH]
-node bin/siso-hooks.mjs uninstall [--home PATH]
+node bin/siso-hooks.mjs install [--profile baseline|fleet|all] [--home PATH] [--dry-run]
+node bin/siso-hooks.mjs doctor [--profile baseline|fleet|all] [--home PATH]
+node bin/siso-hooks.mjs uninstall [--profile baseline|fleet|all] [--home PATH]
 ```
-
-Uninstall removes only SISO-managed configuration groups and preserves the installed payload for recovery.
 
 ## Develop
 
@@ -75,14 +56,4 @@ npm test
 npm run verify
 ```
 
-## Boundary
-
-This is the reusable public baseline. The owner-specific hooks, project-specific gates, provider keys, private Herdr topology, raw telemetry, and personal memory remain private overlays. The public stack records those classes as explicit exclusions instead of pretending a clean clone can reproduce private state.
-
 MIT licensed.
-
-<!-- siso-os:ask -->
----
-
-Want this set up for your business? [Talk to us](https://www.sisolabs.space/book-demo/?for=software&from=siso-agent-hooks)
-<!-- /siso-os:ask -->

@@ -11,14 +11,14 @@ who may edit which files, which agent gets which job, what each agent sees, and 
 | Leases | `bin/siso-lease-plane` | Reserves files before an agent edits them, so two agents never change the same file at once. |
 | Routing | `bin/siso-route` | Checks who a job goes to before it starts, and what came back before it is accepted. |
 | Code graph | `bin/siso-codegraph`, `tools/codegraph/` | Finds symbols, callers, near-duplicates and the tests a change can break, across repos. Also an MCP server: `bin/siso-codegraph-mcp`. |
-| Hooks | `kit/hooks/` | Small Node programs that coding agents run around a tool call, such as holding a merge until its checks pass. |
+| Hooks | `../runtime/hooks/` (`fleet` profile) | Canonical Node hooks installed from `runtime/hooks/hooks.manifest.json`, holding merges until checks pass and enforcing fleet walls. |
 | Seats | `kit/bin/siso-seats` | Installs, updates and rolls back an agent's settings and hooks as one folder. |
 | Rust tools | `rust/` | `siso-room-fast`: is there room for one more job? Coming in v0.2: `siso-codegraphd` (code graph) and `siso-history` (search over saved chats). |
 | Native tools | `native/`, `bin/siso-native` | Small C and Rust programs, built on first use and cached. |
 
 ## Try it
 
-You need Python 3.14, Node 22, git and [ripgrep](https://github.com/BurntSushi/ripgrep). The Rust tools also need a current
+You need Python 3.12+, Node 22, git and [ripgrep](https://github.com/BurntSushi/ripgrep). The Rust tools also need a current
 stable Rust. It all runs on Linux; on macOS the Linux-only cases are skipped.
 
 ```bash

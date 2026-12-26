@@ -6,15 +6,19 @@ import re
 
 MAX_SUMMARY_CHARS = 480
 
+_OCTET = r"(?:25[0-5]|2[0-4]\d|1?\d?\d)"
+
 _RULES = (
     (re.compile(r"(?i)\b(?:api[_-]?key|access[_-]?token|secret|password)\s*[:=]\s*[^\s,;]+"), "<credential>"),
     (re.compile(r"(?i)\bauthorization\s*:\s*bearer\s+[^\s,;]+"), "Authorization: <credential>"),
     (re.compile(r"\b(?:sk|gh[opsu])[-_][A-Za-z0-9_-]{12,}\b"), "<credential>"),
     (re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"), "<credential>"),
     (re.compile(r"\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b", re.I), "<email>"),
-    (re.compile(r"(?<![A-Za-z0-9_])/(?:Users|home)/[^\s/]+"), "<home>"),
-    (re.compile(r"(?i)\b[A-Z]:\\Users\\[^\\\s]+"), "<home>"),
-    (re.compile(r"https?://[^\s/]+\.ts\.net(?::\d+)?"), "<private-host>"),
+    (re.compile(r"(?<![A-Za-z0-9_])/(?:Users|home)/[^/\s,;\"'<>()]+"), "<home>"),
+    (re.compile(r"(?i)\b[A-Z]:\\Users\\[^\\\s,;\"'<>()]+"), "<home>"),
+    (re.compile(r"(?i)(?:https?://)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+ts\.net(?::\d+)?"), "<private-host>"),
+    (re.compile(r"(?i)\btail[0-9a-f]{6}\b"), "<private-tailnet>"),
+    (re.compile(rf"(?<![0-9.])100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.{_OCTET}\.{_OCTET}(?![0-9.])"), "<private-ip>"),
 )
 
 

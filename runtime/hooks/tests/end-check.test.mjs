@@ -123,7 +123,8 @@ test('a repo without the check, and a folder that is no repo, end as usual', (t)
 
 test('Codex and Antigravity run it when a turn ends; Claude does not, because each repo already wires its own', () => {
   const { profiles } = JSON.parse(readFileSync(join(root, 'hooks.manifest.json'), 'utf8'));
-  assert.deepEqual(profiles.codex.events.Stop, [{ hook: 'end-check', timeout: 300 }]);
-  assert.deepEqual(profiles.antigravity.events.Stop.at(-1), { hook: 'end-check', args: ['--agy'], timeout: 300 });
-  assert.ok(!profiles.claude.events.Stop.some((e) => e.hook === 'end-check'));
+  const fleet = profiles.fleet;
+  assert.deepEqual(fleet.codex.events.Stop, [{ hook: 'end-check', timeout: 300 }]);
+  assert.deepEqual(fleet.antigravity.events.Stop.at(-1), { hook: 'end-check', args: ['--agy'], timeout: 300 });
+  assert.ok(!fleet.claude.events.Stop.some((e) => e.hook === 'end-check'));
 });

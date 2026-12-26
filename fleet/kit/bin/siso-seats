@@ -320,23 +320,54 @@ def overlay_blobs(source: str, commit: str) -> dict[str, str]:
     return {Path(path).name: sha for _mode, _kind, sha, path in (line.split(None, 3) for line in listed.splitlines())}
 
 
+def _hooks_tree(repo: str, commit: str) -> tuple[str | None, str | None]:
+    """Locate hooks tree in commit: kit/hooks (legacy) or runtime/hooks (canonical agent-os layout)."""
+    for spec in (f"{commit}:./kit/hooks", f"{commit}:./runtime/hooks", f"{commit}:runtime/hooks"):
+        res = git("-C", repo, "rev-parse", "--verify", "-q", spec, check=False)
+        if res.returncode == 0 and res.stdout.strip():
+            return spec, res.stdout.strip()
+    return None, None
+
+
 def plan_release(source: str, commit: str, machine: str, home: Path) -> tuple[str, dict[str, str]]:
     """Name the release a commit would give here, and find the outside skills it links to.
 
     The name comes from the content, so a commit that leaves the kit alone never makes a new release,
     and a changed overlay file, or a skill that appears or disappears in another repo, does.
     """
-    tree = git("-C", str(Path(source).resolve()), "rev-parse", "--verify", "-q", f"{commit}:./kit", check=False)
+    repo = str(Path(source).resolve())
+    tree = git("-C", repo, "rev-parse", "--verify", "-q", f"{commit}:./kit", check=False)
     if tree.returncode != 0:
         raise BrokenRelease("commit has no kit/ directory")
+    hooks_spec, hooks_oid = _hooks_tree(repo, commit)
+    extra_hooks = [hooks_oid] if hooks_spec and not hooks_spec.endswith(":./kit/hooks") else []
     external = find_external_skills(source, commit, home)
     overlay = sorted(overlay_blobs(source, commit).items())
-    content = json.dumps([tree.stdout.strip(), machine, sorted(external.items()), *([overlay] if overlay else [])])
+    content = json.dumps([tree.stdout.strip(), *extra_hooks, machine, sorted(external.items()), *([overlay] if overlay else [])])
     return hashlib.sha256(content.encode()).hexdigest()[:40], external
 
 
+def _extract_tar_bytes(raw: bytes, dest_root: Path) -> None:
+    dest_resolved = dest_root.resolve()
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as tf:
+        for member in tf.getmembers():
+            dest = (dest_root / member.name).resolve()
+            if not dest.is_relative_to(dest_resolved):
+                raise BrokenRelease(f"unsafe archive member: {member.name}")
+            if member.isdir():
+                dest.mkdir(parents=True, exist_ok=True)
+            elif member.issym():
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                os.symlink(member.linkname, dest)
+            elif member.isfile() and (src_fh := tf.extractfile(member)) is not None:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(src_fh.read())
+                if member.mode & 0o111:
+                    os.chmod(dest, 0o755)
+
+
 def extract_kit_from_checkout(source: str, sha: str, tip: str, stage: Path) -> None:
-    """Extract kit/ directly from git objects at sha (never touches working files)."""
+    """Extract kit/ (and canonical runtime/hooks/ when kit/hooks/ is absent) directly from git objects at sha."""
     repo = str(Path(source).resolve())
     if sha != tip and git("-C", repo, "merge-base", "--is-ancestor", sha, tip, check=False).returncode != 0:
         raise SeatsError(f"refused: commit {sha} is not on main")
@@ -357,22 +388,24 @@ def extract_kit_from_checkout(source: str, sha: str, tip: str, stage: Path) -> N
             raise BrokenRelease("commit has no kit/ directory")
         raise BrokenRelease(f"git archive failed: {err}")
 
-    stage_resolved = stage.resolve()
-    with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as tf:
-        for member in tf.getmembers():
-            dest = (stage / member.name).resolve()
-            if not dest.is_relative_to(stage_resolved):
-                raise BrokenRelease(f"unsafe archive member: {member.name}")
-            if member.isdir():
-                dest.mkdir(parents=True, exist_ok=True)
-            elif member.issym():
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                os.symlink(member.linkname, dest)
-            elif member.isfile() and (src_fh := tf.extractfile(member)) is not None:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(src_fh.read())
-                if member.mode & 0o111:
-                    os.chmod(dest, 0o755)
+    _extract_tar_bytes(proc.stdout, stage)
+    if not (stage / "hooks/hooks.manifest.json").is_file():
+        hooks_spec, _ = _hooks_tree(repo, sha)
+        if hooks_spec:
+            try:
+                hproc = subprocess.run(
+                    ["git", "-C", repo, "archive", "--format=tar", hooks_spec],
+                    check=False,
+                    capture_output=True,
+                    env=git_env(),
+                    timeout=timeout,
+                )
+            except (subprocess.TimeoutExpired, OSError) as exc:
+                raise CouldNotTell(f"git archive timed out/unavailable: {exc}") from exc
+            if hproc.returncode == 0:
+                hooks_dest = stage / "hooks"
+                hooks_dest.mkdir(parents=True, exist_ok=True)
+                _extract_tar_bytes(hproc.stdout, hooks_dest)
 
 
 def add_overlay(source: str, commit: str, stage: Path) -> None:
@@ -438,8 +471,14 @@ def stage_release(
         raise
 
 
+def manifest_profiles(manifest: dict) -> dict:
+    """Return the fleet host profiles from a composable manifest (or legacy flat profiles)."""
+    profiles = manifest.get("profiles", {})
+    return profiles["fleet"] if isinstance(profiles.get("fleet"), dict) else profiles
+
+
 def claude_mods(manifest: dict) -> list[str]:
-    return manifest.get("profiles", {}).get("claude", {}).get("mods", [])
+    return manifest_profiles(manifest).get("claude", {}).get("mods", [])
 
 
 def check_release_files(rel_dir: Path) -> tuple[str, str, list[dict]]:
@@ -803,7 +842,7 @@ def switch_on_hooks(home: Path, kit_root: Path, manifest: dict, write: bool = Tr
     links bring a hook's file to a seat; until 23 Dec 2026 nothing here made the seat run it. A file that is missing or
     does not parse is left alone. So is Codex's: Codex runs a new hook only after a person approves it."""
     files = {h["id"]: h["file"] for h in manifest.get("hooks", [])}
-    profiles = manifest.get("profiles", {})
+    profiles = manifest_profiles(manifest)
     claude = [(home / rel).parent / "settings.json" for rel, _ in discover_links(home, kit_root, [])[0] if rel.endswith("/CLAUDE.md")]
     seats = [(path, "claude", "hooks") for path in claude]
     seats.append((home / ".gemini/config/hooks.json", "antigravity", "siso-agent-hooks"))
