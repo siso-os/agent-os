@@ -23,7 +23,7 @@
 
 ## Try it
 
-Needs Python 3.14, Node 22.18 or newer, git and [ripgrep](https://github.com/BurntSushi/ripgrep). The lander also needs `gh` and [gitleaks](https://github.com/gitleaks/gitleaks).
+Needs Python 3.14, a current Node 22 (22.23 is tested; 22.18 is too old for Task OS), git and [ripgrep](https://github.com/BurntSushi/ripgrep). The lander also needs `gh` and [gitleaks](https://github.com/gitleaks/gitleaks).
 
 ```sh
 git clone https://github.com/siso-os/agent-os && cd agent-os

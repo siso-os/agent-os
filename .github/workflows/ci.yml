@@ -62,7 +62,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '22.18'
+          node-version: '22'
       - name: ${{ matrix.part }}
         working-directory: ${{ matrix.part }}
         run: ${{ matrix.run }}
@@ -79,7 +79,7 @@ jobs:
           python-version: '3.14'
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '22.18'
+          node-version: '22'
       - run: command -v rg || { sudo apt-get update -qq && sudo apt-get install -yqq ripgrep; }
       - name: bin/ci-run
         working-directory: fleet
