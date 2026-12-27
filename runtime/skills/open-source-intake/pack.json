@@ -1,14 +1,14 @@
 {
   "schema": "siso.skill-pack/1",
-  "id": "oss-robbery",
+  "id": "open-source-intake",
   "version": "1.0.0",
   "license": "MIT",
   "domain": "agent-os",
   "summary": "Check local capabilities with siso have, enforce permissive licenses (MIT, Apache-2.0, BSD, ISC), inspect real source files before citing, and separate real gains from staged benchmarks.",
-  "install_hint": "bin/siso have oss-robbery && python3 runtime/skills/verify.py --pack oss-robbery",
-  "content_sha256": "2e144c4ff9fe7f7e003e8a347436177e41feb5e6ebb263ca64833a6d873c0506",
+  "install_hint": "bin/siso have open-source-intake && python3 runtime/skills/verify.py --pack open-source-intake",
+  "content_sha256": "13474bc09f82d7e64781701a228d6ea2620eef6daa48414fc200bc0fe9f4413d",
   "files": {
-    "SKILL.md": "22cc3c200e746fa6248497fa9a28e581ef3306666071b8160a9159a1ff917d19"
+    "SKILL.md": "e0d1679adc77c85c00bb0578c0016ed25470c52c5a121171b466826fb363d53a"
   },
   "signatures": []
 }

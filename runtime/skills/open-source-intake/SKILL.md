@@ -1,4 +1,4 @@
-# OSS Robbery
+# Open-source intake
 
 Disciplined intake of open-source ideas, algorithms, and code into Agent OS without license risk, citation drift, or benchmark theater.
 
