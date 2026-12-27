@@ -83,6 +83,17 @@
       "install_hint": "bin/agent-os fleet-raid --help && python3 runtime/skills/verify.py --pack fleet-raid",
       "content_sha256": "0dac2e8bb62fc7c009dfcc951c46237e1bca162288f1f8666bce4fca972f9221",
       "skill_lines": 62
+    },
+    {
+      "id": "open-source-intake",
+      "path": "runtime/skills/open-source-intake",
+      "version": "1.0.0",
+      "license": "MIT",
+      "domain": "agent-os",
+      "summary": "Check local capabilities with siso have, enforce permissive licenses (MIT, Apache-2.0, BSD, ISC), inspect real source files before citing, and separate real gains from staged benchmarks.",
+      "install_hint": "bin/siso have open-source-intake && python3 runtime/skills/verify.py --pack open-source-intake",
+      "content_sha256": "13474bc09f82d7e64781701a228d6ea2620eef6daa48414fc200bc0fe9f4413d",
+      "skill_lines": 47
     }
   ]
 }

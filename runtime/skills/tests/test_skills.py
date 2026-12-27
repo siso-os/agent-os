@@ -23,6 +23,7 @@ EXPECTED_PACKS = {
     "machine-ops",
     "eval-and-audit",
     "fleet-raid",
+    "open-source-intake",
 }
 
 
