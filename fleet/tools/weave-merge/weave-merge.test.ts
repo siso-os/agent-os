@@ -152,24 +152,24 @@ test('real shape: ECOSYSTEM.json-shaped generated list merges two disjoint entri
   const ours = structuredClone(realEco);
   const theirs = structuredClone(realEco);
 
-  ours.inspection.outputs = [...base.inspection.outputs, 'POLICY-CAGES.md'].sort();
+  ours.inspection.outputs = [...base.inspection.outputs, 'EXAMPLE-ALPHA.md'].sort();
   ours.inspection.capabilities = [
     ...base.inspection.capabilities,
     {
-      evidence: { line: 15, path: 'bin/agent-os', pointer: null },
-      id: 'policy-cages',
+      evidence: { line: 91, path: 'bin/agent-os', pointer: null },
+      id: 'example-alpha',
       kind: 'part',
       mode: 'unknown',
       owner: 'fleet',
     },
   ];
 
-  theirs.inspection.outputs = [...base.inspection.outputs, 'WEAVE-MERGE.md'].sort();
+  theirs.inspection.outputs = [...base.inspection.outputs, 'EXAMPLE-BETA.md'].sort();
   theirs.inspection.capabilities = [
     ...base.inspection.capabilities,
     {
-      evidence: { line: 16, path: 'bin/agent-os', pointer: null },
-      id: 'weave-merge',
+      evidence: { line: 92, path: 'bin/agent-os', pointer: null },
+      id: 'example-beta',
       kind: 'part',
       mode: 'unknown',
       owner: 'fleet',
@@ -182,12 +182,12 @@ test('real shape: ECOSYSTEM.json-shaped generated list merges two disjoint entri
   });
   assert.equal(merged.ok, true);
   const ins = (merged.value as typeof realEco).inspection;
-  assert.ok(ins.outputs.includes('POLICY-CAGES.md'));
-  assert.ok(ins.outputs.includes('WEAVE-MERGE.md'));
+  assert.ok(ins.outputs.includes('EXAMPLE-ALPHA.md'));
+  assert.ok(ins.outputs.includes('EXAMPLE-BETA.md'));
   assert.equal(ins.outputs.length, base.inspection.outputs.length + 2);
   assert.equal(ins.capabilities.length, base.inspection.capabilities.length + 2);
-  assert.ok(ins.capabilities.some((c: { id: string }) => c.id === 'policy-cages'));
-  assert.ok(ins.capabilities.some((c: { id: string }) => c.id === 'weave-merge'));
+  assert.ok(ins.capabilities.some((c: { id: string }) => c.id === 'example-alpha'));
+  assert.ok(ins.capabilities.some((c: { id: string }) => c.id === 'example-beta'));
 });
 
 test('driver leaves Git input %A untouched on JSON conflict and prints the pointer', t => {
