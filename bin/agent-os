@@ -11,6 +11,7 @@ PARTS = {  # name: (command, what it does)
     'lander': (['work/lander/siso-lander'], 'land queued changes, with no model'),
     'budget': (['python3', 'work/lander/lander/budget.py'], 'should this worker session hand over now?'),
     'lease': (['fleet/bin/siso-lease-plane'], 'reserve files before you edit them'),
+    'fleet-raid': (['node', 'fleet/tools/fleet-raid/cli.ts'], 'index a repo, validate scouts and plan disjoint file groups'),
     'room': (['fleet/bin/siso-room'], 'is there room for one more heavy job?'),
     'route': (['fleet/bin/siso-route'], 'check a job before it starts and when it comes back'),
     'codegraph': (['fleet/bin/siso-codegraph'], 'find symbols, callers and the tests a change can break'),

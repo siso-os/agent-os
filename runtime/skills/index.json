@@ -72,6 +72,17 @@
       "content_sha256": "f313e916cf202c571c24b8503a7f119181ff6e420ec5aa3dc89a8dafd512413e",
       "install_hint": "bin/siso eval --verify --json && python3 runtime/skills/verify.py --pack eval-and-audit",
       "skill_lines": 31
+    },
+    {
+      "id": "fleet-raid",
+      "path": "runtime/skills/fleet-raid",
+      "version": "1.0.0",
+      "license": "MIT",
+      "domain": "agent-os",
+      "summary": "Index a repository, validate bounded scout reports and dispatch disjoint changes in parallel worktrees.",
+      "install_hint": "bin/agent-os fleet-raid --help && python3 runtime/skills/verify.py --pack fleet-raid",
+      "content_sha256": "0dac2e8bb62fc7c009dfcc951c46237e1bca162288f1f8666bce4fca972f9221",
+      "skill_lines": 62
     }
   ]
 }

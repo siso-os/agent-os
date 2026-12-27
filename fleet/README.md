@@ -9,6 +9,7 @@ who may edit which files, which agent gets which job, what each agent sees, and 
 |---|---|---|
 | Test runner | `bin/ci-run` | Runs every suite in the repo side by side. Fails when a test file is neither run nor listed, with a reason, in `bin/ci-inventory.json`. |
 | Leases | `bin/siso-lease-plane` | Reserves files before an agent edits them, so two agents never change the same file at once. |
+| [Fleet Raid](../runtime/skills/fleet-raid/SKILL.md) | `../bin/agent-os fleet-raid` | Index a checkout, validate scout reports and flag conflicting edits before dispatch. |
 | Routing | `bin/siso-route` | Checks who a job goes to before it starts, and what came back before it is accepted. |
 | Code graph | `bin/siso-codegraph`, `tools/codegraph/` | Finds symbols, callers, near-duplicates and the tests a change can break, across repos. Also an MCP server: `bin/siso-codegraph-mcp`. |
 | Hooks | `../runtime/hooks/` (`fleet` profile) | Canonical Node hooks installed from `runtime/hooks/hooks.manifest.json`, holding merges until checks pass and enforcing fleet walls. |

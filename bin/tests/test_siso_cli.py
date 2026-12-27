@@ -249,7 +249,7 @@ class SisoUmbrellaCliTest(unittest.TestCase):
         data = json.loads(all_res.stdout)
         self.assertEqual([d["id"] for d in data["domains"]], ["bedrock", "agency-os", "agent-os", "great-library"])
         self.assertEqual(len(data["layers"]), 6)
-        self.assertEqual(len(data["skill_packs"]), 6)
+        self.assertEqual(len(data["skill_packs"]), 7)
 
         filtered = run_siso("where", "great-library", "--json")
         self.assertEqual(filtered.returncode, 0, filtered.stderr)
@@ -460,7 +460,7 @@ class SisoUmbrellaCliTest(unittest.TestCase):
         facts = json.loads(native.stdout)
         self.assertEqual(facts["schema"], "siso.site-facts/1")
         self.assertEqual(facts["counts"]["cli_verbs"], len(EXPECTED_VERBS))
-        self.assertEqual(facts["counts"]["skill_packs"], 6)
+        self.assertEqual(facts["counts"]["skill_packs"], 7)
         self.assertEqual(facts["counts"]["eval_jobs"], 40)
 
     def test_inspect_and_map_agree_with_dispatch_and_committed_facts(self):

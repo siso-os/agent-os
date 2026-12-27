@@ -37,7 +37,7 @@ KEYRING_SCHEMA = "siso.skills.keyring/1"
 # The downloaded index cannot decide which packs constitute a complete release.
 DISTRIBUTION_PACKS = frozenset({
     "agency-builder", "agent-ship", "bedrock-quality",
-    "eval-and-audit", "great-library-lookup", "machine-ops",
+    "eval-and-audit", "fleet-raid", "great-library-lookup", "machine-ops",
 })
 ALLOWED_DOMAINS = frozenset({"bedrock", "agency-os", "agent-os", "great-library"})
 ALLOWED_LICENSES = frozenset({"MIT"})
