@@ -30,6 +30,35 @@ test('deprecated ralph-loop hook is removed from disk and manifest', () => {
   assert.equal(manifest.hooks.some((entry) => entry.id === 'ralph-loop'), false);
 });
 
+test('no duplicate or stale ralph-loop stop-hook competes with canonical stop-gate', () => {
+  const manifest = JSON.parse(readFileSync(join(root, 'hooks.manifest.json'), 'utf8'));
+  assert.equal(existsSync(join(hooks, 'ralph-loop.mjs')), false);
+  assert.equal(existsSync(join(hooks, 'ralph-loop.sh')), false);
+  assert.equal(
+    manifest.hooks.some((entry) => /ralph[-_]?loop/i.test(entry.id) || /ralph[-_]?loop/i.test(entry.file)),
+    false,
+    'manifest must not register any ralph-loop hook'
+  );
+  const hookIds = manifest.hooks.map((entry) => entry.id);
+  assert.equal(new Set(hookIds).size, hookIds.length, 'manifest hook ids must be unique');
+  for (const [profileName, hosts] of Object.entries(manifest.profiles || {})) {
+    for (const [hostName, spec] of Object.entries(hosts || {})) {
+      const stopEntries = spec.events?.Stop || [];
+      assert.equal(
+        stopEntries.some((entry) => /ralph[-_]?loop/i.test(entry.hook)),
+        false,
+        `${profileName}.${hostName} Stop event must not invoke ralph-loop`
+      );
+      const stopHookIds = stopEntries.map((entry) => entry.hook);
+      assert.equal(
+        new Set(stopHookIds).size,
+        stopHookIds.length,
+        `${profileName}.${hostName} Stop event must not register duplicate stop hooks`
+      );
+    }
+  }
+});
+
 function advisorState(dir, state = {}) {
   mkdirSync(join(dir, '.claude', 'advisor'), { recursive: true });
   writeFileSync(join(dir, '.claude', 'advisor', 'state.json'), JSON.stringify({ enabled: true, model: 'opus', ...state }));

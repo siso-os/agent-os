@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import importlib.machinery
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -26,6 +27,12 @@ planner = _load_planner()
 FIXED_NOW = datetime(2026, 12, 26, 18, 0, 0, tzinfo=timezone.utc)
 VOICE_IMG = "macos-15-xcode-16.2-sha256-verified"
 FLEET_IMG = "ubuntu-24.04-20261220.1"
+HEAD_SHA = "1" * 40
+OTHER_HEAD_SHA = "2" * 40
+TREE_SHA = "3" * 40
+OTHER_TREE_SHA = "4" * 40
+HMAC_KEY = "test-ci-proof-receipt-signing-key-not-secret"
+OTHER_HMAC_KEY = "wrong-ci-proof-receipt-signing-key-not-secret"
 
 
 class CiProofPlanTest(unittest.TestCase):
@@ -73,14 +80,17 @@ class CiProofPlanTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
 
-    def _write_trusted_receipt(self, patch: dict | None = None) -> dict:
+    def _write_trusted_receipt(self, patch: dict | None = None, *, head_sha: str | None = HEAD_SHA, tree_sha: str | None = TREE_SHA, hmac_key: str | None = None) -> dict:
         doc = planner.build_receipt(
             self.root,
             repository="siso-os/agent-os",
             source_trusted=True,
             generated_at="2026-12-26T17:00:00Z",
+            head_sha=head_sha,
+            tree_sha=tree_sha,
             voice_image_id=VOICE_IMG,
             fleet_image_id=FLEET_IMG,
+            hmac_key=hmac_key,
         )
         if patch:
             doc.update(patch)
@@ -92,6 +102,8 @@ class CiProofPlanTest(unittest.TestCase):
             "event_name": "pull_request",
             "head_repo": "siso-os/agent-os",
             "base_repo": "siso-os/agent-os",
+            "head_sha": HEAD_SHA,
+            "tree_sha": TREE_SHA,
             "trust_scope": "auto",
             "receipt_path": self.receipt_path,
             "now_utc": FIXED_NOW,
@@ -252,6 +264,7 @@ class CiProofPlanTest(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            env={"PATH": os.environ.get("PATH", "")},
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("mode=observation, never_skip=true", proc.stdout)
@@ -261,6 +274,260 @@ class CiProofPlanTest(unittest.TestCase):
         self.assertEqual(data["suites"]["voice"]["reason"], "unverified_macos_image_identity")
         self.assertGreater(data["suites"]["voice"]["input_file_count"], 5)
         self.assertGreater(data["suites"]["fleet"]["input_file_count"], 10)
+
+    def test_trusted_mode_reuses_sha_workflow_and_hmac_verified_receipt(self):
+        self._write_trusted_receipt(hmac_key=HMAC_KEY)
+        for event in ("pull_request", "merge_group", "push"):
+            with self.subTest(event=event):
+                plan = self._plan(
+                    mode="trusted",
+                    event_name=event,
+                    hmac_key=HMAC_KEY,
+                    require_signature=True,
+                )
+                self.assertEqual(plan["mode"], "trusted")
+                self.assertFalse(plan["never_skip"])
+                self.assertEqual(plan["bindings"]["head_sha"], HEAD_SHA)
+                self.assertEqual(plan["bindings"]["tree_sha"], TREE_SHA)
+                self.assertTrue(plan["bindings"]["signature_checked"])
+                self.assertEqual(plan["bindings"]["signature_status"], "verified")
+                for suite in ("voice", "fleet"):
+                    row = plan["suites"][suite]
+                    self.assertEqual(row["decision"], "reuse_verified_receipt")
+                    self.assertEqual(row["reason"], "verified_trusted_receipt_reuse")
+                    self.assertFalse(row["execute"])
+                    self.assertFalse(row["observation_only"])
+                    self.assertTrue(row["receipt_matched"])
+
+    def test_trusted_mode_fails_closed_on_sha_tree_workflow_digest_and_signature_mismatches(self):
+        # Head SHA mismatch
+        self._write_trusted_receipt(hmac_key=HMAC_KEY)
+        bad_head = self._plan(mode="trusted", head_sha=OTHER_HEAD_SHA, hmac_key=HMAC_KEY)
+        for suite in ("voice", "fleet"):
+            self.assertEqual(bad_head["suites"][suite]["decision"], "must_run")
+            self.assertTrue(bad_head["suites"][suite]["execute"])
+            self.assertEqual(bad_head["suites"][suite]["reason"], "head_sha_mismatch")
+
+        # Tree SHA mismatch
+        bad_tree = self._plan(mode="trusted", tree_sha=OTHER_TREE_SHA, hmac_key=HMAC_KEY)
+        for suite in ("voice", "fleet"):
+            self.assertEqual(bad_tree["suites"][suite]["decision"], "must_run")
+            self.assertEqual(bad_tree["suites"][suite]["reason"], "tree_sha_mismatch")
+
+        # Missing head SHA in receipt
+        no_head = self._write_trusted_receipt(head_sha=None)
+        no_head["head_sha"] = None
+        no_head["receipt_digest"] = planner.compute_receipt_digest(no_head)
+        self.receipt_path.write_text(json.dumps(no_head), encoding="utf-8")
+        missing_head_plan = self._plan(mode="trusted")
+        for suite in ("voice", "fleet"):
+            self.assertEqual(missing_head_plan["suites"][suite]["decision"], "must_run")
+            self.assertEqual(missing_head_plan["suites"][suite]["reason"], "missing_head_sha")
+
+        # Missing workflow_digest in trusted mode
+        no_wf = self._write_trusted_receipt()
+        no_wf["workflow_digest"] = None
+        no_wf["receipt_digest"] = planner.compute_receipt_digest(no_wf)
+        self.receipt_path.write_text(json.dumps(no_wf), encoding="utf-8")
+        missing_wf_plan = self._plan(mode="trusted")
+        for suite in ("voice", "fleet"):
+            self.assertEqual(missing_wf_plan["suites"][suite]["decision"], "must_run")
+            self.assertEqual(missing_wf_plan["suites"][suite]["reason"], "workflow_digest_mismatch")
+
+        # Tampered receipt digest
+        tampered = self._write_trusted_receipt()
+        tampered["generated_at"] = "2026-12-26T17:01:00Z"
+        self.receipt_path.write_text(json.dumps(tampered), encoding="utf-8")
+        tampered_plan = self._plan(mode="trusted")
+        for suite in ("voice", "fleet"):
+            self.assertEqual(tampered_plan["suites"][suite]["decision"], "must_run")
+            self.assertEqual(tampered_plan["suites"][suite]["reason"], "receipt_digest_mismatch")
+
+        # Wrong HMAC key
+        self._write_trusted_receipt(hmac_key=HMAC_KEY)
+        wrong_key = self._plan(mode="trusted", hmac_key=OTHER_HMAC_KEY, require_signature=True)
+        for suite in ("voice", "fleet"):
+            self.assertEqual(wrong_key["suites"][suite]["decision"], "must_run")
+            self.assertEqual(wrong_key["suites"][suite]["reason"], "invalid_signature")
+
+        # Signed receipt without supplying key in trusted mode fails closed
+        no_key = self._plan(mode="trusted")
+        for suite in ("voice", "fleet"):
+            self.assertEqual(no_key["suites"][suite]["decision"], "must_run")
+            self.assertEqual(no_key["suites"][suite]["reason"], "missing_signing_key")
+
+        # Unsigned receipt when --require-signature is set fails closed
+        self._write_trusted_receipt(hmac_key=None)
+        unsigned_req = self._plan(mode="trusted", hmac_key=HMAC_KEY, require_signature=True)
+        for suite in ("voice", "fleet"):
+            self.assertEqual(unsigned_req["suites"][suite]["decision"], "must_run")
+            self.assertEqual(unsigned_req["suites"][suite]["reason"], "missing_signature")
+
+        # Key ID mismatch
+        self._write_trusted_receipt(hmac_key=HMAC_KEY)
+        wrong_kid = self._plan(mode="trusted", hmac_key=HMAC_KEY, hmac_key_id="rotated-k2")
+        for suite in ("voice", "fleet"):
+            self.assertEqual(wrong_kid["suites"][suite]["decision"], "must_run")
+            self.assertEqual(wrong_kid["suites"][suite]["reason"], "invalid_signature")
+
+        # Input edit after signing invalidates both suites or affected suite
+        self._write_trusted_receipt(hmac_key=HMAC_KEY)
+        self._write("runtime/voice/Sources/AppName.swift", "let app = 'SISO Voice v3'\n")
+        voice_dirty = self._plan(mode="trusted", hmac_key=HMAC_KEY, require_signature=True)
+        self.assertEqual(voice_dirty["suites"]["voice"]["decision"], "must_run")
+        self.assertEqual(voice_dirty["suites"]["voice"]["reason"], "input_digest_changed")
+        self.assertEqual(voice_dirty["suites"]["fleet"]["decision"], "reuse_verified_receipt")
+
+        # Workflow edit invalidates workflow_digest and input_digest
+        wf_saved = (self.root / ".github/workflows/ci.yml").read_text("utf-8")
+        self._write(".github/workflows/ci.yml", wf_saved + "# mutated\n")
+        wf_dirty = self._plan(mode="trusted", hmac_key=HMAC_KEY, require_signature=True)
+        self.assertEqual(wf_dirty["suites"]["voice"]["decision"], "must_run")
+        self.assertEqual(wf_dirty["suites"]["fleet"]["decision"], "must_run")
+
+    def test_cli_emit_and_verify_receipt_exit_codes(self):
+        receipt_out = Path(self._tmp.name) / "signed-receipt.json"
+        clean_base_env = {"PATH": os.environ.get("PATH", "")}
+        env = {**clean_base_env, "TEST_CI_HMAC_KEY": HMAC_KEY}
+        no_key_env = dict(clean_base_env)
+        emit = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(BIN / "ci-proof-plan.py"),
+                "--root",
+                str(self.root),
+                "--emit-receipt",
+                "--head-sha",
+                HEAD_SHA,
+                "--tree-sha",
+                TREE_SHA,
+                "--base-repo",
+                "siso-os/agent-os",
+                "--voice-image-id",
+                VOICE_IMG,
+                "--fleet-image-id",
+                FLEET_IMG,
+                "--hmac-key-env",
+                "TEST_CI_HMAC_KEY",
+                "--hmac-key-id",
+                "k1",
+                "--out",
+                str(receipt_out),
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(emit.returncode, 0, emit.stderr)
+
+        verify_ok = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(BIN / "ci-proof-plan.py"),
+                "--root",
+                str(self.root),
+                "--verify-receipt",
+                str(receipt_out),
+                "--event-name",
+                "merge_group",
+                "--head-sha",
+                HEAD_SHA,
+                "--tree-sha",
+                TREE_SHA,
+                "--base-repo",
+                "siso-os/agent-os",
+                "--voice-image-id",
+                VOICE_IMG,
+                "--fleet-image-id",
+                FLEET_IMG,
+                "--hmac-key-env",
+                "TEST_CI_HMAC_KEY",
+                "--hmac-key-id",
+                "k1",
+                "--require-signature",
+                "--summary",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(verify_ok.returncode, 0, verify_ok.stderr + verify_ok.stdout)
+        self.assertIn("mode=trusted, never_skip=false", verify_ok.stdout)
+        self.assertIn("decision=reuse_verified_receipt execute=false", verify_ok.stdout)
+
+        # Wrong HEAD SHA must exit 1 (fail closed)
+        verify_bad_sha = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(BIN / "ci-proof-plan.py"),
+                "--root",
+                str(self.root),
+                "--verify-receipt",
+                str(receipt_out),
+                "--event-name",
+                "merge_group",
+                "--head-sha",
+                OTHER_HEAD_SHA,
+                "--tree-sha",
+                TREE_SHA,
+                "--base-repo",
+                "siso-os/agent-os",
+                "--voice-image-id",
+                VOICE_IMG,
+                "--fleet-image-id",
+                FLEET_IMG,
+                "--hmac-key-env",
+                "TEST_CI_HMAC_KEY",
+                "--hmac-key-id",
+                "k1",
+                "--require-signature",
+            ],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(verify_bad_sha.returncode, 1)
+        bad_plan = json.loads(verify_bad_sha.stdout)
+        self.assertEqual(bad_plan["suites"]["voice"]["reason"], "head_sha_mismatch")
+        self.assertEqual(bad_plan["suites"]["fleet"]["reason"], "head_sha_mismatch")
+
+        # Missing env var must fail closed (never emit or verify unsigned silently)
+        verify_no_env = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                str(BIN / "ci-proof-plan.py"),
+                "--root",
+                str(self.root),
+                "--verify-receipt",
+                str(receipt_out),
+                "--event-name",
+                "merge_group",
+                "--head-sha",
+                HEAD_SHA,
+                "--tree-sha",
+                TREE_SHA,
+                "--base-repo",
+                "siso-os/agent-os",
+                "--hmac-key-env",
+                "UNSET_KEY_NAME",
+                "--require-signature",
+                "--voice-image-id",
+                VOICE_IMG,
+                "--fleet-image-id",
+                FLEET_IMG,
+            ],
+            capture_output=True,
+            text=True,
+            env=no_key_env,
+        )
+        self.assertEqual(verify_no_env.returncode, 1)
+        no_env_plan = json.loads(verify_no_env.stdout)
+        self.assertEqual(no_env_plan["suites"]["voice"]["reason"], "missing_signing_key")
+        self.assertEqual(no_env_plan["suites"]["fleet"]["reason"], "missing_signing_key")
 
 
 if __name__ == "__main__":

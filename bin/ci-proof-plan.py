@@ -1,15 +1,21 @@
 #!/usr/bin/env python3
-"""Observation-mode CI proof planner for Agent OS (Python 3.12+ stdlib only).
+"""CI proof planner for Agent OS (Python 3.12+ stdlib only).
 
-Computes deterministic input + policy digests for macOS `runtime/voice` and
-Linux `fleet` suites and emits an explicit observation-mode proof plan JSON.
-Never skips execution of required CI jobs and always fails closed to `must_run`.
+Computes deterministic input, workflow, commit-SHA, and policy digests for
+macOS `runtime/voice` and Linux `fleet` suites. Supports:
+- `observation` mode (default): emits an observation-only plan JSON and never
+  skips execution of required CI jobs.
+- `trusted` mode: validates SHA-bound, workflow-digest-bound, and optionally
+  HMAC-SHA256 signed PR proof receipts so merges can avoid re-running identical
+  suites already proven on the exact PR head SHA, while failing closed on any
+  SHA, tree, workflow, input, policy, digest, expiry, trust, or signature mismatch.
 """
 from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -19,11 +25,15 @@ import sys
 
 PLAN_SCHEMA = "siso.ci-proof-plan/1"
 RECEIPT_SCHEMA = "siso.ci-proof-receipt/1"
+SHA1_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+HMAC_ALG = "hmac-sha256"
 UNVERIFIED_IMAGE_VALUES = {"", "unknown", "unverified", "none", "null", "n/a"}
 FRESH_EVENTS = {"push", "merge_group", "schedule", "workflow_dispatch"}
+TRUSTED_REUSE_EVENTS = {"pull_request", "merge_group", "push", "local"}
+WORKFLOW_REL = ".github/workflows/ci.yml"
 SHARED_INPUTS = (
-    ".github/workflows/ci.yml",
+    WORKFLOW_REL,
     "layers.json",
     "SOURCES.json",
     "bin/ci-proof-plan.py",
@@ -37,6 +47,112 @@ def _sha256_bytes(data: bytes) -> str:
 
 def _canonical_json(obj: object) -> bytes:
     return (json.dumps(obj, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n").encode("utf-8")
+
+
+def _normalize_oid(value: str | None) -> str | None:
+    if value is None:
+        return None
+    norm = value.strip().lower()
+    if not norm:
+        return None
+    if not SHA1_RE.match(norm):
+        raise ValueError(f"invalid git commit/tree SHA: {value!r}")
+    return norm
+
+
+def _git_env() -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
+    return env
+
+
+def _git_oid(root: Path, rev: str) -> str | None:
+    """Return lowercase 40-hex OID for `rev`, or None when unavailable (e.g. unborn HEAD)."""
+    if not (root / ".git").exists():
+        return None
+    proc = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "--verify", f"{rev}^{{object}}"],
+        capture_output=True,
+        text=True,
+        env=_git_env(),
+    )
+    if proc.returncode != 0:
+        return None
+    out = proc.stdout.strip().lower()
+    return out if SHA1_RE.match(out) else None
+
+
+def _workflow_digest(root: Path) -> str | None:
+    wf = root / WORKFLOW_REL
+    if not wf.is_file():
+        return None
+    return _sha256_bytes(wf.read_bytes())
+
+
+def _receipt_body_without_attestation(receipt: dict[str, object]) -> dict[str, object]:
+    return {k: v for k, v in receipt.items() if k not in ("receipt_digest", "signature")}
+
+
+def compute_receipt_digest(receipt: dict[str, object]) -> str:
+    """Return deterministic SHA-256 digest of a receipt excluding digest and signature fields."""
+    return _sha256_bytes(_canonical_json(_receipt_body_without_attestation(receipt)))
+
+
+def _hmac_key_bytes(key: str | bytes) -> bytes:
+    raw = key.encode("utf-8") if isinstance(key, str) else bytes(key)
+    if not raw:
+        raise ValueError("HMAC signing key must not be empty")
+    return raw
+
+
+def sign_receipt(receipt: dict[str, object], key: str | bytes, *, key_id: str = "default") -> dict[str, object]:
+    """Attach canonical `receipt_digest` and an HMAC-SHA256 `signature` over the full receipt body."""
+    key_bytes = _hmac_key_bytes(key)
+    kid = key_id.strip() if isinstance(key_id, str) and key_id.strip() else "default"
+    signed = _receipt_body_without_attestation(receipt)
+    signed["receipt_digest"] = compute_receipt_digest(signed)
+    mac = hmac.new(key_bytes, _canonical_json(signed), hashlib.sha256).hexdigest()
+    signed["signature"] = {
+        "alg": HMAC_ALG,
+        "key_id": kid,
+        "value": mac,
+    }
+    return signed
+
+
+def verify_receipt_signature(
+    receipt: dict[str, object],
+    key: str | bytes,
+    *,
+    expected_key_id: str | None = None,
+) -> tuple[bool, str]:
+    """Verify `receipt_digest` and HMAC-SHA256 `signature` using constant-time comparison."""
+    try:
+        key_bytes = _hmac_key_bytes(key)
+    except ValueError:
+        return False, "missing_signing_key"
+    sig = receipt.get("signature")
+    if not isinstance(sig, dict):
+        return False, "missing_signature"
+    if sig.get("alg") != HMAC_ALG:
+        return False, "invalid_signature"
+    kid = sig.get("key_id")
+    if not isinstance(kid, str) or not kid.strip():
+        return False, "invalid_signature"
+    if expected_key_id and kid.strip() != expected_key_id.strip():
+        return False, "invalid_signature"
+    val = sig.get("value")
+    if not isinstance(val, str) or not SHA256_RE.match(val):
+        return False, "invalid_signature"
+    rec_digest = receipt.get("receipt_digest")
+    expected_digest = compute_receipt_digest(receipt)
+    if not isinstance(rec_digest, str) or not hmac.compare_digest(rec_digest, expected_digest):
+        return False, "receipt_digest_mismatch"
+    payload_to_mac = {k: v for k, v in receipt.items() if k != "signature"}
+    expected_mac = hmac.new(key_bytes, _canonical_json(payload_to_mac), hashlib.sha256).hexdigest()
+    if not hmac.compare_digest(val, expected_mac):
+        return False, "invalid_signature"
+    return True, "verified"
 
 
 def _strict_loads(text: str) -> object:
@@ -58,12 +174,10 @@ def _list_repo_files(root: Path) -> list[str]:
     """Return sorted relative POSIX file paths in `root`, preferring git ls-files."""
     git_dir = root / ".git"
     if git_dir.exists():
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        env.update(GIT_NO_LAZY_FETCH="1", GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0")
         proc = subprocess.run(
             ["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
             capture_output=True,
-            env=env,
+            env=_git_env(),
         )
         if proc.returncode == 0:
             raw = proc.stdout.decode("utf-8", "surrogateescape").split("\0")
@@ -240,10 +354,12 @@ def _evaluate_trust(event_name: str, head_repo: str, base_repo: str, trust_scope
     return {"trusted": False, "reason": f"unknown_event_{ev or 'empty'}", "head_repo": head or None, "base_repo": base or None}
 
 
-def _evaluate_fresh_policy(event_name: str, require_fresh: bool) -> dict[str, object]:
+def _evaluate_fresh_policy(event_name: str, require_fresh: bool, *, mode: str = "observation") -> dict[str, object]:
     ev = event_name.strip().lower()
     if require_fresh:
         return {"require_fresh": True, "reason": "explicit_require_fresh"}
+    if mode == "trusted" and ev in TRUSTED_REUSE_EVENTS:
+        return {"require_fresh": False, "reason": f"trusted_receipt_reuse_allowed_{ev}"}
     if ev in FRESH_EVENTS:
         return {"require_fresh": True, "reason": f"event_{ev}_requires_fresh"}
     if ev in ("pull_request", "local"):
@@ -348,6 +464,9 @@ def build_receipt(
     repository: str = "siso-os/agent-os",
     source_trusted: bool = True,
     generated_at: str | None = None,
+    head_sha: str | None = None,
+    pr_head_sha: str | None = None,
+    tree_sha: str | None = None,
     voice_platform: str | None = None,
     voice_image_id: str | None = None,
     voice_toolchain: str | None = None,
@@ -355,10 +474,18 @@ def build_receipt(
     fleet_image_id: str | None = None,
     fleet_toolchain: str | None = None,
     verdicts: dict[str, str] | None = None,
+    hmac_key: str | bytes | None = None,
+    hmac_key_id: str = "default",
 ) -> dict[str, object]:
-    """Create a deterministic proof receipt matching the current checkout's suite digests."""
+    """Create a deterministic SHA- and workflow-bound proof receipt for the current checkout."""
+    root = Path(root).resolve()
     files = _list_repo_files(root)
-    jobs = _parse_workflow_jobs(root / ".github/workflows/ci.yml")
+    jobs = _parse_workflow_jobs(root / WORKFLOW_REL)
+    resolved_head = _normalize_oid(head_sha) if head_sha is not None else _git_oid(root, "HEAD")
+    resolved_pr_head = _normalize_oid(pr_head_sha) if pr_head_sha is not None else resolved_head
+    resolved_tree = _normalize_oid(tree_sha) if tree_sha is not None else _git_oid(root, "HEAD^{tree}")
+    wf_digest = _workflow_digest(root)
+
     vmap = verdicts or {"voice": "pass", "fleet": "pass"}
     suites: dict[str, object] = {}
     for suite, plat, img, tc in (
@@ -386,26 +513,41 @@ def build_receipt(
             "combined_digest": st["combined_digest"],
         }
     ts = generated_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {
+    doc: dict[str, object] = {
         "schema": RECEIPT_SCHEMA,
         "repository": repository,
         "source_trusted": source_trusted,
         "generated_at": ts,
+        "head_sha": resolved_head,
+        "pr_head_sha": resolved_pr_head,
+        "tree_sha": resolved_tree,
+        "workflow_digest": wf_digest,
         "suites": suites,
     }
+    doc["receipt_digest"] = compute_receipt_digest(doc)
+    if hmac_key is not None:
+        doc = sign_receipt(doc, hmac_key, key_id=hmac_key_id)
+    return doc
 
 
 def plan_ci_proof(
     root: Path,
     *,
+    mode: str = "observation",
     event_name: str = "pull_request",
     head_repo: str = "",
     base_repo: str = "",
+    head_sha: str | None = None,
+    tree_sha: str | None = None,
     trust_scope: str = "auto",
     require_fresh: bool = False,
     receipt_path: Path | None = None,
     max_age_hours: float = 168.0,
     now_utc: datetime | None = None,
+    hmac_key: str | bytes | None = None,
+    hmac_key_id: str | None = None,
+    require_signature: bool = False,
+    missing_hmac_key_env: str | None = None,
     voice_platform: str | None = None,
     voice_image_id: str | None = None,
     voice_toolchain: str | None = None,
@@ -413,13 +555,33 @@ def plan_ci_proof(
     fleet_image_id: str | None = None,
     fleet_toolchain: str | None = None,
 ) -> dict[str, object]:
+    if mode not in ("observation", "trusted"):
+        raise ValueError(f"unknown mode: {mode!r}")
     root = Path(root).resolve()
     now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    expected_head_sha = _normalize_oid(head_sha) if head_sha is not None else _git_oid(root, "HEAD")
+    expected_tree_sha = _normalize_oid(tree_sha) if tree_sha is not None else _git_oid(root, "HEAD^{tree}")
+    wf_digest = _workflow_digest(root)
+
     trust = _evaluate_trust(event_name, head_repo, base_repo, trust_scope)
-    fresh = _evaluate_fresh_policy(event_name, require_fresh)
+    fresh = _evaluate_fresh_policy(event_name, require_fresh, mode=mode)
     r_status, r_doc, r_detail = _load_receipt(receipt_path)
     all_files = _list_repo_files(root)
-    workflow_jobs = _parse_workflow_jobs(root / ".github/workflows/ci.yml")
+    workflow_jobs = _parse_workflow_jobs(root / WORKFLOW_REL)
+
+    sig_checked = False
+    sig_status = "not_checked"
+    if r_status == "loaded" and r_doc is not None:
+        if missing_hmac_key_env:
+            sig_checked = True
+            sig_status = "missing_signing_key"
+        elif hmac_key is not None:
+            sig_checked = True
+            ok, reason = verify_receipt_signature(r_doc, hmac_key, expected_key_id=hmac_key_id)
+            sig_status = "verified" if ok else reason
+        elif require_signature or (mode == "trusted" and r_doc.get("signature") is not None):
+            sig_checked = True
+            sig_status = "missing_signing_key"
 
     planned: dict[str, dict[str, object]] = {}
     specs = (
@@ -440,32 +602,47 @@ def plan_ci_proof(
         assert isinstance(pol, dict)
         decision, reason = _decide_suite(
             suite=suite,
+            mode=mode,
             state=st,
             policy=pol,
             fresh=fresh,
             trust=trust,
             base_repo=base_repo.strip(),
+            expected_head_sha=expected_head_sha,
+            expected_tree_sha=expected_tree_sha,
+            expected_workflow_digest=wf_digest,
+            sig_checked=sig_checked,
+            sig_status=sig_status,
             receipt_status=r_status,
             receipt_doc=r_doc,
             max_age_hours=max_age_hours,
             now=now,
         )
+        matched = decision in ("eligible_verified_hit", "reuse_verified_receipt")
+        execute = True if mode == "observation" else (decision != "reuse_verified_receipt")
         planned[suite] = {
             **st,
             "decision": decision,
-            "execute": True,  # Observation mode NEVER skips required CI execution.
-            "observation_only": True,
+            "execute": execute,
+            "observation_only": mode == "observation",
             "reason": reason,
-            "receipt_matched": decision == "eligible_verified_hit",
+            "receipt_matched": matched,
         }
 
     return {
         "schema": PLAN_SCHEMA,
-        "mode": "observation",
-        "never_skip": True,
+        "mode": mode,
+        "never_skip": mode == "observation",
         "event_name": event_name,
         "trust": trust,
         "fresh_policy": fresh,
+        "bindings": {
+            "head_sha": expected_head_sha,
+            "tree_sha": expected_tree_sha,
+            "workflow_digest": wf_digest,
+            "signature_checked": sig_checked,
+            "signature_status": sig_status,
+        },
         "receipt": {
             "path": str(receipt_path) if receipt_path else None,
             "status": r_status,
@@ -478,11 +655,17 @@ def plan_ci_proof(
 def _decide_suite(
     *,
     suite: str,
+    mode: str,
     state: dict[str, object],
     policy: dict[str, object],
     fresh: dict[str, object],
     trust: dict[str, object],
     base_repo: str,
+    expected_head_sha: str | None,
+    expected_tree_sha: str | None,
+    expected_workflow_digest: str | None,
+    sig_checked: bool,
+    sig_status: str,
     receipt_status: str,
     receipt_doc: dict[str, object] | None,
     max_age_hours: float,
@@ -510,6 +693,38 @@ def _decide_suite(
     if age_sec < -300 or age_sec > max_age_hours * 3600:
         return "must_run", "expired_receipt"
 
+    rec_digest = receipt_doc.get("receipt_digest")
+    if mode == "trusted":
+        if not isinstance(rec_digest, str) or not SHA256_RE.match(rec_digest):
+            return "must_run", "receipt_digest_mismatch"
+    if rec_digest is not None:
+        if not isinstance(rec_digest, str) or not hmac.compare_digest(rec_digest, compute_receipt_digest(receipt_doc)):
+            return "must_run", "receipt_digest_mismatch"
+
+    if sig_checked and sig_status != "verified":
+        return "must_run", sig_status
+
+    rec_head = receipt_doc.get("head_sha")
+    if mode == "trusted":
+        if not expected_head_sha:
+            return "must_run", "missing_head_sha"
+        if not isinstance(rec_head, str) or not SHA1_RE.match(rec_head):
+            return "must_run", "missing_head_sha"
+        if not hmac.compare_digest(rec_head, expected_head_sha):
+            return "must_run", "head_sha_mismatch"
+    elif rec_head is not None:
+        if not isinstance(rec_head, str) or not SHA1_RE.match(rec_head):
+            return "must_run", "corrupted_receipt"
+        if expected_head_sha and not hmac.compare_digest(rec_head, expected_head_sha):
+            return "must_run", "head_sha_mismatch"
+
+    rec_tree = receipt_doc.get("tree_sha")
+    if rec_tree is not None:
+        if not isinstance(rec_tree, str) or not SHA1_RE.match(rec_tree):
+            return "must_run", "corrupted_receipt"
+        if expected_tree_sha and not hmac.compare_digest(rec_tree, expected_tree_sha):
+            return "must_run", "tree_sha_mismatch"
+
     suites_obj = receipt_doc.get("suites")
     if not isinstance(suites_obj, dict) or suite not in suites_obj:
         return "must_run", "missing_receipt"
@@ -529,11 +744,32 @@ def _decide_suite(
         return "must_run", "platform_or_toolchain_mismatch"
     if entry["input_digest"] != state["input_digest"] or entry["combined_digest"] != state["combined_digest"]:
         return "must_run", "input_digest_changed"
+
+    rec_wf = receipt_doc.get("workflow_digest")
+    if mode == "trusted":
+        if not expected_workflow_digest or not isinstance(rec_wf, str) or not SHA256_RE.match(rec_wf):
+            return "must_run", "workflow_digest_mismatch"
+        if not hmac.compare_digest(rec_wf, expected_workflow_digest):
+            return "must_run", "workflow_digest_mismatch"
+    elif rec_wf is not None:
+        if not isinstance(rec_wf, str) or not SHA256_RE.match(rec_wf):
+            return "must_run", "corrupted_receipt"
+        if expected_workflow_digest and not hmac.compare_digest(rec_wf, expected_workflow_digest):
+            return "must_run", "workflow_digest_mismatch"
+
+    if mode == "trusted":
+        return "reuse_verified_receipt", "verified_trusted_receipt_reuse"
     return "eligible_verified_hit", "verified_trusted_receipt_match"
 
 
 def format_summary(plan: dict[str, object]) -> str:
-    lines = [f"ci-proof-plan (mode={plan['mode']}, never_skip={str(plan['never_skip']).lower()}, event={plan['event_name']})"]
+    bindings = plan.get("bindings")
+    head = bindings.get("head_sha") if isinstance(bindings, dict) else None
+    head_part = f", head={head[:12]}" if isinstance(head, str) and head else ""
+    lines = [
+        f"ci-proof-plan (mode={plan['mode']}, never_skip={str(plan['never_skip']).lower()}, "
+        f"event={plan['event_name']}{head_part})"
+    ]
     suites = plan["suites"]
     assert isinstance(suites, dict)
     for name in ("voice", "fleet"):
@@ -545,16 +781,34 @@ def format_summary(plan: dict[str, object]) -> str:
     return "\n".join(lines)
 
 
+def _resolve_hmac_key(env_name: str | None) -> tuple[str | None, str | None]:
+    """Return `(key_value, missing_env_name)` without ever printing secret values."""
+    if not env_name:
+        return None, None
+    val = os.environ.get(env_name, "")
+    if not val:
+        return None, env_name
+    return val, None
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
+    ap.add_argument("--mode", choices=("observation", "trusted"), default="observation")
     ap.add_argument("--event-name", default=os.environ.get("GITHUB_EVENT_NAME", "local"))
     ap.add_argument("--head-repo", default="")
     ap.add_argument("--base-repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
+    ap.add_argument("--head-sha", default=None, help="expected 40-hex commit / PR head SHA")
+    ap.add_argument("--pr-head-sha", default=None, help="optional 40-hex PR head SHA recorded in emitted receipts")
+    ap.add_argument("--tree-sha", default=None, help="expected 40-hex git tree SHA")
     ap.add_argument("--trust-scope", choices=("auto", "trusted", "untrusted"), default="auto")
     ap.add_argument("--require-fresh", action="store_true")
     ap.add_argument("--receipt", type=Path, default=None)
+    ap.add_argument("--verify-receipt", type=Path, default=None, help="verify receipt in trusted mode; exit 0 only if all suites reuse")
     ap.add_argument("--max-age-hours", type=float, default=168.0)
+    ap.add_argument("--hmac-key-env", default=None, help="name of env var holding HMAC-SHA256 key")
+    ap.add_argument("--hmac-key-id", default=None, help="key_id label for HMAC-SHA256 signing/verification")
+    ap.add_argument("--require-signature", action="store_true", help="fail closed unless receipt has a verified HMAC-SHA256 signature")
     ap.add_argument("--voice-runner-os", default=None)
     ap.add_argument("--voice-image-id", default=os.environ.get("SISO_CI_MACOS_IMAGE_ID"))
     ap.add_argument("--voice-toolchain", default=os.environ.get("SISO_CI_VOICE_TOOLCHAIN"))
@@ -567,17 +821,26 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     try:
+        hmac_key, missing_env = _resolve_hmac_key(args.hmac_key_env)
         if args.emit_receipt:
+            if missing_env:
+                print(f"ci-proof-plan: signing key env var {missing_env} is unset or empty", file=sys.stderr)
+                return 2
             doc = build_receipt(
                 args.root,
                 repository=args.base_repo or "siso-os/agent-os",
                 source_trusted=args.trust_scope != "untrusted",
+                head_sha=args.head_sha,
+                pr_head_sha=args.pr_head_sha,
+                tree_sha=args.tree_sha,
                 voice_platform=args.voice_runner_os,
                 voice_image_id=args.voice_image_id,
                 voice_toolchain=args.voice_toolchain,
                 fleet_platform=args.fleet_runner_os,
                 fleet_image_id=args.fleet_image_id,
                 fleet_toolchain=args.fleet_toolchain,
+                hmac_key=hmac_key,
+                hmac_key_id=args.hmac_key_id or "default",
             )
             payload = json.dumps(doc, indent=2, sort_keys=True) + "\n"
             if args.out:
@@ -587,15 +850,25 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stdout.write(payload)
             return 0
 
+        verify_mode = args.verify_receipt is not None
+        receipt_path = args.verify_receipt if verify_mode else args.receipt
+        mode = "trusted" if verify_mode else args.mode
         plan = plan_ci_proof(
             args.root,
+            mode=mode,
             event_name=args.event_name,
             head_repo=args.head_repo,
             base_repo=args.base_repo,
+            head_sha=args.head_sha,
+            tree_sha=args.tree_sha,
             trust_scope=args.trust_scope,
             require_fresh=args.require_fresh,
-            receipt_path=args.receipt,
+            receipt_path=receipt_path,
             max_age_hours=args.max_age_hours,
+            hmac_key=hmac_key,
+            hmac_key_id=args.hmac_key_id,
+            require_signature=args.require_signature,
+            missing_hmac_key_env=missing_env,
             voice_platform=args.voice_runner_os,
             voice_image_id=args.voice_image_id,
             voice_toolchain=args.voice_toolchain,
@@ -611,6 +884,11 @@ def main(argv: list[str] | None = None) -> int:
             print(format_summary(plan))
         elif not args.out:
             sys.stdout.write(payload)
+        if verify_mode:
+            suites = plan["suites"]
+            assert isinstance(suites, dict)
+            all_reused = all(suites[s]["decision"] == "reuse_verified_receipt" for s in ("voice", "fleet"))
+            return 0 if all_reused else 1
         return 0
     except ValueError as exc:
         print(f"ci-proof-plan: {exc}", file=sys.stderr)
