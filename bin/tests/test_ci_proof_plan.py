@@ -264,6 +264,7 @@ class CiProofPlanTest(unittest.TestCase):
             ],
             capture_output=True,
             text=True,
+            env={"PATH": os.environ.get("PATH", "")},
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("mode=observation, never_skip=true", proc.stdout)
@@ -386,8 +387,9 @@ class CiProofPlanTest(unittest.TestCase):
 
     def test_cli_emit_and_verify_receipt_exit_codes(self):
         receipt_out = Path(self._tmp.name) / "signed-receipt.json"
-        env = {**os.environ, "TEST_CI_HMAC_KEY": HMAC_KEY}
-        no_key_env = {k: v for k, v in os.environ.items() if k != "UNSET_KEY_NAME"}
+        clean_base_env = {"PATH": os.environ.get("PATH", "")}
+        env = {**clean_base_env, "TEST_CI_HMAC_KEY": HMAC_KEY}
+        no_key_env = dict(clean_base_env)
         emit = subprocess.run(
             [
                 sys.executable,
@@ -502,8 +504,14 @@ class CiProofPlanTest(unittest.TestCase):
                 str(self.root),
                 "--verify-receipt",
                 str(receipt_out),
+                "--event-name",
+                "merge_group",
                 "--head-sha",
                 HEAD_SHA,
+                "--tree-sha",
+                TREE_SHA,
+                "--base-repo",
+                "siso-os/agent-os",
                 "--hmac-key-env",
                 "UNSET_KEY_NAME",
                 "--require-signature",
