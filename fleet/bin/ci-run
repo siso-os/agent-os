@@ -22,7 +22,8 @@ SH_SUITES = [*_EXTRA_SUITES.get("sh_suites", []), "bin/tests/siso-run.test.sh",
              "bin/can-move.test.sh", "bin/tests/ci-smoke-seat-route.sh", "bin/tests/siso-battery-guard.test.sh",
              "bin/tests/full-send-gate.test.sh",
              "bin/tests/agent-command-group.test.sh", "bin/tests/siso-kitchen.test.sh"]
-NODE_SUITES = {"bin/siso-map.test.mjs": {}, "bin/tests/siso-cert-remote.test.ts": {}, **_EXTRA_SUITES.get("node_suites", {})}
+NODE_SUITES = {"bin/siso-map.test.mjs": {}, "bin/tests/siso-cert-remote.test.ts": {},
+               "bin/tests/fleet-raid.test.ts": {}, **_EXTRA_SUITES.get("node_suites", {})}
 PY_SCRIPTS = [*_EXTRA_SUITES.get("py_scripts", []), "kit/score/test_score.py"]
 # What these read stays private. A public copy (no factory/, no files/) skips them and says so; a private checkout always runs them.
 HOME_FILES = "files/home"   # what the private checkout installs under $HOME
@@ -229,6 +230,7 @@ KEEP_PASSES = 8      # per suite and runner: pull requests take turns, and each 
 UNTRACED = {   # suite: what it reads, named by hand; None runs it every time
     # it traces suites of its own, and a traced program can't trace another. env_key covers bin/ci-run itself
     "test_ci_run.py": ["bin/ci-suite", "bin/ci-gitconfig", "bin/ci-inventory.json", "bin/ftrace.c", "bin/tests/test_ci_run.py"],
+    "bin/tests/fleet-raid.test.ts": None,  # tracing 10,000 file reads distorts the timed walk
     "test_context_diet.py": None}   # compares processor time, and following a program costs some
 
 def tracer(cache_dir: Path) -> str | None:

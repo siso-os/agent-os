@@ -1,0 +1,14 @@
+{
+  "schema": "siso.skill-pack/1",
+  "id": "fleet-raid",
+  "version": "1.0.0",
+  "license": "MIT",
+  "domain": "agent-os",
+  "summary": "Index a repository, validate bounded scout reports and dispatch disjoint changes in parallel worktrees.",
+  "install_hint": "bin/agent-os fleet-raid --help && python3 runtime/skills/verify.py --pack fleet-raid",
+  "content_sha256": "0dac2e8bb62fc7c009dfcc951c46237e1bca162288f1f8666bce4fca972f9221",
+  "files": {
+    "SKILL.md": "d2431ca702066363dce3fa18009cacbdd4a85ad1cf3d3bb4d866bcd03e0d71b6"
+  },
+  "signatures": []
+}

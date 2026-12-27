@@ -1,4 +1,4 @@
-"""Unit and planted-bug tests for runtime/skills/verify.py and all 6 canonical skill packs."""
+"""Unit and planted-bug tests for runtime/skills/verify.py and all canonical skill packs."""
 from __future__ import annotations
 
 import base64
@@ -22,6 +22,7 @@ EXPECTED_PACKS = {
     "agent-ship",
     "machine-ops",
     "eval-and-audit",
+    "fleet-raid",
 }
 
 
@@ -55,11 +56,11 @@ def rehash_pack(root: Path, pack_id: str) -> dict:
 
 
 class LiveSkillPacksTest(unittest.TestCase):
-    def test_all_six_live_packs_pass_verification(self):
+    def test_all_live_packs_pass_verification(self):
         report = verify.verify_all(SKILLS_DIR)
         self.assertTrue(report["ok"], report)
-        self.assertEqual(report["packs_checked"], 6)
-        self.assertEqual(report["packs_passed"], 6)
+        self.assertEqual(report["packs_checked"], len(EXPECTED_PACKS))
+        self.assertEqual(report["packs_passed"], len(EXPECTED_PACKS))
         self.assertEqual(report["index_findings"], [])
         self.assertEqual({p["id"] for p in report["packs"]}, EXPECTED_PACKS)
         for pack in report["packs"]:
@@ -77,7 +78,7 @@ class LiveSkillPacksTest(unittest.TestCase):
         self.assertEqual(all_run.returncode, 0, all_run.stderr)
         payload = json.loads(all_run.stdout)
         self.assertTrue(payload["ok"])
-        self.assertEqual(payload["packs_checked"], 6)
+        self.assertEqual(payload["packs_checked"], len(EXPECTED_PACKS))
         self.assertEqual(payload["mode"], "source-lint")
 
         one_run = subprocess.run(
@@ -106,7 +107,7 @@ class LiveSkillPacksTest(unittest.TestCase):
         self.assertTrue(report["ok"])
         self.assertEqual(report["mode"], "source-lint")
         self.assertEqual(report["signature_status"], "unsigned")
-        self.assertEqual(report["total_packs"], 6)
+        self.assertEqual(report["total_packs"], len(EXPECTED_PACKS))
         self.assertEqual(report["signed_count"], 0)
         self.assertEqual(report["signed_packs"], 0)
         self.assertEqual(report["unsigned_packs"], sorted(EXPECTED_PACKS))
@@ -182,8 +183,8 @@ class DistributionTest(unittest.TestCase):
         ):
             self.assertEqual(result["mode"], "distribution")
             self.assertEqual(result["signature_status"], "verified")
-            self.assertEqual(result["signed_count"], 6)
-            self.assertEqual(result["packs_passed"], 6)
+            self.assertEqual(result["signed_count"], len(EXPECTED_PACKS))
+            self.assertEqual(result["packs_passed"], len(EXPECTED_PACKS))
             self.assertEqual(result["unsigned_packs"], [])
         source = self.cli("--mode", "source-lint", "--keyring", self.keyring)
         self.assertEqual(source["mode"], "source-lint")
@@ -198,7 +199,7 @@ class DistributionTest(unittest.TestCase):
         self.cli("--pack", "bedrock-quality", "--require-signature", "--keyring", self.keyring,
                  failure="signature/missing")
         source = self.cli("--mode", "source-lint", "--keyring", self.keyring)
-        self.assertEqual(source["signed_count"], 5)
+        self.assertEqual(source["signed_count"], len(EXPECTED_PACKS) - 1)
         self.assertEqual(source["signature_status"], "partial")
         self.assertEqual(source["unsigned_packs"], ["agent-ship"])
 
@@ -208,7 +209,7 @@ class DistributionTest(unittest.TestCase):
         data[0] ^= 1
         skill.write_bytes(data)
         result = self.distribution("hash/content-digest-mismatch")
-        self.assertEqual(result["signed_count"], 5)
+        self.assertEqual(result["signed_count"], len(EXPECTED_PACKS) - 1)
         damaged = next(p for p in result["packs"] if p["id"] == "agent-ship")
         self.assertEqual(damaged["signature"]["status"], "failed")
         self.assertEqual(damaged["signature"]["verified"], 0)
