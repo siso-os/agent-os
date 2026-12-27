@@ -24,7 +24,7 @@ SH_SUITES = [*_EXTRA_SUITES.get("sh_suites", []), "bin/tests/siso-run.test.sh",
              "bin/tests/agent-command-group.test.sh", "bin/tests/siso-kitchen.test.sh"]
 NODE_SUITES = {"bin/siso-map.test.mjs": {}, "bin/tests/siso-cert-remote.test.ts": {},
                "bin/tests/fleet-raid.test.ts": {}, "tools/weave-merge/weave-merge.test.ts": {},
-               **_EXTRA_SUITES.get("node_suites", {})}
+               "tools/policy-cages/policy-cages.test.ts": {}, **_EXTRA_SUITES.get("node_suites", {})}
 PY_SCRIPTS = [*_EXTRA_SUITES.get("py_scripts", []), "kit/score/test_score.py"]
 # What these read stays private. A public copy (no factory/, no files/) skips them and says so; a private checkout always runs them.
 HOME_FILES = "files/home"   # what the private checkout installs under $HOME
