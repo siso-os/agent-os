@@ -243,9 +243,14 @@ async function joinUp(store, ask, at, fenced = new Set()) {
 export function joinWork(store, id, into, at, by, apart = null) {
   let end = into; for (let n = 0; n < 9; n++) { const next = store.one('select joined from work where id = ?', end)?.joined; if (!next) break; end = next }
   if (end === id || apart?.has(`${id} ${end}`) || !store.one('select 1 from work where id = ? and joined is null', id)) return false
+  const atMs = Date.parse(at)
+  const checkAt = Number.isFinite(atMs) ? atMs : Date.now()
+  if (store.one('select 1 from claim where work = ? and until > ?', id, checkAt)) return false
   store.run('update work set joined = ? where id = ?', end, id)
   store.run('update place set work = ? where work = ?', end, id)
   store.run('insert or ignore into link (work, scheme, ref, how, confidence, at) select ?, scheme, ref, how, confidence, at from link where work = ?', end, id)
+  store.run('insert or ignore into proof (work, kind, ref, by, at, ok, checked_at, says, attempt, check_id, sha, tree, exit_code, output_sha256, contract_hash, ran_by) select ?, kind, ref, by, at, ok, checked_at, says, attempt, check_id, sha, tree, exit_code, output_sha256, contract_hash, ran_by from proof where work = ?', end, id)
+  store.run('update work set proof = coalesce(proof, (select proof from work where id = ?)) where id = ?', id, end)
   store.log(at, end, 'joined', by, id)
   return true
 }

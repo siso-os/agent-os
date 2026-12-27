@@ -79,13 +79,41 @@ function* callSteps(store, house, name, given = {}, by = 'agent', { now = Date.n
     const id = findWork(store, given.id).id
     const full = board(store, house, { now }).find((one) => one.id === id)
     const attempts = store.all('select who, status, via, failed, next_step, note, started_at from attempt where work = ? order by id desc limit 4', id)
-    const base = page(full, house)
-    if (!attempts.length) return base
-    const lines = attempts.map((a) => {
-      const f = (() => { try { return JSON.parse(a.failed ?? '[]') } catch { return [] } })()
-      return `- Attempt ${a.who} [${a.status}/${a.via} ${(a.started_at ?? '').slice(0, 10)}]${f.length ? ` failed: ${f.join('; ')}` : ''}${a.next_step ? ` · next: ${a.next_step}` : ''}${a.note && !a.next_step ? ` · ${a.note}` : ''}`
-    })
-    return `${base}\n${lines.join('\n')}`
+    const folded = store.all(`
+      with recursive kids(id, depth) as (
+        select id, 1 from work where joined = ?
+        union all
+        select w.id, k.depth + 1 from work w join kids k on w.joined = k.id where k.depth < 9
+      )
+      select w.id, coalesce(w.said_title, w.title) as title, w.quote, w.left_over, w.proof
+      from work w join kids k on w.id = k.id
+      order by cast(substr(w.id, 3) as integer), w.id
+    `, id)
+    const sections = [page(full, house)]
+    if (folded.length) {
+      const clip = (s, max = 140) => {
+        const clean = String(s ?? '').replace(/\s+/g, ' ').trim()
+        return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean
+      }
+      const shown = folded.slice(0, 25).map((child) => {
+        const details = [
+          child.quote && `“${clip(child.quote)}”`,
+          child.left_over && `missing: ${clip(child.left_over)}`,
+          child.proof && `proof: ${clip(child.proof, 100)}`,
+        ].filter(Boolean).join(' · ')
+        return `- ${child.id}: ${clip(child.title, 120)}${details ? ` (${details})` : ''}`
+      })
+      if (folded.length > 25) shown.push(`- … +${folded.length - 25} more folded`)
+      sections.push(`Folded children (${folded.length}):\n${shown.join('\n')}`)
+    }
+    if (attempts.length) {
+      const lines = attempts.map((a) => {
+        const f = (() => { try { return JSON.parse(a.failed ?? '[]') } catch { return [] } })()
+        return `- Attempt ${a.who} [${a.status}/${a.via} ${(a.started_at ?? '').slice(0, 10)}]${f.length ? ` failed: ${f.join('; ')}` : ''}${a.next_step ? ` · next: ${a.next_step}` : ''}${a.note && !a.next_step ? ` · ${a.note}` : ''}`
+      })
+      sections.push(lines.join('\n'))
+    }
+    return sections.join('\n')
   }
   if (name === 'goals_status') {
     const goals = road(store, house, board(store, house, { now }))

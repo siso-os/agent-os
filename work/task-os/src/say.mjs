@@ -670,7 +670,10 @@ export const verbs = {
   join(store, { id, into, by, now }) {
     const a = findWork(store, id), b = findWork(store, into)
     if (a.id === b.id) throw new Error('That is one thing already')
-    store.inOne(() => joinWork(store, a.id, b.id, new Date(now ?? Date.now()).toISOString(), by))
+    const atMs = now ?? Date.now()
+    const held = store.one('select who, until from claim where work = ? and until > ?', a.id, atMs)
+    if (held) throw new Error(`Cannot merge ${a.id}: actively held by ${held.who} until ${new Date(held.until).toISOString()}`)
+    store.inOne(() => joinWork(store, a.id, b.id, new Date(atMs).toISOString(), by))
     return b.id
   },
 

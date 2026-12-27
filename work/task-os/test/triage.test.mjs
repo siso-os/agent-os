@@ -4,6 +4,8 @@ import { intentConfidence, readChat } from '../src/read.mjs'
 import { standing, LOSS_AFTER } from '../src/state.mjs'
 import { openStore } from '../src/store.mjs'
 import { verbs } from '../src/say.mjs'
+import { joinWork } from '../src/gather.mjs'
+import { call } from '../src/mcp.mjs'
 
 const now = Date.parse('2026-12-24T12:00:00Z'), day = 864e5, EXPECTED_LOSS = { now: 3, month: 14, year: 60, ten: 180, hundred: 365 }
 const ago = (n) => new Date(now - n * day).toISOString()
@@ -66,5 +68,39 @@ test('later wakes after said_until and triage verbs cover each action', () => {
   const id2 = verbs.add(store, { title: 'Merge harbour list', now: at }), id3 = verbs.add(store, { title: 'Target harbour list', now: at })
   verbs.triage(store, { id: id2, action: 'merge', into: id3, by: 'Mara', now: at }); assert.equal(store.one('select joined from work where id = ?', id2).joined, id3)
   const id4 = verbs.add(store, { title: 'Finish harbour list', now: at }); verbs.triage(store, { id: id4, action: 'done', proof: 'https://harbour.example/done', by: 'Mara', person: false, now: at }); assert.equal(store.one('select said_state from work where id = ?', id4).said_state, 'done')
+  store.close()
+})
+
+test('active claim blocks merge/joinWork until released, and merge preserves proofs and folded lineage in read_work', () => {
+  const store = openStore(':memory:'), at = now, house = { name: 'Quay', people: ['Mara'], goals: [] }
+  const parent = verbs.add(store, { title: 'Harbour streaming umbrella', now: at })
+  const child = verbs.add(store, { title: 'Fix quay relay stall', about: 'Keep stream steady', now: at })
+  store.run('update work set quote = ?, left_over = ? where id = ?', 'Make sure the quay relay never stalls mid-show', 'Add stall metric', child)
+  store.run(
+    "insert into proof (work, kind, ref, by, at, ok, checked_at, says) values (?, 'pr', 'quay/app!42', 'ci', ?, 1, ?, 'Merged PR quay/app!42')",
+    child, new Date(at).toISOString(), new Date(at).toISOString(),
+  )
+  store.run('update work set proof = ? where id = ?', 'quay/app!42', child)
+
+  const claim = verbs.claim(store, { id: child, who: 'builder-1', run: 'run-secret-99', by: 'builder-1', now: at })
+  assert.throws(() => verbs.triage(store, { id: child, action: 'merge', into: parent, by: 'Mara', now: at }), /actively held by builder-1/)
+  assert.equal(joinWork(store, child, parent, new Date(at).toISOString(), 'reader'), false)
+  assert.equal(store.one('select joined from work where id = ?', child).joined, null)
+
+  verbs.release(store, { id: child, token: claim.token, run: 'run-secret-99', by: 'builder-1', now: at + 1000 })
+  assert.equal(verbs.triage(store, { id: child, action: 'merge', into: parent, by: 'Mara', now: at + 2000 }), parent)
+  assert.equal(store.one('select joined from work where id = ?', child).joined, parent)
+
+  const parentProof = store.one('select ref, ok from proof where work = ? and ref = ?', parent, 'quay/app!42')
+  assert.equal(parentProof?.ok, 1)
+  assert.equal(store.one('select proof from work where id = ?', parent).proof, 'quay/app!42')
+
+  const text = call(store, house, 'read_work', { id: parent }, 'agent', { now: at + 3000 })
+  assert.match(text, /Folded children \(1\):/)
+  assert.match(text, /Fix quay relay stall/)
+  assert.match(text, /Make sure the quay relay never stalls mid-show/)
+  assert.match(text, /missing: Add stall metric/)
+  assert.match(text, /proof: quay\/app!42/)
+  assert.doesNotMatch(text, /run-secret-99/)
   store.close()
 })
