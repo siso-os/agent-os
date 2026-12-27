@@ -1,0 +1,56 @@
+# Free GitHub machines only. A public repo runs strangers' pull requests: no self-hosted runner, no secret, no privileged trigger.
+name: instruction-eval-gate
+on:
+  pull_request:
+    paths:
+      - 'AGENTS*.md'
+      - '**/AGENTS*.md'
+      - 'prompts/**'
+      - '**/prompts/**'
+      - 'skills/**'
+      - '**/skills/**'
+      - 'evals/**'
+      - '**/evals/**'
+      - 'work/kit/bin/siso-eval.ts'
+      - 'work/kit/src/eval-harness*.ts'
+      - 'work/kit/src/prompt-os*.ts'
+      - '.github/workflows/instruction-eval-gate.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'AGENTS*.md'
+      - '**/AGENTS*.md'
+      - 'prompts/**'
+      - '**/prompts/**'
+      - 'skills/**'
+      - '**/skills/**'
+      - 'evals/**'
+      - '**/evals/**'
+      - 'work/kit/bin/siso-eval.ts'
+      - 'work/kit/src/eval-harness*.ts'
+      - 'work/kit/src/prompt-os*.ts'
+      - '.github/workflows/instruction-eval-gate.yml'
+  merge_group:
+permissions:
+  contents: read
+concurrency:
+  group: instruction-eval-gate-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  TZ: UTC
+jobs:
+  eval-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - name: Verify instruction eval suite and planted-bug non-vacuity
+        working-directory: work/kit
+        run: |
+          node bin/siso-eval.ts verify --json
+          node bin/siso-eval.ts planted-check --json
