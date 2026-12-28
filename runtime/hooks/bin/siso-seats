@@ -31,6 +31,7 @@ OVERLAY_OFF = {"", "0", "false", "none", "off", "/dev/null"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 KEEP_RELEASES = 5
 COMMAND = ".local/bin/siso-seats"
+CODEX_WIRED = ("codex-wall",)  # all the kit writes into a Codex seat: each new command line there needs a person's yes
 MANUAL = "manual rollback"  # holds every later release until `update --retry` or `install`
 UNSURE_LIMIT_S = 1800  # a check that cannot finish for this long is reported as a failure
 SKILL_HOMES = (
@@ -968,11 +969,112 @@ def managed_claude_settings(home: Path, kit_root: Path) -> list[Path]:
     return out
 
 
-def bare_seats(home: Path, kit_root: Path, manifest: dict) -> list[str]:
-    """Kit-managed Claude seats that would run none of the kit's hooks."""
-    if not manifest.get("profiles", {}).get("claude", {}).get("events"):
+def managed_codex_hooks(home: Path, kit_root: Path) -> list[Path]:
+    """The hooks.json of every Codex seat whose instructions are the kit's."""
+    out = []
+    for rel, _ in discover_links(home, kit_root, [])[0]:
+        md = home / rel
+        if (md.name == "AGENTS.md" and "codex" in md.parent.name.lower() and not is_forbidden(md.parent)
+                and md.is_symlink() and md.resolve().is_relative_to(kit_root.resolve())):
+            out.append(md.parent / "hooks.json")
+    return out
+
+
+def codex_rows(home: Path, manifest: dict) -> list[tuple[str, dict]]:
+    """(event, group) for what the kit puts in a Codex seat. The group's text must not change between releases."""
+    files = {h["id"]: h["file"] for h in manifest.get("hooks", [])}
+    events = manifest.get("profiles", {}).get("codex", {}).get("events", {})
+    return [(event, {**({"matcher": row["matcher"]} if "matcher" in row else {}), "hooks": [
+        {"type": "command", "command": f"node '{home / KIT_HOOKS / files[row['hook']]}'",
+         **({"timeout": row["timeout"]} if "timeout" in row else {})}]})
+        for event, rows in events.items() for row in rows if row["hook"] in CODEX_WIRED]
+
+
+def commands_in(path: Path) -> list[str]:
+    """Every hook command in a settings or hooks file; none where it cannot be read."""
+    try:
+        events = json.loads(path.read_text("utf-8"))["hooks"].values()
+        return [str(line.get("command", "")) for groups in events for group in groups for line in group.get("hooks", [group])]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return []
+
+
+def wire_codex(home: Path, kit_root: Path, manifest: dict, write: bool, new_only: bool) -> list[str]:
+    """Add the wall to each Codex seat of ours, after what is there: Codex remembers a person's yes by a hook's place in the
+    file, so nothing before it may move. With no manifest (uninstall) the kit's lines come out."""
+    rows, changed = codex_rows(home, manifest), []
+    for path in managed_codex_hooks(home, kit_root):
+        missing = not os.path.lexists(path)
+        if (new_only and not missing) or (not rows and (manifest or missing)):
+            continue
+        try:
+            data = {} if missing else json.loads(path.read_text("utf-8"))
+            events = dict(data.get("hooks", {}))
+            have = [str(line.get("command", "")) for groups in events.values() for g in groups for line in g.get("hooks", [g])]
+        except (OSError, ValueError, TypeError, AttributeError):
+            continue  # left for a person to mend; status and update call the seat bare
+        if manifest:
+            add = [(event, group) for event, group in rows if group["hooks"][0]["command"] not in have]
+            for event, group in add:
+                events[event] = [*events.get(event, []), group]
+        else:
+            ours = [f"node '{home / KIT_HOOKS}/hooks/{name}.mjs'" for name in CODEX_WIRED]
+            add = [c for c in have if c in ours]
+            events = {e: kept for e, groups in events.items()
+                      if (kept := [g for g in groups if not any(line.get("command") in ours for line in g.get("hooks", [g]))])}
+        if not add:
+            continue
+        rel = path.relative_to(home).as_posix()
+        changed.append(rel)
+        if not write:
+            continue
+        if missing:
+            record = load_manifest(kit_root)
+            record["seeded"] = sorted({*record.get("seeded", []), rel})
+            write_json_atomic(kit_root / "manifest.json", record)
+        else:
+            backup = kit_root / f"backups/hooks-{utc_stamp()}" / rel
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(path.resolve(), backup)
+        target = path if missing else path.resolve()
+        fd, tmp = tempfile.mkstemp(dir=str(target.parent), prefix=".tmp-")
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps({**data, "hooks": events}, indent=2, ensure_ascii=False) + "\n")
+        if missing:
+            os.chmod(tmp, 0o600)
+        else:
+            shutil.copymode(target, tmp)
+        os.replace(tmp, target)
+    return changed
+
+
+def seat_hooks(home: Path) -> list[dict]:
+    """The overlay's own hooks for our Claude seats (`seat_hooks` in kit-seats.json): each {event, command, timeout, needs},
+    `needs` a file under home without which it is not wired."""
+    return [{**row, "command": row["command"].replace("{home}", str(home))}
+            for row in seat_rules().get("seat_hooks", []) if (home / row["needs"]).is_file()]
+
+
+def add_seat_hooks(events: dict, home: Path) -> dict:
+    """The seat's events with the overlay's hooks in them. A seat that already runs the file, however written, is left."""
+    out = dict(events)
+    for row in seat_hooks(home):
+        groups = out.get(row["event"], [])
+        if not any(Path(row["needs"]).name in str(line.get("command", "")) for g in groups for line in g.get("hooks", [g])):
+            line = {"type": "command", "command": row["command"], **({"timeout": row["timeout"]} if "timeout" in row else {})}
+            out[row["event"]] = [*groups, {"hooks": [line]}]
+    return out
+
+
+def bare_seats(home: Path, kit_root: Path, manifest: dict) -> list[str]:
+    """Kit-managed seats that would run none of the kit's hooks: Claude's, and Codex's without the wall."""
     bare = []
+    wall = [group["hooks"][0]["command"] for _, group in codex_rows(home, manifest)]
+    if wall:
+        bare = [path.relative_to(home).as_posix() for path in managed_codex_hooks(home, kit_root)
+                if not set(wall) <= set(commands_in(path))]
+    if not manifest.get("profiles", {}).get("claude", {}).get("events"):
+        return bare
     for path in managed_claude_settings(home, kit_root):
         try:
             events = json.loads(path.read_text("utf-8"))["hooks"].values()
@@ -1023,6 +1125,8 @@ def switch_on_hooks(home: Path, kit_root: Path, manifest: dict, write: bool = Tr
                 continue
         now = data.get(section) or {}
         events = merge_hooks(now, profiles.get(name, {}), files, home)
+        if name == "claude" and manifest and link in ours_to_seed:
+            events = add_seat_hooks(events, home)
         if missing and not events:
             continue
         new = {**data, section: events}
@@ -1050,7 +1154,7 @@ def switch_on_hooks(home: Path, kit_root: Path, manifest: dict, write: bool = Tr
         else:
             shutil.copymode(path, tmp)
         os.replace(tmp, path)
-    return list(changed.values())
+    return [*changed.values(), *wire_codex(home, kit_root, manifest, write, new_only)]
 
 
 def print_reports(reports: dict[str, list[str]]) -> None:
@@ -1232,9 +1336,10 @@ def cmd_uninstall(_args: argparse.Namespace, home: Path, kit_root: Path, _source
     restored = 0
     for rel in manifest.get("seeded", []):  # settings files the kit made; one that has since gained anything else stays
         data = read_json(home / rel)
+        ours = [KIT_HOOKS, *(Path(row["needs"]).name for row in seat_rules().get("seat_hooks", []))]
         lines = [line for groups in data.get("hooks", {}).values() for group in groups for line in group.get("hooks", [group])]
         if data and set(data) <= {"hooks", "env"} and set(data.get("env", {})) <= {MOD_DIRS} and all(
-                KIT_HOOKS in str(line.get("command", "")) for line in lines):
+                any(part in str(line.get("command", "")) for part in ours) for line in lines):
             (home / rel).unlink()
     command = home / COMMAND
     if command.is_symlink() and Path(os.readlink(command)) == kit_root / "current/bin/siso-seats":
