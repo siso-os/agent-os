@@ -139,7 +139,8 @@ class PinnedRelease(unittest.TestCase):
         os.environ["SISO_OVERLAY"] = str(self.src)
         self.addCleanup(os.environ.pop, "SISO_OVERLAY", None)
         fresh, empty, theirs = ".config/claude-fresh", ".config/claude-empty", ".config/claude-otherhouse"
-        for seat in (fresh, empty, theirs):
+        lock = ".config/claude-fresh.lock"  # a lock folder beside a seat: anything written in it stops its release
+        for seat in (fresh, empty, theirs, lock):
             (self.home / seat).mkdir(parents=True)
         (self.home / empty / "settings.json").write_text("{}")
         self.pin("v1")
@@ -150,6 +151,7 @@ class PinnedRelease(unittest.TestCase):
         self.assertTrue(self.wired(empty), done.stdout)
         self.assertFalse((self.home / theirs / "settings.json").exists())
         self.assertFalse((self.home / theirs / "CLAUDE.md").exists())
+        self.assertEqual(list((self.home / lock).iterdir()), [])
         self.assertEqual(self.seats("uninstall").returncode, 0)
         self.assertFalse((self.home / fresh / "settings.json").exists())
         self.assertTrue((self.home / empty / "settings.json").is_file())
