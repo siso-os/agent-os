@@ -61,7 +61,8 @@ class PinnedRelease(unittest.TestCase):
 
     def seats(self, *args):
         env = {**os.environ, "HOME": str(self.home)}
-        env.pop("SISO_OVERLAY", None)
+        if env.get("SISO_OVERLAY") != str(self.src):  # never the overlay of the machine the tests run on
+            env.pop("SISO_OVERLAY", None)
         return subprocess.run([sys.executable, str(SEATS), *args, "--home", str(self.home), "--source", str(self.src),
                                "--machine", "laptop"], capture_output=True, text=True, env=env, timeout=300,
                               cwd=self.dir)  # a throwaway folder: the recorded inputs must answer the same from here
@@ -69,7 +70,7 @@ class PinnedRelease(unittest.TestCase):
     def test_install_refuse_and_back(self):
         self.pin("v1")
         first = self.seats("install")
-        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         self.assertIn("agent-os v1", self.seats("version").stdout)
 
         self.pin("v2", broken="merge-guard.mjs")
@@ -128,6 +129,42 @@ class PinnedRelease(unittest.TestCase):
         self.assertEqual(lost.returncode, 1, lost.stdout)
         self.assertIn("not found from a login shell", lost.stdout)
         self.assertIn("current:  agent-os v2", self.seats("version").stdout)  # the hooks are fine, so they stay
+
+    def wired(self, seat):
+        path = self.home / seat / "settings.json"
+        return path.is_file() and "agent-hooks/0.1.0/hooks/merge-guard.mjs" in path.read_text()
+
+    def test_a_fresh_seat_of_ours_is_wired_and_no_other(self):
+        (self.src / "factory/overlay/kit-seats.json").write_text('{"forbidden": "otherhouse"}')
+        os.environ["SISO_OVERLAY"] = str(self.src)
+        self.addCleanup(os.environ.pop, "SISO_OVERLAY", None)
+        fresh, empty, theirs = ".config/claude-fresh", ".config/claude-empty", ".config/claude-otherhouse"
+        for seat in (fresh, empty, theirs):
+            (self.home / seat).mkdir(parents=True)
+        (self.home / empty / "settings.json").write_text("{}")
+        self.pin("v1")
+        self.assertEqual(self.seats("install").returncode, 0)
+        done = self.seats("update")  # what switches hooks on, every two minutes on a machine
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        self.assertTrue(self.wired(fresh), done.stdout)
+        self.assertTrue(self.wired(empty), done.stdout)
+        self.assertFalse((self.home / theirs / "settings.json").exists())
+        self.assertFalse((self.home / theirs / "CLAUDE.md").exists())
+        self.assertEqual(self.seats("uninstall").returncode, 0)
+        self.assertFalse((self.home / fresh / "settings.json").exists())
+        self.assertTrue((self.home / empty / "settings.json").is_file())
+
+    def test_a_managed_seat_with_no_hooks_is_an_error(self):
+        self.pin("v1")
+        self.assertEqual(self.seats("install").returncode, 0)
+        self.assertEqual(self.seats("update").returncode, 0)
+        self.assertEqual(self.seats("status").returncode, 0)
+        (self.home / ".claude/settings.json").write_text("not json")  # left as it is, so it runs nothing
+        for command in ("status", "update"):
+            said = self.seats(command)
+            self.assertEqual(said.returncode, 1, said.stdout)
+            self.assertIn("a managed seat with no hooks", said.stdout)
+        self.assertEqual((self.home / ".claude/settings.json").read_text(), "not json")
 
 
 if __name__ == "__main__":
