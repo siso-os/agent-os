@@ -4,18 +4,20 @@ import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 // This script's private values: NAME.json in SISO_OVERLAY (a folder or a checkout; 0, none or off: use none), or in this
-// checkout's factory/overlay. {} when there is no such file, an error when it cannot be read.
+// checkout's factory/overlay, or in the overlay folder of the release it was installed from. {} when there is no such
+// file, an error when it cannot be read.
 const ROOT = join(dirname(realpathSync(fileURLToPath(import.meta.url))), '..');
 function overlay(name) {
   const place = (process.env.SISO_OVERLAY ?? ROOT).trim();
   if (['', '0', 'none', 'off', 'false', '/dev/null'].includes(place.toLowerCase())) return {};
   const home = place.replace(/^~(?=\/|$)/, homedir());
-  const file = [home, join(home, 'factory/overlay')].map(d => join(d, `${name}.json`)).find(f => existsSync(f));
+  const places = [home, join(home, 'factory/overlay'), ...(process.env.SISO_OVERLAY === undefined ? [join(ROOT, '..', 'overlay')] : [])];
+  const file = places.map(d => join(d, `${name}.json`)).find(f => existsSync(f));
   if (!file) return {};
   try { return JSON.parse(readFileSync(file, 'utf8')); } catch (e) { throw new Error(`${file} is not valid JSON: ${e.message}`); }
 }
@@ -211,12 +213,38 @@ async function probeFleet(candidates, project) {
   return probes;
 }
 
+// A test runner called by name, or through npx or bunx, and what follows it.
+function testRun(argv) {
+  const rest = JS_EXEC_WRAPPERS.has(argv[0]) ? argv.slice(1).filter(a => a !== '--no-install' && a !== '--yes' && a !== '-y') : argv;
+  return ['jest', 'pytest', 'vitest'].includes(rest[0]) ? { runner: rest[0], args: rest.slice(1) } : null;
+}
+
+// A path the other machine will have too: relative, inside this repo, and tracked. `file::test` names the file.
+function sentAlong(arg) {
+  const path = arg.split('::')[0];
+  if (!path || isAbsolute(path)) return false;
+  const git = (...args) => execFileSync('git', args, { timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'], env: NONINTERACTIVE_ENV }).toString();
+  try {
+    const root = realpathSync(git('rev-parse', '--show-toplevel').trimEnd());
+    if (relative(root, resolvePath(realpathSync(process.cwd()), path)).startsWith('..')) return false;
+    git('ls-files', '--error-unmatch', '--', path);
+    return true;
+  } catch { return false; }
+}
+
+function whyNotHeavy(argv) {
+  if (process.env.SISO_REMOTE_HEAVY === '0') return 'SISO_REMOTE_HEAVY=0';
+  const test = testRun(argv);
+  const stray = test?.args.find(a => !a.startsWith('-') && a !== 'run' && !sentAlong(a));
+  if (stray) return `'${stray}' is not a tracked path inside this repo`;
+  return 'not a build or test run that heavy sends away (watch, help, version and verbose flags stay too)';
+}
+
 function heavy(argv) {
   if (argv.some(a => /^(?:--(?:watch\w*|ui|interactive|inspect\S*|pdb|debug|help|version)|-[wi])(?:=|$)/i.test(a))) return false;
   if (argv.some(a => /[\r\n]|(?:password|secret|token|api-key)(?:=|$)/i.test(a))) return false;
-  if (['jest', 'pytest', 'vitest'].includes(argv[0])) {
-    return argv.slice(1).every(a => a.startsWith('-') || a === 'run') && (argv[0] !== 'vitest' || argv.includes('run'));
-  }
+  const test = testRun(argv);
+  if (test) return (test.runner !== 'vitest' || test.args.includes('run')) && test.args.every(a => a.startsWith('-') || a === 'run' || sentAlong(a));
   if (argv[0] === 'node') return argv[1] === '--test' && argv.length === 2;
   return isHeavyCommand(argv.map(quote).join(' '));
 }
@@ -229,14 +257,19 @@ function workspace() {
   const prefix = git('rev-parse', '--show-prefix').trimEnd();
   const head = git('rev-parse', '--verify', 'HEAD').trim();
   const origin = git('remote', 'get-url', 'origin').trim();
-  const project = basename(origin, '.git');
-  const { never_send: fence } = overlay('bin-siso-remote-offload');  // checkouts whose source must stay on this machine
-  if (!/^[\w-][\w.-]*$/.test(project) || (fence && new RegExp(fence, 'i').test(root + '/' + origin))) return null;
+  const named = basename(origin, '.git');
+  // never_send: checkouts whose source must stay on this machine. folders: a repo whose ~/Projects folder has another name.
+  const { never_send: fence, folders = {} } = overlay('bin-siso-remote-offload');
+  if (fence && new RegExp(fence, 'i').test(root + '/' + origin)) return { why: 'this repo is on the never-send list' };
+  const project = folders[named] ?? named;
+  if (!/^[\w-][\w.-]*$/.test(project)) return { why: `'${project}' cannot be a folder name` };
   const diff = ['diff', '--no-relative', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color'];
   const paths = git(...diff, '--name-only', '-z', head, '--', ':/').split('\0');
   // Untracked source would silently change the build. Ignored files never enter the patch.
-  if (git('ls-files', '-z', '--others', '--exclude-standard', '--', ':/')
-    || paths.some(p => /(^|\/)(\.env(?:\.|$)|\.credentials|\.ssh|\.npmrc|secrets?\b|.*\.(?:pem|key|p12)$)/i.test(p))) return null;
+  if (git('ls-files', '-z', '--others', '--exclude-standard', '--', ':/')) return { why: 'there are untracked files, which would not be sent (git add them)' };
+  if (paths.some(p => /(^|\/)(\.env(?:\.|$)|\.credentials|\.ssh|\.npmrc|secrets?\b|.*\.(?:pem|key|p12)$)/i.test(p))) {
+    return { why: 'a changed file looks like a key or a secret' };
+  }
   const patch = raw(...diff, '--binary', head, '--', ':/');
   return { project, prefix, head, patch };
 }
@@ -244,7 +277,7 @@ function workspace() {
 function local(argv, reason) {
   // Runs in the caller's own scope on purpose: that keeps the agent's per-scope memory domain and its low CPU/IO weight.
   // A shared batch slice would pool every agent's fallback into one small no-swap memory budget.
-  if (reason) console.error('siso-remote-offload: ' + reason + ', running locally');
+  console.error('siso-remote-offload: runs on this laptop: ' + reason);
   const child = spawn(argv[0], argv.slice(1), { stdio: 'inherit', env: NONINTERACTIVE_ENV });
   child.on('error', () => { process.exitCode = 127; });
   child.on('close', code => { process.exitCode = code ?? process.exitCode ?? 1; });
@@ -331,10 +364,10 @@ async function main() {
     }));
   }
 
-  if (!eligible) return local(argv);
+  if (!eligible) return local(argv, whyNotHeavy(argv));
   let snapshot;
-  try { snapshot = workspace(); } catch { return local(argv, 'no compatible Git workspace'); }
-  if (!snapshot) return local(argv, 'workspace excluded or incomplete');
+  try { snapshot = workspace(); } catch { return local(argv, 'no Git repo with an origin here'); }
+  if (snapshot.why) return local(argv, snapshot.why);
 
   let targetHost = hostArg;
   if (hostArg === 'auto') {

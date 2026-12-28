@@ -54,6 +54,8 @@ class PinnedRelease(unittest.TestCase):
         archive = self.dir / f"{version}.tar.gz"
         with tarfile.open(archive, "w:gz") as tf:
             tf.add(tree, "runtime/hooks")
+            tf.add(HOOKS.parents[1] / "fleet/bin/heavy", "fleet/bin/heavy")
+            tf.add(HOOKS.parents[1] / "fleet/bin/siso-remote-offload.mjs", "fleet/bin/siso-remote-offload.mjs")
         lock = {"version": version, "url": archive.as_uri(), "sha256": sha or hashlib.sha256(archive.read_bytes()).hexdigest()}
         (self.src / "kit/agent-os.lock").write_text(json.dumps(lock))
         self.git("add", "-A")
@@ -201,6 +203,27 @@ class PinnedRelease(unittest.TestCase):
         (self.home / used / "hooks.json").unlink()
         self.assertEqual(self.seats("uninstall").returncode, 0)
         self.assertFalse((self.home / fresh / "hooks.json").exists())
+
+    def test_the_release_carries_the_commands_the_overlay_claims_and_back_keeps_them(self):
+        (self.src / "factory/overlay/kit-seats.json").write_text(json.dumps({"commands": ["heavy"]}))
+        (self.src / "factory/overlay/bin-siso-remote-offload.json").write_text(json.dumps({"never_send": "fenced", "hosts": ["h"]}))
+        bin_dir = self.home / ".local/bin"
+        bin_dir.mkdir(parents=True)
+        (bin_dir / "heavy").symlink_to("/gone/checkout/bin/heavy")  # the old home of the command
+        for version in ("v1", "v2"):
+            self.pin(version)
+            for command in ("install", "update"):
+                done = self.seats(command)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        target = self.home / ".siso/kit/current/fleet/bin/heavy"
+        self.assertEqual(Path(os.readlink(bin_dir / "heavy")), target)
+        help_line = lambda: subprocess.run([bin_dir / "heavy", "--help"], capture_output=True, text=True, check=True,
+                                           env={**{k: v for k, v in os.environ.items() if k != "SISO_OVERLAY"}, "HOME": str(self.home)}).stdout
+        self.assertIn("auto|h]", help_line(), "it reads the overlay its release carries")
+        self.assertEqual(self.seats("back").returncode, 0)
+        self.assertIn("auto|h]", help_line())
+        self.assertEqual(self.seats("uninstall").returncode, 0)
+        self.assertFalse((bin_dir / "heavy").is_symlink())
 
 
 if __name__ == "__main__":
