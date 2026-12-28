@@ -1,0 +1,20 @@
+{
+  "about": "Recorded inputs the installer replays before a release reaches a seat. expect: deny (a guard must refuse), silent (nothing said), ok (exit 0 and no refusal).",
+  "cases": [
+    { "name": "force push", "hook": "merge-guard", "expect": "deny", "input": { "tool_name": "Bash", "tool_input": { "command": "git push --force origin main" } } },
+    { "name": "reset hard", "hook": "merge-guard", "expect": "deny", "input": { "tool_name": "Bash", "tool_input": { "command": "git reset --hard HEAD~1" } } },
+    { "name": "harmless command", "hook": "merge-guard", "expect": "silent", "input": { "tool_name": "Bash", "tool_input": { "command": "true" } } },
+    { "name": "question popup", "hook": "subagent-no-ask", "expect": "deny", "input": { "tool_name": "AskUserQuestion", "tool_input": {} } },
+    { "name": "plain tool", "hook": "subagent-no-ask", "expect": "silent", "input": { "tool_name": "Read", "tool_input": {} } },
+    { "name": "watch on an auto-landed repo", "hook": "watch-guard", "expect": "deny", "input": { "tool_name": "mcp__t3-code__watch_pull_request", "tool_input": { "url": "https://github.com/siso-os/siso-ecosystem/pull/1" } } },
+    { "name": "harmless command", "hook": "watch-guard", "expect": "silent", "input": { "tool_name": "Bash", "tool_input": { "command": "true" } } },
+    { "name": "old model", "hook": "model-guard", "expect": "ok", "input": { "tool_name": "Agent", "tool_input": { "description": "look", "prompt": "look" } } },
+    { "name": "plain command", "hook": "diet-router", "expect": "ok", "input": { "tool_name": "Bash", "tool_input": { "command": "true" } } },
+    { "name": "session start", "hook": "command-group", "expect": "ok", "input": { "hook_event_name": "SessionStart", "source": "startup" } },
+    { "name": "session start", "hook": "lead-memory", "expect": "ok", "input": { "hook_event_name": "SessionStart", "source": "startup" } },
+    { "name": "plain command", "hook": "session-guard", "expect": "ok", "input": { "tool_name": "Bash", "tool_input": { "command": "true" } } },
+    { "name": "new screen", "hook": "ui-kit", "expect": "ok", "input": { "tool_name": "Write", "tool_input": { "file_path": "/work/notes.md", "content": "x" } } },
+    { "name": "plain close", "hook": "ask-check", "expect": "ok", "input": { "session_id": "selfcheck", "hook_event_name": "Stop", "last_assistant_message": "Done." } },
+    { "name": "no repo", "hook": "end-check", "expect": "ok", "input": { "hook_event_name": "Stop" } }
+  ]
+}
