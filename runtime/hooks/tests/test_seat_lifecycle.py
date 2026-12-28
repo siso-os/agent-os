@@ -164,6 +164,9 @@ class SisoSeatsTests(unittest.TestCase):
         self.tmp = Path(tempfile.mkdtemp(prefix="test-siso-seats-")).resolve()
         self.home = self.tmp / "home"
         self.home.mkdir()
+        # The installer checks a fresh login shell. CI hosts need not put user commands on PATH.
+        for profile in (".profile", ".zprofile"):
+            (self.home / profile).write_text('PATH="$HOME/.local/bin:$PATH"\n')
         self.sha1 = self._tmpl_sha1
         self.checkout = self._tmpl_checkout  # shared, until a test changes it
 
@@ -239,6 +242,20 @@ class SisoSeatsTests(unittest.TestCase):
         if check and r.returncode != 0:
             raise AssertionError(f"seats failed ({r.returncode}): {argv}\nSTDOUT:\n{r.stdout}\nSTDERR:\n{r.stderr}")
         return r
+
+    def test_missing_login_profile_leaves_the_installed_command_off_path(self):
+        # Start Bash with a system-only PATH even where /etc/profile already adds ~/.local/bin.
+        (self.home / ".bash_profile").write_text(
+            'PATH=/usr/bin:/bin\nif [ -f "$HOME/.profile" ]; then . "$HOME/.profile"; fi\n'
+        )
+        user = SimpleNamespace(pw_name="test", pw_shell="/bin/bash")
+        with patch.object(_SEATS.pwd, "getpwuid", return_value=user):
+            self.seats("install", check=True)
+            (self.home / ".profile").unlink()
+            result = self.seats("status")
+        self.assertTrue((self.home / ".local/bin/siso-seats").is_file())
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("not found from a login shell", result.stdout)
 
     def test_sizes_shows_each_models_file_now_and_before_the_kit(self):
         old = self.home / ".codex/AGENTS.md"
