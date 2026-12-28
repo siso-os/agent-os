@@ -9,6 +9,7 @@
     "token-lifetime": "bin/token-lifetime.mjs"
   },
   "scripts": {
+    "pretest": "for module in src/*.mjs bin/*.mjs tests/*.mjs; do node --check \"$module\" || exit 1; done",
     "test": "node --test tests/*.test.mjs"
   },
   "engines": {
