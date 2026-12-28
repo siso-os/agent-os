@@ -1179,6 +1179,10 @@ def cmd_uninstall(_args: argparse.Namespace, home: Path, kit_root: Path, _source
     command = home / COMMAND
     if command.is_symlink() and Path(os.readlink(command)) == kit_root / "current/bin/siso-seats":
         command.unlink()
+        for parent in command.parents:
+            if parent == home or any(parent.iterdir()):
+                break
+            parent.rmdir()
     for rel, rec in reversed(list(manifest.get("entries", {}).items())):
         dst = home / rel
         if dst.is_symlink() and (str(kit_root) in os.readlink(dst) or rec.get("kind") == "external-link"):
