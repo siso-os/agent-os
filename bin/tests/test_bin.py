@@ -25,6 +25,7 @@ check, agent_os, emit_facts = load('check-repo.py'), load('agent-os'), load('emi
 SHA = 'a' * 40
 GOOD = {
     'site-facts.json': '{}', 'ECOSYSTEM.json': '{}',
+    'bedrock-ci.json': '{}', 'wiring-gate.config.json': '{}',
     'README.md': '', 'AGENTS.md': '', 'LICENSE': 'MIT', 'layers.json': (REPO / 'layers.json').read_text(),
     'SOURCES.json': json.dumps({
         'sources': [{'name': 'f', 'path': 'fleet', 'commit': SHA, 'date': '2026-12-26', 'license': 'MIT'},
@@ -57,8 +58,8 @@ class CheckRepo(unittest.TestCase):
     def test_a_sound_repo_has_no_problems(self):
         self.assertEqual(self.found(), [])
 
-    def test_both_generated_json_files_are_required(self):
-        for name in ('site-facts.json', 'ECOSYSTEM.json'):
+    def test_generated_files_and_ci_contracts_are_required(self):
+        for name in ('site-facts.json', 'ECOSYSTEM.json', 'bedrock-ci.json', 'wiring-gate.config.json'):
             self.assertCaught({name: None}, 'layout')
 
     def test_layout(self):

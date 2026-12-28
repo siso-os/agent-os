@@ -80,6 +80,8 @@ bin/ship --help                                   # submit a change and leave
 | Re-sent context | 95.7% of raw input tokens in the same study | `bin/siso site --native --json` |
 | Layout, single copies, no private data | must pass | `python3 bin/check-repo.py` |
 
+Run `python3 -B -m unittest discover -s work/evals/tests` to [verify the 40-job harness offline](work/evals/README.md#offline-verification). CI uses synthetic results and makes no model calls.
+
 ## The knowledge behind this
 
 <!-- holdings:start -->

@@ -5,8 +5,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import score  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+from runtime.outcomes import receipt  # noqa: E402
+from work.evals import scar_compiler, score  # noqa: E402
 
 CONTRACT = json.loads((score.HERE / 'contract.json').read_text(encoding='utf-8'))
 LIVE_JOBS = score.rows(score.HERE / CONTRACT['jobs_file'])
@@ -49,6 +50,16 @@ class Score(unittest.TestCase):
     def verdict(self, results, jobs=JOBS, *, check_object=None):
         return score.judge(CONTRACT, jobs, results, check_object=check_object)['verdict']
 
+    def run_cli(self, results=None):
+        with tempfile.TemporaryDirectory() as folder:
+            args = [sys.executable, str(score.HERE / 'score.py')]
+            if results is not None:
+                fixture = Path(folder) / 'mock.jsonl'
+                fixture.write_text(''.join(json.dumps(row) + '\n' for row in results), encoding='utf-8')
+                args.append(fixture.name)
+            proc = subprocess.run(args, cwd=folder, capture_output=True, text=True)
+            return proc.returncode, json.loads(proc.stdout)
+
     def test_the_contract_is_the_one_we_agreed(self):
         self.assertEqual((CONTRACT['jobs'], CONTRACT['min_improvement'], set(CONTRACT['arms'])), (40, 0.20, {'ours', 'stock'}))
         self.assertEqual(CONTRACT['status'], 'not_run')
@@ -81,19 +92,48 @@ class Score(unittest.TestCase):
         self.assertEqual(res['suite_id'], SUITE_ID)
         self.assertEqual(res['gaps'], [])
 
-    def test_cli_from_an_unrelated_directory_with_offline_fixture(self):
+    def test_planted_failure_on_frozen_job_loses_even_at_one_tenth_the_cost(self):
+        # Exercise the cheap-failure scar with synthetic pairs and a disposable OutcomeReceipt ledger.
+        pairs = make_run(ours=1.0, stock=10.0, jobs=LIVE_JOBS)
+        self.assertEqual(self.verdict(pairs, jobs=LIVE_JOBS), 'BEATS_STOCK')
+        failed = next(row for row in pairs if row['job'] == 'agent-os-10' and row['arm'] == 'ours')
         with tempfile.TemporaryDirectory() as folder:
-            def run(*args):
-                proc = subprocess.run([sys.executable, str(score.HERE / 'score.py'), *args],
-                                      cwd=folder, capture_output=True, text=True)
-                return proc.returncode, json.loads(proc.stdout)
+            ledger = Path(folder) / 'offline.jsonl'
+            receipt.record(ledger, {
+                'schema': 'siso.outcome-receipt/1', 'receipt_id': 'offline-failure',
+                'timestamp': '2026-01-01T00:00:00Z', 'pillar': 'agent-os', 'target_id': failed['job'],
+                'release_sha': failed['base_sha'], 'signal_class': 'quality', 'cause_id': None,
+                'attribution_granularity': 1, 'outcome': 'fail', 'detail': 'synthetic',
+            })
+            with ledger.open('rb') as stream:
+                evidence = receipt.read_ledger(stream)
+        target, = receipt.summarize(evidence.values(), declared_attribution_class=1)['targets']
+        self.assertEqual((target['target_id'], target['failures'], target['rank_delta']), (failed['job'], 1, -1))
+        failed['passed'] = evidence['offline-failure']['outcome'] == 'pass'
+        code, result = self.run_cli(pairs)
+        self.assertEqual(result['verdict'], 'DOES_NOT_BEAT_STOCK')
+        self.assertEqual(code, 1)
+        self.assertEqual(result['jobs_completed'], 40)
+        self.assertEqual(result['arms']['stock']['passed'], 40)
+        self.assertEqual(result['arms']['ours']['passed'], 39)
+        self.assertEqual(result['arms']['ours']['cost_per_passed_job'], 40 / 39)
 
-            code, empty = run()
-            self.assertEqual((code, empty['verdict'], empty['jobs_completed']), (1, 'UNPROVEN', 0))
-            fixture = Path(folder) / 'mock.jsonl'
-            fixture.write_text(''.join(json.dumps(row) + '\n' for row in make_run(jobs=LIVE_JOBS)))
-            code, paired = run(fixture.name)
-            self.assertEqual((code, paired['jobs_completed'], paired['gaps']), (0, 40, []))
+    def test_changed_scar_invalidates_previously_winning_pairs(self):
+        pairs = make_run(jobs=LIVE_JOBS)
+        scars = json.loads((score.HERE / 'scars.json').read_text(encoding='utf-8'))
+        scar = next(row for row in scars['scars'] if row['id'] == 'agent-os-10')
+        scar['hidden_test_spec'] += ' Require an extra check.'
+        changed = scar_compiler.compile_scars(scars)
+        result = score.judge(CONTRACT, changed, pairs)
+        self.assertEqual(result['verdict'], 'UNPROVEN')
+        self.assertEqual(result['jobs_completed'], 39)
+        self.assertIn('agent-os-10: test_bundle_sha256 does not match frozen hidden tests', result['gaps'])
+
+    def test_cli_from_an_unrelated_directory_with_offline_fixture(self):
+        code, empty = self.run_cli()
+        self.assertEqual((code, empty['verdict'], empty['jobs_completed']), (1, 'UNPROVEN', 0))
+        code, paired = self.run_cli(make_run(jobs=LIVE_JOBS))
+        self.assertEqual((code, paired['jobs_completed'], paired['gaps']), (0, 40, []))
 
     def test_planted_missing_object_fails_to_unproven(self):
         full = make_run(jobs=LIVE_JOBS)

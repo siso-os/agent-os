@@ -1,0 +1,18 @@
+{
+  "schema": "siso.bedrock-ci/1",
+  "checks": [
+    { "name": "frozen-jobs", "cmd": ["python3", "-B", "work/evals/scar_compiler.py", "--verify"] },
+    { "name": "offline-evals", "cmd": ["python3", "-B", "-m", "unittest", "work/evals/tests/test_score.py", "work/evals/tests/test_scar_compiler.py"] }
+  ],
+  "clocks": {
+    "edit": ["frozen-jobs"],
+    "pr": ["frozen-jobs", "offline-evals"],
+    "trunk": ["frozen-jobs", "offline-evals"]
+  },
+  "runner": { "runsOn": "ubuntu-24.04", "cacheDir": "build", "pgPoolMode": "off" },
+  "gates": {
+    "static": true,
+    "wiring-gate": { "config": "wiring-gate.config.json" }
+  },
+  "cachePolicy": { "edit": "read-only", "pr": "read-only", "trunk": "read-only" }
+}
