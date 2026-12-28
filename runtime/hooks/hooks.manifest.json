@@ -68,6 +68,18 @@
       "description": "Continual learning (ported from Cursor's continual-learning plugin, MIT © Cursor): every N turns and minutes, ask for a memory update. Opt-in only; never wired into default profiles."
     },
     {
+      "id": "command-group",
+      "profile": "fleet",
+      "file": "hooks/command-group.mjs",
+      "description": "Restore Linux command memory isolation when Claude runs Bash with socket stdin and Bash skips BASH_ENV."
+    },
+    {
+      "id": "ui-kit",
+      "profile": "fleet",
+      "file": "hooks/ui-kit.mjs",
+      "description": "Claude, Codex and Antigravity (--agy) PreToolUse. On T3 html_render and html_preview: a page that brings no look of its own gets the SISO kit's chat look (siso packages/ui/kit/chat) laid under it as a CSS layer, our colours in place of T3's stock ones, and the lion at its foot; the first bare page of a chat also gets one line naming `siso uihub chat`. On a new file (Write, apply_patch, write_file): the first screen of a chat gets one line naming what to start from. A page with its own background, with the kit in it, or marked data-siso-off is left alone. Never denies; no kit on the machine, or anything broken, is silence. SISO_UI_KIT=0 turns it off."
+    },
+    {
       "id": "lead-memory",
       "profile": "fleet",
       "file": "hooks/lead-memory.mjs",
@@ -197,7 +209,8 @@
         "mods": ["mods/siso-warm"],
         "events": {
           "SessionStart": [
-            { "hook": "lead-memory", "matcher": "^(startup|resume|clear|compact)$", "timeout": 10 }
+            { "hook": "command-group", "matcher": "^(startup|resume|clear|compact)$", "timeout": 5 },
+              { "hook": "lead-memory", "matcher": "^(startup|resume|clear|compact)$", "timeout": 10 }
           ],
           "PreToolUse": [
             { "hook": "diet-router", "matcher": "^(Bash|Read|Grep)$", "timeout": 5 },
@@ -207,7 +220,8 @@
             { "hook": "subagent-no-ask", "matcher": "^(mcp__.+__)?(AskUserQuestion|ask_question|ask_user_question|request_user_input(_async)?|request_permissions|request_secret|tool_call|call_mcp_tool)$", "timeout": 5 },
             { "hook": "watch-guard", "matcher": "^(mcp__.+__)?(watch_pull_request|tool_call|call_mcp_tool)$", "timeout": 5 },
             { "hook": "watch-guard", "matcher": "^Bash$", "if": "Bash(*watch*)", "timeout": 5 },
-            { "hook": "session-guard", "matcher": "^Bash$", "timeout": 5 }
+            { "hook": "session-guard", "matcher": "^Bash$", "timeout": 5 },
+              { "hook": "ui-kit", "matcher": "^(Write|mcp__t3[-_]code__html_(render|preview))$", "timeout": 5 }
           ],
           "Stop": [
             { "hook": "ask-check", "timeout": 10 }
@@ -223,7 +237,8 @@
           "PreToolUse": [
             { "hook": "diet-router", "matcher": "^(Bash|exec_command)$", "args": ["--no-spill"], "timeout": 5 },
             { "hook": "subagent-no-ask", "matcher": "^(mcp__.+__)?(AskUserQuestion|ask_question|ask_user_question|request_user_input(_async)?|request_permissions|request_secret|tool_call|call_mcp_tool)$", "timeout": 5 },
-            { "hook": "watch-guard", "matcher": "^(Bash|exec_command|(mcp__.+__)?(watch_pull_request|tool_call|call_mcp_tool))$", "timeout": 5 }
+            { "hook": "watch-guard", "matcher": "^(Bash|exec_command|(mcp__.+__)?(watch_pull_request|tool_call|call_mcp_tool))$", "timeout": 5 },
+              { "hook": "ui-kit", "matcher": "^(apply_patch|(mcp__.+__)?(html_render|html_preview))$", "timeout": 5 }
           ],
           "Stop": [
             { "hook": "end-check", "timeout": 300 }
@@ -247,7 +262,8 @@
             { "hook": "diet-router", "matcher": "run_command|read_file|view_file", "args": ["--agy"], "timeout": 5 },
             { "hook": "subagent-no-ask", "matcher": "ask_question|ask_user_question|request_secret|request_user_input(_async)?|request_permissions|AskUserQuestion|tool_call|call_mcp_tool|mcp_tool", "args": ["--agy"], "timeout": 5 },
             { "hook": "model-guard", "matcher": "delegate_task|create_threads|t3_thread_launch|t3_thread_configure|t3_project_create|t3_project_update|tool_call|call_mcp_tool|mcp_tool|run_command", "args": ["--agy"], "timeout": 10 },
-            { "hook": "watch-guard", "matcher": "watch_pull_request|run_command|tool_call|call_mcp_tool|mcp_tool", "args": ["--agy"], "timeout": 5 }
+            { "hook": "watch-guard", "matcher": "watch_pull_request|run_command|tool_call|call_mcp_tool|mcp_tool", "args": ["--agy"], "timeout": 5 },
+              { "hook": "ui-kit", "matcher": "html_render|html_preview|tool_call|call_mcp_tool|mcp_tool|write_file|write_to_file", "args": ["--agy"], "timeout": 5 }
           ],
           "Stop": [
             { "hook": "ask-check", "args": ["--agy"], "timeout": 10 },

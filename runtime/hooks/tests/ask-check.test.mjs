@@ -33,13 +33,24 @@ test('real closes that asked for what could be undone are found', () => {
     '**Your call:** the 8 GiB machine or the 16 GiB one. I would take 16.',
     `#854 is green. It waits for ${overlay('kit-hooks').ask?.owner ?? 'Alice'}'s yes in the morning.`,
     'Tell me which of those you want me to execute right now.',
-    'It is ready. Reply **"go P0+P1"** and I port both.'
+    'It is ready. Reply **"go P0+P1"** and I port both.',
+    '**Recommended next move (£0 spend):** Say go and I’ll ship three immediate fixes in parallel:',
+    "Say go and I'll ship locks **#1–#3** right now — all with zero extra GCP spend.",
+    "Say yes and I'll build the DEV prototype now.",
+    'Acme LIVE stays frozen.\n\nWant me to merge the DEV PR?',
+    'Want me to fix the Go Live button on DEV?',
+    'Want me to fix the login screen bug on DEV?',
+    'May I proceed with the Money & Payroll DEV refactor?',
+    'Pick A or B for the local layout.',
+    'Give me the green light and I will ship the DEV fix.',
+    'I can ship that next if you want.'
   ]) assert.ok(needlessAsk(text), text);
 });
 
 test('what is his alone, a plain report, and a question inside the work pass', () => {
   for (const text of [
     'GitHub Team would close that gap. It costs $4 a month, so it is your call.',
+    'The two GCP checks cost $0.04. Say go if you want me to run them.',
     'The reply to Sam is drafted. Say "send it" and I will send it to him on WhatsApp.',
     'Turning the strict gate on for LIVE needs your go-ahead.',
     'Shall I delete the only copy on the old disk for good?',
@@ -47,6 +58,8 @@ test('what is his alone, a plain report, and a question inside the work pass', (
     'Merged as `ae669c0`, on DEV since 04:10Z. Undo: revert that commit.',
     'The answer `want me to merge it?` is logged as `waiting on you` in 6 rows.',
     'Of 22 cases 16 say `still open`, and the live reply `3EB0` made a real row.',
+    'Top phrases across 5,416 turns: *"say yes"* (51), *"want me to"* (39), *"say go"* (27), *"shall I"* (13).',
+    'The audit caught an agent ending with "Say go and I will ship" and exiting.',
     'He wrote "should I merge the four of them now?" and the owner answered in the thread.',
     'I asked myself whether we should cache it, measured, and it is not worth it. Done.',
     '```\nWant me to continue?\n```\nThat prompt is gone from the installer.',

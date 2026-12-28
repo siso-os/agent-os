@@ -12,6 +12,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { additionalContext, ownerName, readPayload, safeId, stateRoot, teamMembers, writeJsonAtomic } from './lib/common.mjs';
+import { overlay } from './lib/overlay.mjs';
 
 // 10 KB each (SA-19): one house's OBJECTIVES.md is 13.5 KB and another's memory file ran past 7 KB, so the old 5000/7000 cut
 // walls and decisions mid-sentence and said nothing about what went. Past the cap the cut is at a `##` heading and the
@@ -215,6 +216,31 @@ function readJson(path) {
   try { return JSON.parse(readFileSync(path, 'utf8')); } catch { return null; }
 }
 
+const QUOTA_HINT_REPEAT_MS = 30 * 60 * 1000;
+
+// Who is told of quota about to expire is private: "quota_hint" in the overlay's kit-hooks.json. Without it, nobody is.
+function wantsQuotaHint(lead, member) {
+  let rule;
+  try { rule = overlay('kit-hooks').quota_hint; } catch { return false; }
+  if (!rule) return false;
+  const label = lead ? String(lead.house || '').trim() : member ? `${member.file || ''} ${member.domain || ''}` : '';
+  const yes = lead ? rule.lead_house : rule.member;
+  return Boolean(label && yes && new RegExp(yes, 'i').test(label) && !(rule.never && new RegExp(rule.never, 'i').test(label)));
+}
+
+function ambientQuotaHint(lead, member) {
+  if (process.env.SISO_QUOTA_HINT === '0') return null;
+  if (!wantsQuotaHint(lead, member)) return null;
+  const file = expand(process.env.SISO_AMBIENT_QUOTA_FILE) || join(home, '.local', 'state', 'siso-plans', 'ambient-hint.json');
+  const data = readJson(file);
+  if (!data || data.schema !== 'siso.ambient-quota-hint/1' || typeof data.hint !== 'string') return null;
+  const hint = data.hint.trim();
+  if (!hint) return null;
+  const exp = Date.parse(String(data.expires_at || ''));
+  if (!Number.isFinite(exp) || exp <= Date.now()) return null;
+  return hint.slice(0, 420);
+}
+
 function emitAgy(text) {
   process.stdout.write(JSON.stringify(text ? { injectSteps: [{ systemMessage: { systemMessage: text } }] } : {}));
 }
@@ -245,6 +271,7 @@ function main() {
     const out = lead?.wakeHeaderCmd ? wakeHeader(lead.wakeHeaderCmd, payload.cwd) : null;
     return out ? `## Live Wake Header\n${out}` : null;
   };
+  const quotaHint = ambientQuotaHint(lead, member);
 
   if (isAgy) {
     // Full bundle on SessionStart, a new conversation, a reset (0 steps) or a compaction (fewer steps than last turn);
@@ -261,17 +288,25 @@ function main() {
     else if (steps === 0) source = 'reset';
     else if (steps < priorSteps) source = 'compact';
     else full = false;
+    const nowMs = Date.now();
+    const lastHintAt = Number(prior?.lastQuotaHintAtMs) || 0;
+    const includeHint = Boolean(quotaHint) && (full || nowMs - lastHintAt >= QUOTA_HINT_REPEAT_MS);
     try {
       writeJsonAtomic(statePath, { conversationId, lastInitialNumSteps: Number.isFinite(steps) ? steps : (Number.isFinite(priorSteps) ? priorSteps : 0),
-        lastFullInjectAtMs: full ? Date.now() : (prior?.lastFullInjectAtMs ?? null) });
+        lastFullInjectAtMs: full ? nowMs : (prior?.lastFullInjectAtMs ?? null),
+        lastQuotaHintAtMs: includeHint ? nowMs : (prior?.lastQuotaHintAtMs ?? null) });
     } catch { /* state is best effort: fail open */ }
-    if (!full) return finish(wake());
+    if (!full) {
+      const turnParts = [wake(), includeHint ? `## Quota Tailwind\n${quotaHint}` : null].filter(Boolean);
+      return finish(turnParts.length ? turnParts.join('\n\n') : null);
+    }
+    return finish(bundle(lead, member, threadId, wake(), includeHint ? quotaHint : null));
   }
 
-  return finish(bundle(lead, member, threadId, wake()));
+  return finish(bundle(lead, member, threadId, wake(), quotaHint));
 }
 
-function bundle(lead, member, threadId, wakeText) {
+function bundle(lead, member, threadId, wakeText, quotaHint = null) {
   const parts = [];
   if (wakeText) parts.push(wakeText);
   // A lead on its compact charter sets skipObjectives: the house OBJECTIVES.md is quarantined and never re-injected.
@@ -287,6 +322,7 @@ function bundle(lead, member, threadId, wakeText) {
       + 'current as work moves (who has what, its state, the evidence), so your house lead and you read the record instead '
       + 'of transcripts. `bin/factory tasks` in ~/Projects/siso-os shows your record beside what your team is really doing.'
     );
+    if (quotaHint) parts.push(`## Quota Tailwind\n${quotaHint}`);
     const record = expand(lead.record);
     for (const path of [].concat(lead.memory || []).map(expand).filter(Boolean)) {
       if (record && path === record) {
@@ -322,6 +358,7 @@ function bundle(lead, member, threadId, wakeText) {
       + `Your domain: ${member.domain || '(see the table)'}.${head && head.thread !== threadId ? ` Your lead: ${head.thread}.` : ''} `
       + 'Your memory is your record, not this context: carry on from its open work and keep it current (state, evidence). '
       + `Only ${ownerName()} settles a member.`);
+    if (quotaHint) parts.push(`## Quota Tailwind\n${quotaHint}`);
     const got = member.record && existsSync(member.record) && read(member.record, MEMORY_CAP);
     parts.push(got ? `## Record: ${member.record} (written ${got.when})\n${got.text}`
       : `## Record: ${member.record || '(none named in the team table)'} is missing. Write it now: your goal in ${ownerName()}'s words, your open work as a table | # | Task | Who | Status | Evidence | Updated |.`);

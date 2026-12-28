@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -64,7 +65,10 @@ test('hooks.manifest.json registers watch-guard and model-guard across target ho
   assert.ok(manifest.profiles.fleet.antigravity.events.PreToolUse.some((e) => e.hook === 'model-guard'));
 });
 
-test('watch-guard blocks watch_pull_request and gh watch forms on auto-landed repos, never blocks safe commands', () => {
+test('watch-guard blocks watch_pull_request and gh watch forms on auto-landed repos, never blocks safe commands', (t) => {
+  const was = process.env.SISO_OVERLAY;
+  t.after(() => { if (was === undefined) delete process.env.SISO_OVERLAY; else process.env.SISO_OVERLAY = was; });
+  process.env.SISO_OVERLAY = fileURLToPath(new URL('./fixtures/overlay', import.meta.url));
   const autoRepos = [
     'example-org/siso-omarchy',
     'example-org/siso',
@@ -129,11 +133,11 @@ test('watch-guard blocks watch_pull_request and gh watch forms on auto-landed re
 
 test('watch-guard: a partner repo is auto-landed only where the private overlay says so, with its own way to land', () => {
   const watch = (repository, SISO_OVERLAY) => {
-    const { stdout } = run('hooks/watch-guard.mjs', { tool_name: 'mcp__t3-code__watch_pull_request', tool_input: { repository, number: 9 } }, [], SISO_OVERLAY === undefined ? {} : { SISO_OVERLAY });
+    const { stdout } = run('hooks/watch-guard.mjs', { tool_name: 'mcp__t3-code__watch_pull_request', tool_input: { repository, number: 9 } }, [], { SISO_OVERLAY: SISO_OVERLAY === undefined ? fileURLToPath(new URL('./fixtures/overlay', import.meta.url)) : SISO_OVERLAY });
     return stdout ? JSON.parse(stdout).hookSpecificOutput.permissionDecisionReason : null;
   };
   const dir = mkdtempSync(join(tmpdir(), 'siso-overlay-'));
-  writeFileSync(join(dir, 'kit-hooks.json'), JSON.stringify({ auto_landed: { 'acme/shop': 'let bin/shop-land do it' } }));
+  writeFileSync(join(dir, 'kit-hooks.json'), JSON.stringify({ auto_landed: { 'acme/shop': 'let bin/shop-land do it', 'example-org/siso': 'use bin/land' } }));
   assert.equal(watch('Acme/Shop', '0'), null);
   assert.match(watch('Acme/Shop', dir), /auto-landed repo acme\/shop\. .*let bin\/shop-land do it\.$/);
   assert.match(watch('shop', dir), /bin\/shop-land/, 'the bare name');

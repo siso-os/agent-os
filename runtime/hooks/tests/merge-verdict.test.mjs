@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { mark, verdict } from '../hooks/lib/merge-verdict.mjs';
 
-/** sha256 of the proved program's answers. Fleet integration tests also run the compiled Rattle binary on Linux x64. */
+/** sha256 of the proved program's answers. Where it runs (Linux x64) it is asked again; elsewhere the code is held to this. */
 const PROVED = 'feca319fb7f35a389b4cb629308c0146eb4a48ab193c4927f7f420dc984c1483';
+const KEPT = fileURLToPath(new URL('../../../proofs/merge-core/merge-linux-x64', import.meta.url));
 /** prove-core.sh puts programs with a planted mistake here: this file must then be red. */
-const PROGRAM = process.env.PROGRAM ?? null;
+const PROGRAM = process.env.PROGRAM ?? (process.platform === 'linux' && process.arch === 'x64' ? KEPT : null);
 const WORDS = ['go', 'failed', 'queue', 'wait'], STATES = [undefined, 'in_progress', 'success', 'skipped', 'neutral', 'cancelled', 'a new word'];
 const REQUIRED = [undefined, [], ['a'], ['d'], ['a', 'b'], [['a', 'b']], ['a', ['b', 'c']], [['a', 'd'], 'c'], ['a', 'b', 'c']];
 

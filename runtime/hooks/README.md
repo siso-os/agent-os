@@ -29,6 +29,8 @@ The installer writes versioned source under `~/.siso/agent-hooks/`, merges SISO-
 | `pending-stop` | `baseline` | Stops a turn ending while the session's own background command or PR is still open |
 | `advisor` | `baseline` | Opt-in pre-completion advisor consult after code edits |
 | `continual-learning` | `baseline` | Opt-in memory-update prompt (never wired into default profiles) |
+| `command-group` | `fleet` | Restores Linux command memory isolation for Claude Bash |
+| `ui-kit` | `fleet` | Lays our look under a bare T3 HTML page and names what to start a new screen from |
 | `lead-memory` | `fleet` | Injects standing-lead objectives, memory, and open task rows on session start/resume/compact |
 | `diet-router` | `fleet` | Routes Bash/Read/Grep through `siso-diet-hook` for output capping and symbol hints (fails open) |
 | `merge-guard` | `fleet` | Denies merges unless required checks passed on the head commit and enforces shell safety walls |

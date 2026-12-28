@@ -5,6 +5,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { checkStop } from './ask-check.mjs';
 import { overlay, OverlayError } from './lib/overlay.mjs';
 
 const agy = process.argv.includes('--agy');
@@ -12,7 +13,7 @@ const CODE = /\.(?:[cm]?[jt]sx?|py|json)$/i;
 // The check is the repo's own code, so it runs only for a clone of ours: our organisations, and "orgs" in the private overlay's
 // kit-hooks.json. A clone's remote is set by whoever cloned it.
 const REMOTE = /^(?:git@github\.com:|ssh:\/\/git@github\.com\/|https:\/\/(?:[^@/]+@)?github\.com\/)([\w.-]+)\//i;
-const ours = (remote) => ['example-org', 'siso-os', ...(overlay('kit-hooks').orgs ?? [])].includes(REMOTE.exec(remote)?.[1].toLowerCase());
+const ours = (remote) => ['siso-os', ...(overlay('kit-hooks').orgs ?? [])].includes(REMOTE.exec(remote)?.[1].toLowerCase());
 const budget = Number(process.env.SISO_STOP_VERIFY_TIMEOUT_MS) || 240_000;
 
 const git = (cwd, ...args) => {
@@ -41,7 +42,14 @@ function problem(payload) {
 }
 
 let reason = '';
-try { reason = problem(JSON.parse(readFileSync(0, 'utf8')) ?? {}); } catch (e) {
+try {
+  const payload = JSON.parse(readFileSync(0, 'utf8')) ?? {};
+  reason = problem(payload);
+  // Codex Stop runs end-check only (already trusted in config.toml); enforce ask-check here when repo verify is clean.
+  if (!reason && !agy && typeof payload.last_assistant_message === 'string') {
+    reason = checkStop(payload, { agy: false, host: 'codex' })?.reason ?? '';
+  }
+} catch (e) {
   if (e instanceof OverlayError) reason = `The repo's own check did not run: ${e.message}.`; // unreadable input ends the turn as usual
 }
 if (reason) console.log(JSON.stringify({ decision: agy ? 'continue' : 'block', reason }));
