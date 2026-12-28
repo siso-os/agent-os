@@ -197,7 +197,7 @@ class PinnedRelease(unittest.TestCase):
         (self.home / used / "hooks.json").write_text("not json")
         said = self.seats("status")
         self.assertEqual(said.returncode, 1, said.stdout)
-        self.assertIn("codex-used/hooks.json: a managed seat with no hooks", said.stdout)
+        self.assertIn("codex-used/hooks.json: a managed Codex seat without the force-push wall", said.stdout)
         (self.home / used / "hooks.json").unlink()
         self.assertEqual(self.seats("uninstall").returncode, 0)
         self.assertFalse((self.home / fresh / "hooks.json").exists())

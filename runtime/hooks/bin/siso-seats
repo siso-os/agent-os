@@ -684,7 +684,7 @@ def seat_checked(home: Path, kit_root: Path) -> int:
     """After an update, which is what switches hooks on: the command, and that no seat of ours is left with none."""
     failed = command_checked(home, kit_root)
     for rel in bare_seats(home, kit_root, read_manifest(kit_root / "current/hooks/hooks.manifest.json")):
-        print(f"FAIL: ~/{rel}: a managed seat with no hooks")
+        print(f"FAIL: ~/{rel}: {bare_word(rel)}")
         failed = 1
     return failed
 
@@ -1064,6 +1064,11 @@ def add_seat_hooks(events: dict, home: Path) -> dict:
             line = {"type": "command", "command": row["command"], **({"timeout": row["timeout"]} if "timeout" in row else {})}
             out[row["event"]] = [*groups, {"hooks": [line]}]
     return out
+
+
+def bare_word(rel: str) -> str:
+    codex = rel.endswith("hooks.json") and "codex" in rel
+    return "a managed Codex seat without the force-push wall" if codex else "a managed seat with no hooks"
 
 
 def bare_seats(home: Path, kit_root: Path, manifest: dict) -> list[str]:
@@ -1473,7 +1478,7 @@ def cmd_status(args: argparse.Namespace, home: Path, kit_root: Path, _source: st
                 print(f"DRIFT: ~/{rel} (expected -> {target})")
                 bad += 1
         for rel in bare_seats(home, kit_root, read_manifest(cur / "hooks/hooks.manifest.json")):
-            print(f"FAIL: ~/{rel}: a managed seat with no hooks")
+            print(f"FAIL: ~/{rel}: {bare_word(rel)}")
             bad += 1
         for rel in switch_on_hooks(home, kit_root, read_manifest(cur / "hooks/hooks.manifest.json"), write=False):
             print(f"DRIFT: ~/{rel} (hooks differ from the kit's; the next `siso-seats update` puts them right)")
