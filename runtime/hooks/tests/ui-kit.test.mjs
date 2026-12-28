@@ -96,9 +96,9 @@ test('Gemini and Codex are dressed too, in the shape each one sends', (t) => {  
   assert.equal(twice.overwrite.Arguments.name, 'html_render');
   assert.match(twice.overwrite.Arguments.arguments.html, /@layer siso/);
   assert.deepEqual(agy('call_mcp_tool', { ServerName: 't3-code', ToolName: 'orchestrator_capabilities', Arguments: {} }), {});
-  assert.deepEqual(agy('write_file', { Path: join(dir, 'a.tsx'), Content: 'x' }), {});
+  assert.deepEqual(agy('write_file', { Path: '/work/site/a.tsx', Content: 'x' }), {});
   assert.match(readFileSync(join(dir, 'siso-diet-agy-conv-1.txt'), 'utf8'), /siso uihub chat[\s\S]*A new screen/, 'both notes wait for the next turn');
-  assert.match(call('apply_patch', { command: `*** Begin Patch\n*** Add File: ${join(dir, 'b.tsx')}\n+x\n*** End Patch` }).additionalContext, /siso uihub start/);
+  assert.match(call('apply_patch', { command: `*** Begin Patch\n*** Add File: /work/site/b.tsx\n+x\n*** End Patch` }).additionalContext, /siso uihub start/);
 });
 
 test('no kit, a missing page, a page too long, or the switch: silence', (t) => {
