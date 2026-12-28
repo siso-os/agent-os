@@ -748,7 +748,7 @@ def discover_links(
         seats.append(path)
 
     for seat_dir in seats:
-        if not seat_dir.is_dir() or is_forbidden(seat_dir):
+        if not seat_dir.is_dir() or is_forbidden(seat_dir) or seat_dir.name.endswith(".lock"):  # a lock is not a seat
             continue
         rel_sd = seat_dir.relative_to(home).as_posix()
         name = seat_dir.name.lower()
