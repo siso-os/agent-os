@@ -35,7 +35,8 @@ test("a token the server does not know never gets an answer", async () => {
   const server = await fakeT3({ answer: () => success({ buckets: [] }) });
   try {
     await assert.rejects(fetchUsageSummary({ url: server.url, token: "stale-token", ...span }), /could not connect|connection closed/);
-    assert.equal(server.seen.refused, 1);
+    // Node 24 can repeat the upgrade after a 401. Neither attempt may send a request.
+    assert.ok([1, 2].includes(server.seen.refused));
     assert.equal(server.seen.requests.length, 0);
   } finally {
     await server.close();
