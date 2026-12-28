@@ -218,7 +218,7 @@ class SiteFacts(unittest.TestCase):
         counts = facts['counts']
         self.assertGreater(counts['tracked_files'], 100)
         self.assertGreater(counts['test_files'], 50)
-        self.assertEqual(counts['hooks'], 21)
+        self.assertEqual(counts['hooks'], 22)
         self.assertEqual(counts['hook_profiles'], 2)
 
         tf = facts['receipts']['transcript_forensics']
