@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -31,7 +32,7 @@ function withOverlay(t, text) {
   writeFileSync(join(dir, 'kit-hooks.json'), text);
   return { SISO_OVERLAY: dir };
 }
-let environment = {};
+let environment = { SISO_OVERLAY: fileURLToPath(new URL('./fixtures/overlay', import.meta.url)) };
 const end = (payload, ...args) => {
   const r = spawnSync(process.execPath, [hook, ...args], { input: JSON.stringify(payload), encoding: 'utf8', env: { ...process.env, ...environment } });
   assert.equal(r.status, 0, r.stderr);
@@ -101,8 +102,8 @@ test('another owner\'s repo never gets its script run', (t) => {
 test('a partner organisation is ours only where the private overlay names it, and an overlay that cannot be read is said once', (t) => {
   const { dir, put, ran } = repo(t, { remote: 'https://github.com/Acme-Shop/x' });
   put('src/a.ts', 'broken\n');
-  t.after(() => { environment = {}; });
-  environment = { SISO_OVERLAY: '0' };
+  t.after(() => { environment = { SISO_OVERLAY: fileURLToPath(new URL('./fixtures/overlay', import.meta.url)) }; });
+  environment = {};
   assert.equal(codex(dir), '');
   environment = withOverlay(t, '{not json');
   assert.match(JSON.parse(codex(dir)).reason, /did not run: the private overlay .*kit-hooks\.json is not a JSON object/);
@@ -122,9 +123,33 @@ test('a repo without the check, and a folder that is no repo, end as usual', (t)
 });
 
 test('Codex and Antigravity run it when a turn ends; Claude does not, because each repo already wires its own', () => {
-  const { profiles } = JSON.parse(readFileSync(join(root, 'hooks.manifest.json'), 'utf8'));
-  const fleet = profiles.fleet;
-  assert.deepEqual(fleet.codex.events.Stop, [{ hook: 'end-check', timeout: 300 }]);
-  assert.deepEqual(fleet.antigravity.events.Stop.at(-1), { hook: 'end-check', args: ['--agy'], timeout: 300 });
-  assert.ok(!fleet.claude.events.Stop.some((e) => e.hook === 'end-check'));
+  const { fleet: profiles } = JSON.parse(readFileSync(join(root, 'hooks.manifest.json'), 'utf8')).profiles;
+  assert.deepEqual(profiles.codex.events.Stop, [{ hook: 'end-check', timeout: 300 }]);
+  assert.deepEqual(profiles.antigravity.events.Stop.at(-1), { hook: 'end-check', args: ['--agy'], timeout: 300 });
+  assert.ok(!profiles.claude.events.Stop.some((e) => e.hook === 'end-check'));
+});
+
+test('Codex Stop also blocks a needless DEV permission ask once when repo checks are clean, and leaves real walls alone', (t) => {
+  const { dir } = repo(t);
+  const stateHome = mkdtempSync(join(tmpdir(), 'end-check-codex-ask-'));
+  t.after(() => { environment = {}; rmSync(stateHome, { recursive: true, force: true }); });
+  environment = { SISO_STATE_HOME: stateHome };
+  const blocked = JSON.parse(codex(dir, {
+    session_id: 'codex-1',
+    last_assistant_message: '**Recommended next move (£0 spend):** Say go and I will ship three immediate DEV fixes in parallel.'
+  }));
+  assert.equal(blocked.decision, 'block');
+  assert.match(blocked.reason, /already given you permission|already said yes/);
+  assert.equal(codex(dir, {
+    session_id: 'codex-1',
+    stop_hook_active: true,
+    last_assistant_message: 'Say go and I will ship it.'
+  }), '');
+  assert.equal(codex(dir, {
+    session_id: 'codex-2',
+    last_assistant_message: 'Turning the strict gate on for LIVE needs your go-ahead.'
+  }), '');
+  const logged = readFileSync(join(stateHome, 'ask-check.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  assert.equal(logged[0].host, 'codex');
+  assert.equal(logged[1].host, 'codex');
 });

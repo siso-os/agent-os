@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, closeSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
@@ -403,7 +404,7 @@ let fixtureCount = 0;
 function guard(payload, fixture, environment = {}) {
   const file = join(guardDir, `fixture-${fixtureCount++}.json`);
   writeFileSync(file, JSON.stringify(fixture));
-  const result = run('hooks/merge-guard.mjs', payload, [], { SISO_MERGE_GUARD_GH: fakeGh, FAKE_GH: file, ...environment });
+  const result = run('hooks/merge-guard.mjs', payload, [], { SISO_MERGE_GUARD_GH: fakeGh, FAKE_GH: file, SISO_OVERLAY: fileURLToPath(new URL('./fixtures/overlay', import.meta.url)), ...environment });
   assert.equal(result.status, 0);
   let calls = '';
   try { calls = readFileSync(`${file}.calls`, 'utf8'); } catch { /* gh never called */ }
@@ -566,9 +567,11 @@ test('merge-guard leaves everything that is not a merge alone, without calling G
 });
 
 // A repo with a guard of its own, and one with a list of checks, as the private overlay names them ("merge_rules").
+const fixtureRules = JSON.parse(readFileSync(new URL('./fixtures/overlay/kit-hooks.json', import.meta.url)));
 const guardOverlay = mkdtempSync(join(tmpdir(), 'guard-overlay-'));
 const ownGuard = join(guardDir, 'own-guard.mjs');
-writeFileSync(join(guardOverlay, 'kit-hooks.json'), JSON.stringify({ merge_rules: {
+writeFileSync(join(guardOverlay, 'kit-hooks.json'), JSON.stringify({ ...fixtureRules, merge_rules: {
+  ...fixtureRules.merge_rules,
   'acme/shop': { delegate: 'shop/v2', guard: ownGuard, now: 'bin/shop-land --pr <n>' },
   'acme/lost': { delegate: 'main', guard: join(guardDir, 'none.mjs') }, 'acme/nameless': { delegate: 'main' },
   'acme/till': { checks: ['gate', 'mutation gate', ['till-ci', 'till-ci/local']] } } }));

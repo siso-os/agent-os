@@ -1,0 +1,47 @@
+{
+  "orgs": [
+    "example-org"
+  ],
+  "merge_rules": {
+    "example-org/siso-omarchy": {
+      "checks": [
+        "test"
+      ],
+      "now": "siso-lander --once",
+      "lands_by_itself": true
+    },
+    "example-org/siso-hosts": {
+      "checks": [
+        "test"
+      ],
+      "now": "omarchy-land <n> --now",
+      "lands_by_itself": true
+    },
+    "example-org/siso": {
+      "checks": [
+        "preflight",
+        "guard",
+        "gitleaks"
+      ]
+    }
+  },
+  "auto_landed": {
+    "example-org/siso-omarchy": "leave it open and go on, omarchy-land lands it once green",
+    "example-org/siso-hosts": "leave it open and go on, omarchy-land lands it once green",
+    "example-org/siso": "use bin/land --prove && bin/land instead of watching checks"
+  },
+  "quota_hint": {
+    "lead_house": "^acme$",
+    "member": "\\bacme\\b",
+    "never": "\\bother\\b"
+  },
+  "ui_kit": {
+    "skip": "other-?house(?:[_/-]|$)",
+    "screens": [
+      [
+        "acme",
+        "A new Acme screen: build it from the parts in screens/packages/ui."
+      ]
+    ]
+  }
+}

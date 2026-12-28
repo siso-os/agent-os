@@ -14,7 +14,8 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { stripToolName as strip } from './lib/common.mjs';
+import { safeId, stateRoot, stripToolName as strip, writeJsonAtomic } from './lib/common.mjs';
+import { overlay } from './lib/overlay.mjs';
 
 const beside = (bin) => { try { return join(dirname(dirname(realpathSync(bin))), 'tools'); } catch { return null; } };
 const TOOLS = [process.env.SISO_MODEL_RULE_TOOLS, join(homedir(), '.local', 'share', 'siso-os-live', 'tools'),
@@ -327,6 +328,48 @@ function unwrapLaunch(payload) {
   return { isAgy, tool, input };
 }
 
+function inferLaunchKind(tool, input, models) {
+  if (NATIVE.has(tool)) return 'claude';
+  const login = String(input?.target?.providerInstanceId || input?.providerInstanceId || '').toLowerCase();
+  const joined = models.join(' ').toLowerCase();
+  if (/codex/.test(login) || /\b(?:gpt|astra|codex)\b/.test(joined)) return 'codex';
+  if (/antigravity/.test(login) && /claude|sonnet|opus|haiku/.test(joined)) return 'google-3p';
+  if (/gemini|antigravity/.test(login) || /gemini|neon|helium/.test(joined)) return 'gemini';
+  if (/claude/.test(login) || /claude|opus|sonnet|haiku/.test(joined)) return 'claude';
+  return null;
+}
+
+// Once-per-session passive quota tailwind when a non-scout launch targets a different provider while SISO quota is expiring.
+// Never denies; zero output on normal days, on a path the overlay keeps quiet, in subagents, or when already using the expiring provider.
+function ambientQuotaNote(payload, tool, input, models) {
+  if (agyMode || process.env.SISO_QUOTA_HINT === '0') return null;
+  if (!payload?.session_id || payload?.agent_id) return null;
+  if (!NATIVE.has(tool) && !WRITER_TOOLS.has(tool)) return null;
+  let quiet;
+  try { quiet = overlay('kit-hooks').quota_hint?.never; } catch { return null; }
+  if (quiet && new RegExp(quiet, 'i').test(String(payload.cwd || ''))) return null;
+  const role = String(input?.role || input?.subagent_type || '').trim().toLowerCase();
+  if (SCOUT_ROLES.has(role) || input?.readOnly === true) return null;
+  if (models.length && models.every((m) => isScoutModel(m, input))) return null;
+  const file = process.env.SISO_AMBIENT_QUOTA_FILE || join(homedir(), '.local', 'state', 'siso-plans', 'ambient-hint.json');
+  let data;
+  try { data = JSON.parse(readFileSync(file, 'utf8')); } catch { return null; }
+  if (!data || data.schema !== 'siso.ambient-quota-hint/1' || typeof data.hint !== 'string' || !data.hint.trim()) return null;
+  const exp = Date.parse(String(data.expires_at || ''));
+  if (!Number.isFinite(exp) || exp <= Date.now()) return null;
+  const topKind = String(data.meters?.[0]?.kind || '').toLowerCase();
+  const targetKind = inferLaunchKind(tool, input, models);
+  if (topKind && targetKind && topKind === targetKind) return null;
+  const seenPath = join(stateRoot(), 'quota-hint-seen', `${safeId(payload.session_id)}.json`);
+  const stamp = String(data.written_at || data.expires_at);
+  try {
+    const prev = JSON.parse(readFileSync(seenPath, 'utf8'));
+    if (prev?.stamp === stamp) return null;
+  } catch { /* not shown yet in this session */ }
+  try { writeJsonAtomic(seenPath, { stamp, shownAt: new Date().toISOString() }); } catch { /* fail open */ }
+  return `quota tailwind: ${data.hint.trim().slice(0, 420)}`;
+}
+
 let guarded = false, payload = null, agyMode = process.argv.includes('--agy');
 function main() {
   let raw = '';
@@ -377,6 +420,8 @@ function main() {
     if (scoutDeny) return { deny: scoutDeny };
     const writerDeny = checkWriterCap(tool, input);
     if (writerDeny) return { deny: writerDeny };
+    const quotaNote = ambientQuotaNote(payload, tool, input, models);
+    if (quotaNote) return { note: quotaNote };
   }
   return null;
 }

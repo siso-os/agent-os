@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // PreToolUse (watch_pull_request | deferred tool_call/call_mcp_tool | Bash/run_command gh watch):
-// Hard-deny passive PR watching on auto-landed repos (siso-omarchy, siso, siso-ecosystem, and "auto_landed" in the private
+// Hard-deny passive PR watching on auto-landed repos (siso-ecosystem, and "auto_landed" in the private
 // overlay's kit-hooks.json). A repo belongs here only once something lands its pull requests by itself.
 // Uses shell-normalize.mjs for Bash commands so quoting, -R before subcommand, --watch=false, and non-gh
 // commands (rg, git commit messages) are handled accurately. Fails open on malformed input or external repos; an overlay that cannot be read refuses the watch.
@@ -11,9 +11,7 @@ import { stripToolName as strip } from './lib/common.mjs';
 import { overlay } from './lib/overlay.mjs';
 
 const LANDS_ITSELF = {
-  'example-org/siso-omarchy': 'leave it open and go on, siso-lander lands it once green',
   'siso-os/siso-ecosystem': 'queue auto-merge (gh pr merge <n> --repo siso-os/siso-ecosystem --auto --squash) — GitHub holds it until required checks pass',
-  'example-org/siso': 'use bin/land --prove && bin/land instead of watching checks (never use gh pr merge --auto on siso: no required checks enforced)',
 };
 
 const PR_URL_RE = /github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/pull\/\d+/i;

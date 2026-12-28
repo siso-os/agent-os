@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 // lead-memory on a resume, and the record block under its cap with doing rows first (Agent OS v1 sprint 1:
 // INV-03, INV-04; review-v1-opus findings 1 and 2). Run: node --test hooks/
 import test from 'node:test';
@@ -298,4 +299,40 @@ test('Claude/Codex (no --agy): additionalContext wire kept, OBJECTIVES.md still 
   assert.doesNotMatch(out.hookSpecificOutput.additionalContext, /QUARANTINED-OBJECTIVES-MARKER/);
 
   assert.equal(skipped.call({ hook_event_name: 'SessionStart' }, { agy: false, envOver: { T3CODE_THREAD_ID: 'ad-hoc' } }), '', 'ad-hoc: nothing');
+});
+
+test('ambient quota tailwind injects for the houses the overlay names when fresh, stays silent for others and expired hints', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'lead-memory-quota-'));
+  const hintFile = join(dir, 'ambient-hint.json');
+  const future = new Date(Date.now() + 30 * 60_000).toISOString();
+  const past = new Date(Date.now() - 60_000).toISOString();
+  writeFileSync(hintFile, JSON.stringify({
+    schema: 'siso.ambient-quota-hint/1',
+    written_at: new Date().toISOString(),
+    expires_at: future,
+    hint: 'Expiring quota: Codex siso-pro has 99% left. Prefer sisoHubCodex (gpt-6.3-astra).',
+    meters: [{ meter: 'codex/siso-pro:7d', kind: 'codex' }],
+  }));
+  const reg = join(dir, 'fleet.json');
+  writeFileSync(reg, JSON.stringify({
+    leads: [
+      { name: 'Agent OS · Owner', house: 'Acme', thread: 'lead-siso', memory: [] },
+      { name: 'Other lead', house: 'Other', thread: 'lead-eric', memory: [] },
+    ],
+  }));
+  const runFor = (threadId, extraEnv = {}) => spawnSync(process.execPath, [hook], {
+    input: JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup' }),
+    encoding: 'utf8',
+    env: { ...process.env, T3CODE_THREAD_ID: threadId, SISO_LEADS_FILE: reg, SISO_OBJECTIVES_FILE: join(dir, 'none.md'), SISO_AMBIENT_QUOTA_FILE: hintFile, SISO_OVERLAY: fileURLToPath(new URL('./fixtures/overlay', import.meta.url)), ...extraEnv },
+  });
+
+  const sisoOut = JSON.parse(runFor('lead-siso').stdout).hookSpecificOutput.additionalContext;
+  assert.match(sisoOut, /## Quota Tailwind\nExpiring quota: Codex siso-pro/);
+
+  const ericOut = JSON.parse(runFor('lead-eric').stdout).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(ericOut, /Quota Tailwind/, 'a house the overlay does not name gets no hint');
+
+  writeFileSync(hintFile, JSON.stringify({ schema: 'siso.ambient-quota-hint/1', expires_at: past, hint: 'Stale hint' }));
+  const staleOut = JSON.parse(runFor('lead-siso').stdout).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(staleOut, /Quota Tailwind/, 'expired ambient hint must be ignored');
 });

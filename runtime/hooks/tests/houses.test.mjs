@@ -66,10 +66,10 @@ test('the manifest starts the hooks it should', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'hooks.manifest.json'), 'utf8'));
   const fleet = manifest.profiles.fleet;
   assert.deepEqual(fleet.claude.events.PreToolUse.map(e => e.hook),
-    ['diet-router', 'merge-guard', 'model-guard', 'model-guard', 'subagent-no-ask', 'watch-guard', 'watch-guard', 'session-guard']);
-  assert.deepEqual(fleet.codex.events.PreToolUse.map(e => e.hook), ['diet-router', 'subagent-no-ask', 'watch-guard']);
+    ['diet-router', 'merge-guard', 'model-guard', 'model-guard', 'subagent-no-ask', 'watch-guard', 'watch-guard', 'session-guard', 'ui-kit']);
+  assert.deepEqual(fleet.codex.events.PreToolUse.map(e => e.hook), ['diet-router', 'subagent-no-ask', 'watch-guard', 'ui-kit']);
   assert.deepEqual(fleet.antigravity.events.PreToolUse.map(e => e.hook),
-    ['diet-router', 'subagent-no-ask', 'model-guard', 'watch-guard']);
+    ['diet-router', 'subagent-no-ask', 'model-guard', 'watch-guard', 'ui-kit']);
   assert.deepEqual(Object.keys(fleet.antigravity.events), ['SessionStart', 'PreInvocation', 'PreToolUse', 'Stop']);
   assert.deepEqual(fleet.antigravity.events.Stop.map(e => [e.hook, e.args]), [['ask-check', ['--agy']], ['end-check', ['--agy']]]);
   assert.deepEqual(fleet.claude.events.Stop.map(e => e.hook), ['ask-check']);

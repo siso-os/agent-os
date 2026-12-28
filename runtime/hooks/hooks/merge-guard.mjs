@@ -12,7 +12,7 @@
 // `delegate` keeps its own guard for merges into that branch: `guard` is the hook beside this one that runs it. Partners' repos
 // are in the private overlay ("merge_rules" in kit-hooks.json). Any other repo: every check and status on the head finished and
 // passed (a status counts whoever wrote it: agent-fleet model).
-// A repo with `now` lands in batches (`siso-lander` / `work/lander`): a change riding one is refused here, and `now` lands it alone.
+// A repo with `now` lands in batches (the repo's own lander): a change riding one is refused here, and `now` lands it alone.
 // Where GitHub itself holds the branch until its required checks pass (a ruleset: siso-os/siso-ecosystem), `gh pr merge` and
 // T3's `auto` only queue the change, so checks that are still running do not refuse them. Until 23 Dec they did, and each
 // agent had to sit out the checks: 44 of the 69 times one agent was woken in a night. A failed check, --admin and the API
@@ -26,10 +26,6 @@ import { verdict } from './lib/merge-verdict.mjs';
 import { overlay } from './lib/overlay.mjs';
 import { normalize } from './lib/shell-normalize.mjs';
 
-const RULES = {
-  'example-org/siso-omarchy': { checks: ['test'], now: 'siso-lander --once' },
-  'example-org/siso': { checks: ['preflight', 'guard', 'gitleaks'] },
-};
 const GH = process.env.SISO_MERGE_GUARD_GH || 'gh';
 const deadline = Date.now() + (Number(process.env.SISO_MERGE_GUARD_DEADLINE_MS) || 45000);
 const PLAIN = 'gh pr merge <n> --repo <owner/repo> --squash';
@@ -151,13 +147,13 @@ function refusal(merge, seat) {
   catch (e) {
     if (!/no pull requests found/i.test(why(e))) return `merge guard: GitHub could not be read, so the merge is refused (${why(e)}). Retry when it answers.`;
     if (heldWhenMade(merge, seat)) return null;
-    return `merge guard: ${why(e)}, so there is no check to read and the merge is refused. Open the pull request in a command of its own. In siso-omarchy that is all: it lands by itself. Elsewhere merge it next: ${PLAIN}`;
+    return `merge guard: ${why(e)}, so there is no check to read and the merge is refused. Open the pull request in a command of its own. In a repo that lands by itself that is all. Elsewhere merge it next: ${PLAIN}`;
   }
   const slug = (/github\.com\/([^/]+\/[^/]+)\/pull\//.exec(view.url || '')?.[1] || '').toLowerCase();
   const head = sha && !(sha.length >= 7 && view.headRefOid?.startsWith(sha)) ? sha : view.headRefOid;
   if (slug && sha && !/^[0-9a-f]{40}$/.test(head)) return `merge guard: ${sha} is not the head of ${slug}#${view.number}, which is ${view.headRefOid}. Merge that commit if it is the one you checked.`;
   if (!slug || !/^[0-9a-f]{40}$/.test(head || '')) return `merge guard: GitHub named no repo or head for this PR. Write it plainly: ${PLAIN}`;
-  const rule = { ...RULES, ...overlay('kit-hooks').merge_rules }[slug] || {}; // an overlay that cannot be read throws, and main refuses
+  const rule = overlay('kit-hooks').merge_rules?.[slug] || {}; // an overlay that cannot be read throws, and main refuses
   const label = `${slug}#${view.number} head ${head.slice(0, 10)}`;
   if (rule.delegate && view.baseRefName === rule.delegate) {
     let said; try { said = execFileSync(process.execPath, [resolve(import.meta.dirname, rule.guard), '--pr', String(view.number)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: Math.max(1000, deadline - Date.now()) }); }
@@ -172,7 +168,7 @@ function refusal(merge, seat) {
   const what = missing.map((s) => (Array.isArray(s) ? s : [s]).map((n) => `${n} ${checks.get(n) ?? 'never ran'}`).join(' | ')).join(', ');
   return `merge guard: ${label} has not passed its required checks (${what}). ${!queues && heldByGitHub(slug, view.baseRefName, cwd)
     ? 'Queue it instead, and GitHub lands it once they pass: gh pr merge <n> --repo <owner/repo> --squash --auto. No need to wait for it.'
-    : slug === 'example-org/siso-omarchy' ? 'Leave it: it lands by itself once they pass. No need to wait for it.' : 'Wait for them to pass, then merge.'}`;
+    : rule.lands_by_itself ? 'Leave it: it lands by itself once they pass. No need to wait for it.' : 'Wait for them to pass, then merge.'}`;
 }
 
 let payload = null;

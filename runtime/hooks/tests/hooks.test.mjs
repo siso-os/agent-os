@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, closeSync, copyFileSync, cpSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -25,7 +26,7 @@ function runIn(base, relativePath, payload, args = [], environment = {}) {
   return spawnSync(process.execPath, [join(base, relativePath), ...args], {
     input: typeof payload === 'string' ? payload : JSON.stringify(payload),
     encoding: 'utf8',
-    env: { ...process.env, SISO_OVERLAY: '0', ...environment }
+    env: { ...process.env, SISO_OVERLAY: fileURLToPath(new URL('./fixtures/overlay', import.meta.url)), ...environment }
   });
 }
 
