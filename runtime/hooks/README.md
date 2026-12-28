@@ -67,6 +67,8 @@ that repo holds `kit/agent-os.lock`, lays the pinned release of these hooks over
 `{"version": "...", "url": "...tar.gz", "sha256": "...", "hosts": ["..."]}`.
 
 - `siso-seats install` or `update`: builds, replays `selfcheck.json`, and only then moves the seats. A failure leaves the old release running.
+- Every Claude seat whose instructions are the kit's gets the hooks, with a `settings.json` made where it has none (an
+  existing one is only added to, by `update`). `status` and `update` fail for a managed seat with no hooks.
 - `siso-seats version`: the release running and the one before it.
 - The installer links the command at `~/.local/bin/siso-seats`, through `current`, so it follows each release and `back`. A file of
   someone else's with that name is left alone. `install`, `update` and `status` fail when a login shell cannot find it.
