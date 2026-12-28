@@ -63,7 +63,8 @@ class PinnedRelease(unittest.TestCase):
         env = {**os.environ, "HOME": str(self.home)}
         env.pop("SISO_OVERLAY", None)
         return subprocess.run([sys.executable, str(SEATS), *args, "--home", str(self.home), "--source", str(self.src),
-                               "--machine", "laptop"], capture_output=True, text=True, env=env, timeout=300)
+                               "--machine", "laptop"], capture_output=True, text=True, env=env, timeout=300,
+                              cwd=self.dir)  # a throwaway folder: the recorded inputs must answer the same from here
 
     def test_install_refuse_and_back(self):
         self.pin("v1")

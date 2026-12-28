@@ -607,7 +607,10 @@ def replay(home: Path, rel_dir: Path, hooks: list[dict], node_run) -> tuple[str,
                 return ("broken", f"self-check names a hook the manifest does not have: {name}")
             env = {"HOME": str(home), "SISO_STATE_HOME": scratch, "CLAUDE_PID": "1"}
             try:
-                ran = node_run(str(rel_dir / "hooks" / files[name]), *case.get("args", []), input_text=json.dumps(case["input"]), extra_env=env)
+                # From `/`: the guards allow more in a throwaway or one-owner folder, so the folder the installer happens to be
+                # run from must not change the answer.
+                ran = node_run(str(rel_dir / "hooks" / files[name]), *case.get("args", []), cwd="/",
+                               input_text=json.dumps({"cwd": "/", **case["input"]}), extra_env=env)
             except subprocess.TimeoutExpired:
                 return ("could-not-tell", f"hook check timed out ({files[name]})")
             except OSError as exc:
