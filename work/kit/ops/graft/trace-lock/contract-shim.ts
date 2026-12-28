@@ -1,9 +1,5 @@
-// Minimal zero-dep type guard shim vendored alongside grafted module.
-export const isRecord = (v: unknown): v is Record<string, unknown> =>
-  typeof v === 'object' && v !== null && !Array.isArray(v);
-
 import { createHash } from 'node:crypto';
-export const parseJson = (text: string): unknown => JSON.parse(text) as unknown;
+export { isRecord, parseJson } from '../../../src/parse-json.ts';
 export const sha256 = (data: string | Uint8Array): string => createHash('sha256').update(data).digest('hex');
 
 // secret-patterns: the one table of credential shapes, shared by the open-source readiness gate (bin/upstream-oss-check.ts)
