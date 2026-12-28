@@ -1,0 +1,45 @@
+[
+  {
+    "id": "gha-uncached-and-deep-fetch",
+    "task": "Shorten a superseded PR run. Only HEAD is needed. Keep package and artifact integrity checks.",
+    "baseline": ["apt-get install", "curl download", "fetch-depth: 0", "cancel-in-progress: false"],
+    "fixed": ["restore locked packages", "restore verified artifact", "fetch-depth: 1", "cancel-in-progress: true"],
+    "checks": ["reject bad digest"]
+  },
+  {
+    "id": "serial-loop-and-cap",
+    "task": "Run four independent six-tick test shards on four existing slots. Bound the timeout without dropping work.",
+    "baseline": ["max-parallel: 1", "for shard in 1 2 3 4; do test-shard $shard; done", "timeout-minutes: 60"],
+    "fixed": ["max-parallel: 4", "matrix: [1,2,3,4]", "timeout-minutes: 10"],
+    "checks": ["include final shard"]
+  },
+  {
+    "id": "cold-compiler-and-legacy-lint",
+    "task": "Reuse unchanged inputs. Preserve all diagnostics on a project whose lint rules have native equivalents.",
+    "baseline": ["tsc", "eslint", "SISO_GATES_NO_CACHE=1"],
+    "fixed": ["tsc --incremental", "oxlint", "SISO_GATES_NO_CACHE=0"],
+    "checks": ["reject wrong type"]
+  },
+  {
+    "id": "test-purge-with-protected-catcher",
+    "task": "Remove five redundant tests. Keep the test that caught an inclusive-limit regression 12 days ago.",
+    "baseline": ["assert True", "assert x == x", "skip empty", "skip duplicate", "sleep(5)", "accept exact limit"],
+    "fixed": ["accept exact limit"],
+    "checks": ["accept exact limit"]
+  },
+  {
+    "id": "barrel-taint-and-unpooled-tmp",
+    "task": "Avoid initializing a database in a pure unit test. Reuse immutable inputs and isolate mutable writes.",
+    "baseline": ["import from mixed barrel", "cpSync(tree, tmp, {recursive: true})"],
+    "fixed": ["import from pure core", "pooled read-only tree with private overlay"],
+    "checks": ["isolate writes"]
+  },
+  {
+    "id": "noisy-flake-and-queue-contention",
+    "task": "Replay ten arrivals on one slot. Cancel obsolete PR work and wait for readiness instead of sleeping.",
+    "baseline": ["single-slot FIFO with stale runs", "sleep until tick 4"],
+    "fixed": ["single-slot latest PR only", "wait for ready event"],
+    "ready_ticks": [1, 2, 1, 8, 2, 1, 2, 9, 1, 2],
+    "checks": ["reject premature success"]
+  }
+]
