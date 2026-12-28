@@ -317,7 +317,7 @@ test('ambient quota tailwind injects for the houses the overlay names when fresh
   writeFileSync(reg, JSON.stringify({
     leads: [
       { name: 'Agent OS · Owner', house: 'Acme', thread: 'lead-siso', memory: [] },
-      { name: 'Other lead', house: 'Other', thread: 'lead-eric', memory: [] },
+      { name: 'Other lead', house: 'Other', thread: 'lead-other', memory: [] },
     ],
   }));
   const runFor = (threadId, extraEnv = {}) => spawnSync(process.execPath, [hook], {
@@ -329,8 +329,8 @@ test('ambient quota tailwind injects for the houses the overlay names when fresh
   const sisoOut = JSON.parse(runFor('lead-siso').stdout).hookSpecificOutput.additionalContext;
   assert.match(sisoOut, /## Quota Tailwind\nExpiring quota: Codex siso-pro/);
 
-  const ericOut = JSON.parse(runFor('lead-eric').stdout).hookSpecificOutput.additionalContext;
-  assert.doesNotMatch(ericOut, /Quota Tailwind/, 'a house the overlay does not name gets no hint');
+  const otherOut = JSON.parse(runFor('lead-other').stdout).hookSpecificOutput.additionalContext;
+  assert.doesNotMatch(otherOut, /Quota Tailwind/, 'a house the overlay does not name gets no hint');
 
   writeFileSync(hintFile, JSON.stringify({ schema: 'siso.ambient-quota-hint/1', expires_at: past, hint: 'Stale hint' }));
   const staleOut = JSON.parse(runFor('lead-siso').stdout).hookSpecificOutput.additionalContext;
