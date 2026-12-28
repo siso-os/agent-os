@@ -37,7 +37,7 @@ We are not there. What we hold is counted below.
 ## What is inside
 
 <!-- BEGIN generated inventory -->
-**Tracked inventory** · 12 modules · 25 hooks · 8 skill packs · 295 test files · 40 frozen eval jobs
+**Tracked inventory** · 12 modules · 25 hooks · 8 skill packs · 296 test files · 40 frozen eval jobs
 
 **11 CLI verbs** · `bench` · `check` · `eval` · `have` · `inspect` · `map` · `ops` · `ship` · `site` · `ui` · `where`
 <!-- END generated inventory -->
@@ -47,7 +47,7 @@ We are not there. What we hold is counted below.
 | [Hooks and sessions](runtime/hooks) | One hook kit for Claude Code, Codex and Antigravity, with [session redaction](runtime/sessions) | `bin/agent-os hooks` |
 | [Fleet control](fleet) | File leases, machine headroom, model routing, context diet, code graph | `bin/agent-os lease` · `bin/agent-os room` |
 | [Lander](work/lander) | Takes a pull request and lets the agent leave. No polling | `bin/ship` |
-| [Task OS](work/task-os) | One queue for work from chats, GitHub and plans | `bin/agent-os tasks` |
+| [Task OS](work/task-os) | One queue for work from chats, GitHub and plans, plus trunk-direct FTS5 search, 7-alarm truth ledger, live-line `why` locator, and module scorecard | `bin/agent-os tasks` |
 | [Agent Kit](work/kit) and [token meter](work/token-meter) | Skills and playbooks, and what each token cost | `bin/agent-os kit` · `bin/agent-os tokens` |
 | [Evals](work/evals), [integrations](runtime/integrations), [voice](runtime/voice) | The beat-stock contract, adapters and local dictation | `bin/agent-os evals` |
 
@@ -65,6 +65,10 @@ bin/agent-os status                               # live counts, recorded receip
 bin/agent-os lease --db /tmp/leases.db claim --owner worker-1 --repo example/app --paths src/auth.ts
 bin/agent-os hooks --help
 bin/agent-os tasks --help
+python3 work/task-os/trunk_fts.py search "leases" --repo . --db /tmp/trunk-fts.sqlite
+python3 work/task-os/truth_alarms.py --repo . --json
+python3 work/task-os/why_locate.py --help
+python3 work/task-os/module_scorecard.py --repo . --module work/task-os:backend
 bin/ship --help                                   # submit a change and leave
 ```
 
