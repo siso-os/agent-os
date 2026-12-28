@@ -3,7 +3,7 @@
 // there every list below is empty. safety.test.mjs proves the same walls on a made-up table.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -78,5 +78,11 @@ test('the manifest starts the hooks it should', () => {
   assert.deepEqual(fleet.antigravity.events.PreInvocation.map(e => [e.hook, e.args, e.matcher]), [['lead-memory', ['--agy'], undefined], ['diet-router', ['--agy-drain'], undefined]]);
   assert.ok(!fleet.claude.events.PostToolUse);
   assert.ok(!fleet.codex.events.PostToolUse);
-  assert.deepEqual(manifest.opt_in.ids, []);
+  const files = readdirSync(join(root, 'hooks')).filter(name => name.endsWith('.mjs'));
+  assert.deepEqual(manifest.hooks.map(h => h.file).sort(), files.map(name => `hooks/${name}`).sort());
+  const active = new Set(Object.values(manifest.profiles).flatMap(hosts => Object.values(hosts))
+    .flatMap(host => Object.values(host.events).flat()).map(entry => entry.hook));
+  const unwired = manifest.hooks.filter(h => !active.has(h.id)).map(h => h.id);
+  assert.deepEqual(unwired, manifest.opt_in.ids);
+  assert.ok(unwired.includes('continual-learning'));
 });

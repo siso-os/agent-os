@@ -1,6 +1,6 @@
 """Private overlay discovery for portable fleet tools.
 
-Portable code in `bin/`, `tools/`, `kit/`, and `rust/` must stay free of client,
+Portable code in `bin/`, `tools/`, and `rust/` must stay free of client,
 partner, or personal-machine literals so it can be published and tested on
 hosted public CI. Machine- or org-specific config lives in a private overlay
 directory (`SISO_OVERLAY`), defaulting to the surrounding checkout when a
@@ -12,7 +12,7 @@ import json
 import os
 from pathlib import Path
 
-_DISABLED = frozenset({"", "0", "false", "none", "/dev/null"})
+_DISABLED = frozenset({"", "0", "false", "none", "off", "/dev/null"})
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -32,6 +32,8 @@ def overlay_root(repo_root: Path | None = None, *, local_only: bool = False) -> 
     base = Path(repo_root).resolve() if repo_root is not None else _REPO_ROOT
     if _has_private_tree(base):
         return base
+    if base.name == "fleet" and (base.parent / "overlay").is_dir():
+        return base.parent / "overlay"
     if local_only:
         return None
 
@@ -47,6 +49,8 @@ def overlay_path(rel_path: str, *, repo_root: Path | None = None, local_only: bo
     root = overlay_root(repo_root=repo_root, local_only=local_only)
     if root is None:
         return None
+    if root.name == "overlay" and not _has_private_tree(root) and rel_path.startswith("factory/overlay/"):
+        rel_path = rel_path.removeprefix("factory/overlay/")
     target = root / rel_path
     return target if target.exists() else None
 

@@ -59,6 +59,27 @@ class OverlayLoaderTests(unittest.TestCase):
                 os.environ.pop("SISO_OVERLAY", None)
                 self.assertIsNone(overlay.overlay_root(repo_root=public_root, local_only=True))
 
+    def test_release_overlay_is_local_and_an_explicit_checkout_wins(self):
+        with tempfile.TemporaryDirectory() as td, patch.dict(os.environ):
+            os.environ.pop("SISO_OVERLAY", None)
+            root = Path(td)
+            fleet = root / "release/fleet"
+            (fleet.parent / "overlay").mkdir(parents=True)
+            (fleet.parent / "overlay/sample.json").write_text('{"source":"release"}')
+            checkout = root / "overlay"
+            path = "factory/overlay/sample.json"
+            (checkout / path).parent.mkdir(parents=True)
+            (checkout / path).write_text('{"source":"explicit"}')
+
+            def read():
+                return overlay.load_overlay_json(path, {}, repo_root=fleet, local_only=True)
+
+            self.assertEqual(read(), {"source": "release"})
+            os.environ["SISO_OVERLAY"] = str(checkout)
+            self.assertEqual(read(), {"source": "explicit"})
+            os.environ["SISO_OVERLAY"] = "off"
+            self.assertEqual(read(), {})
+
     def test_fake_overlay_and_corrupt_json_fail_closed(self):
         with tempfile.TemporaryDirectory() as td:
             ov = Path(td)
@@ -78,7 +99,7 @@ class CiRunOverlayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             pub = Path(td) / "fleet"
             (pub / "bin/tests").mkdir(parents=True)
-            (pub / "kit/score").mkdir(parents=True)
+            (pub / "tools/score").mkdir(parents=True)
             (pub / "bin/tests/test_ok.py").write_text(
                 "import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): pass\nif __name__ == '__main__': unittest.main()\n",
                 encoding="utf-8",

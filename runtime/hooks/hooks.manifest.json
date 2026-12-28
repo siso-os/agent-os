@@ -68,6 +68,24 @@
       "description": "Continual learning (ported from Cursor's continual-learning plugin, MIT © Cursor): every N turns and minutes, ask for a memory update. Opt-in only; never wired into default profiles."
     },
     {
+      "id": "read-dedupe",
+      "profile": "baseline",
+      "file": "hooks/read-dedupe.mjs",
+      "description": "Hints when a previously read file is unchanged. Opt-in only."
+    },
+    {
+      "id": "session-cache-pin",
+      "profile": "baseline",
+      "file": "hooks/session-cache-pin.mjs",
+      "description": "Reports seat changes and idle gaps. Opt-in only."
+    },
+    {
+      "id": "token-budget",
+      "profile": "baseline",
+      "file": "hooks/token-budget.mjs",
+      "description": "Shows remaining context after tool calls. Opt-in only."
+    },
+    {
       "id": "command-group",
       "profile": "fleet",
       "file": "hooks/command-group.mjs",
@@ -290,7 +308,7 @@
     "generated telemetry databases"
   ],
   "opt_in": {
-    "note": "No retired hooks ship in runtime/hooks. continual-learning remains opt-in only.",
-    "ids": []
+    "note": "These files ship without any default event binding.",
+    "ids": ["continual-learning", "read-dedupe", "session-cache-pin", "token-budget"]
   }
 }

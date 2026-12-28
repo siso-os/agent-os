@@ -143,6 +143,10 @@
   ],
   "original": [
     {
+      "path": "runtime/outcomes",
+      "what": "append-only outcome receipts and attribution-aware quality summaries"
+    },
+    {
       "path": "runtime/skills",
       "what": "6 canonical signed MIT agent skill packs and the ToxicSkills + privacy verifier"
     },

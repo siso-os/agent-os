@@ -303,7 +303,8 @@ def private_settings():
             raise NoClientList("the private overlay's reader is missing")
         return None
     root = overlay_root(code)
-    if root is None or not (os.environ.get("SISO_OVERLAY") or (root / "factory").is_dir()):
+    release_overlay = code and code.name == "fleet" and root == code.parent / "overlay"
+    if root is None or not (release_overlay or os.environ.get("SISO_OVERLAY") or (root / "factory").is_dir()):
         return None
     return load_overlay_json("factory/overlay/bin-siso-fleet-update.json", {}, repo_root=code)
 
@@ -682,7 +683,9 @@ def install(pull=None, profile=None):
     profile = (profile or old.get("disk_profile")) if pull else None
     units = scheduler(system, pull)
     script = Path(__file__).resolve()
-    require((script.parent.parent / "kit/bin/siso-seats").is_file(), "install from the OS tree")
+    root = script.parent.parent
+    require(any(path.is_file() for path in (root / "kit/bin/siso-seats", root.parent / "runtime/hooks/bin/siso-seats",
+                                            root.parent / "bin/siso-seats")), "install from the OS tree or release")
     for path in [*units, APP / "run"]:
         plain(path)
         require(marker.is_file() or not path.exists(), "unmanaged install destination")

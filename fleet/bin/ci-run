@@ -25,7 +25,7 @@ SH_SUITES = [*_EXTRA_SUITES.get("sh_suites", []), "bin/tests/siso-run.test.sh",
 NODE_SUITES = {"bin/siso-map.test.mjs": {}, "bin/tests/siso-cert-remote.test.ts": {},
                "bin/tests/fleet-raid.test.ts": {}, "tools/weave-merge/weave-merge.test.ts": {},
                "tools/policy-cages/policy-cages.test.ts": {}, **_EXTRA_SUITES.get("node_suites", {})}
-PY_SCRIPTS = [*_EXTRA_SUITES.get("py_scripts", []), "kit/score/test_score.py"]
+PY_SCRIPTS = [*_EXTRA_SUITES.get("py_scripts", []), "tools/score/test_score.py"]
 # What these read stays private. A public copy (no factory/, no files/) skips them and says so; a private checkout always runs them.
 HOME_FILES = "files/home"   # what the private checkout installs under $HOME
 PRIVATE_NEEDS = {"bin/siso-map.test.mjs": "bin/siso-map.mjs",
@@ -37,7 +37,7 @@ PRIVATE_GRADERS = {"ah-client-fence", "ah-dayshrink", "decisions-numbering", "rg
 ROWS_CMD = ["python3", "bin/check-rows.py"]
 EVAL_CMDS = [(["python3", "tools/evals/siso-eval.py", "run", "--mode", "deterministic", "--k", "2"], "FAILED: siso-eval deterministic"),
              (["python3", "tools/evals/siso-eval.py", "selfcheck"], "FAILED: siso-eval selfcheck")]
-SLOW_HINTS = ["test_property_invariants.py", "test_siso_chain.py", "kit/tests/test_siso_seats.py", "test_agent_history.py",
+SLOW_HINTS = ["test_property_invariants.py", "test_siso_chain.py", "test_agent_history.py",
               "test_ci_run.py", "test_siso_spawn.py", "test_siso_patch.py", "test_siso_brief.py", "test_harness_sync.py",
               "test_siso_capabilities.py", "test_quiet_pass.py", "bin/tests/siso-cert-remote.test.ts",
               "lab/lab.test.ts", "test_t3_link_renew.py", "test_t3_db_backup.py", "test_runtime_sync.py"]
@@ -182,8 +182,6 @@ def plan(root: Path, inv=None) -> list[Job]:
         red = (known[f.name] if isinstance(known[f.name], dict) else {}) if f.name in known else None
         jobs.append(Job(f.name, "unittest " + f.name, ["python3", SUITE, "bin/tests/" + f.name], None if f.name in known else "FAILED: " + f.name, f.name, red, "bin/tests/" + f.name))
     jobs += [Job("bin/tests/" + f.name, "node --test " + f.name, ["node", "--test", "bin/tests/" + f.name], "FAILED: bin/tests/" + f.name, path="bin/tests/" + f.name) for f in sorted((root / "bin/tests").glob("test_*.mjs"))]
-    jobs += [Job("kit/tests/" + f.name, "unittest kit/tests/" + f.name, ["python3", SUITE, "kit/tests/" + f.name], "FAILED: kit/tests/" + f.name, path="kit/tests/" + f.name) for f in sorted((root / "kit/tests").glob("test_*.py"))]
-    jobs += [Job(r, "node --test " + r, ["node", "--test", r], "FAILED: " + r, path=r) for r in (f.relative_to(root).as_posix() for f in sorted((root / "kit").rglob("*.test.mjs")))]
     held = held_back(root)
     jobs += [Job(r, "node --test " + r, ["node", "--test", r], "FAILED: " + r, path=r, env=e) for r, e in NODE_SUITES.items() if r not in held]
     if (root / "tools/evals/siso-eval.py").is_file():
