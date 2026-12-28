@@ -168,6 +168,40 @@ class PinnedRelease(unittest.TestCase):
             self.assertIn("a managed seat with no hooks", said.stdout)
         self.assertEqual((self.home / ".claude/settings.json").read_text(), "not json")
 
+    def commands(self, seat, name):
+        data = json.loads((self.home / seat / name).read_text())
+        return [line["command"] for groups in data["hooks"].values() for g in groups for line in g.get("hooks", [g])]
+
+    def test_codex_seats_get_one_wall_line_after_their_own_and_claude_seats_the_overlays_hooks(self):
+        gate = self.home / "gate.py"
+        gate.write_text("")
+        (self.src / "factory/overlay/kit-seats.json").write_text(json.dumps({"forbidden": "otherhouse", "seat_hooks": [
+            {"event": "UserPromptSubmit", "command": "python3 '{home}/gate.py'", "timeout": 5, "needs": "gate.py"}]}))
+        os.environ["SISO_OVERLAY"] = str(self.src)
+        self.addCleanup(os.environ.pop, "SISO_OVERLAY", None)
+        fresh, used, theirs = (f".config/siso-seat-hub/codex-{n}" for n in ("fresh", "used", "otherhouse"))
+        for seat in (fresh, used, theirs):
+            (self.home / seat).mkdir(parents=True)
+        own = {"matcher": "^Bash$", "hooks": [{"type": "command", "command": "mine"}]}
+        (self.home / used / "hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [own]}}))
+        self.pin("v1")
+        for command in ("install", "update", "update"):
+            done = self.seats(command)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        wall = f"node '{self.home}/.siso/agent-hooks/0.1.0/hooks/codex-wall.mjs'"
+        self.assertEqual(self.commands(fresh, "hooks.json"), [wall])
+        self.assertEqual(self.commands(used, "hooks.json"), ["mine", wall])
+        self.assertFalse((self.home / theirs / "hooks.json").exists())
+        self.assertIn(f"python3 '{gate}'", self.commands(".claude", "settings.json"))
+        self.assertEqual(self.commands(".claude", "settings.json").count(f"python3 '{gate}'"), 1)
+        (self.home / used / "hooks.json").write_text("not json")
+        said = self.seats("status")
+        self.assertEqual(said.returncode, 1, said.stdout)
+        self.assertIn("codex-used/hooks.json: a managed Codex seat without the force-push wall", said.stdout)
+        (self.home / used / "hooks.json").unlink()
+        self.assertEqual(self.seats("uninstall").returncode, 0)
+        self.assertFalse((self.home / fresh / "hooks.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

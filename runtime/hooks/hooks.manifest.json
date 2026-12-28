@@ -98,6 +98,12 @@
       "description": "PreToolUse on Bash and T3 pull_request_merge: denies merges unless required checks passed on the head commit (fails closed) and applies shell safety walls from lib/safety.mjs."
     },
     {
+      "id": "codex-wall",
+      "profile": "fleet",
+      "file": "hooks/codex-wall.mjs",
+      "description": "merge-guard's walls (forced pushes, hard resets and the rest) under the one command line a Codex seat is asked to accept once."
+    },
+    {
       "id": "model-guard",
       "profile": "fleet",
       "file": "hooks/model-guard.mjs",
@@ -238,7 +244,8 @@
             { "hook": "diet-router", "matcher": "^(Bash|exec_command)$", "args": ["--no-spill"], "timeout": 5 },
             { "hook": "subagent-no-ask", "matcher": "^(mcp__.+__)?(AskUserQuestion|ask_question|ask_user_question|request_user_input(_async)?|request_permissions|request_secret|tool_call|call_mcp_tool)$", "timeout": 5 },
             { "hook": "watch-guard", "matcher": "^(Bash|exec_command|(mcp__.+__)?(watch_pull_request|tool_call|call_mcp_tool))$", "timeout": 5 },
-              { "hook": "ui-kit", "matcher": "^(apply_patch|(mcp__.+__)?(html_render|html_preview))$", "timeout": 5 }
+              { "hook": "ui-kit", "matcher": "^(apply_patch|(mcp__.+__)?(html_render|html_preview))$", "timeout": 5 },
+              { "hook": "codex-wall", "matcher": "^(Bash|exec_command)$", "timeout": 30 }
           ],
           "Stop": [
             { "hook": "end-check", "timeout": 300 }
