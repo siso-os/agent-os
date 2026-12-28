@@ -26,7 +26,7 @@ from pathlib import Path
 
 # What a release takes from the private overlay (factory/overlay), so that the hooks and this tool find it beside them on
 # every machine. kit-hooks.json is read by hooks/lib/overlay.mjs, kit-seats.json here. The public copy has neither.
-OVERLAY_FILES = ("kit-hooks.json", "kit-seats.json")
+OVERLAY_FILES = ("kit-hooks.json", "kit-seats.json", "bin-siso-remote-offload.json")  # the last is read by fleet/bin
 OVERLAY_OFF = {"", "0", "false", "none", "off", "/dev/null"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 KEEP_RELEASES = 5
@@ -364,6 +364,14 @@ def add_release(data: bytes, stage: Path) -> None:
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
         for member in tf.getmembers():
             parts = Path(member.name).parts
+            if parts[:2] == ("fleet", "bin") and len(parts) > 2 and member.isfile():  # commands the release ships
+                if ".." in parts:
+                    raise BrokenRelease(f"unsafe archive member: {member.name}")
+                dest = stage / Path(*parts)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(tf.extractfile(member).read())
+                os.chmod(dest, 0o755 if member.mode & 0o111 else 0o644)
+                continue
             if parts[:2] != ("runtime", "hooks") or len(parts) < 3 or not member.isfile():
                 continue
             name = Path(*parts[2:])
@@ -653,6 +661,28 @@ def link_command(home: Path, kit_root: Path) -> None:
         atomic_symlink(target, link)
 
 
+def fleet_links(home: Path, kit_root: Path) -> list[tuple[Path, Path]]:
+    """(~/.local/bin name, file in the release) for each command the release's overlay hands to the kit, in kit-seats.json."""
+    try:
+        names = json.loads((kit_root / "current/overlay/kit-seats.json").read_text("utf-8")).get("commands", [])
+    except (OSError, ValueError, AttributeError):
+        return []
+    return [(home / ".local/bin" / n, kit_root / "current/fleet/bin" / n) for n in names if Path(n).name == n]
+
+
+def link_fleet(home: Path, kit_root: Path) -> None:
+    """Point those names at the release, through `current`, so they follow each release and `back`. An old link is moved;
+    a real file stays. A release without the file leaves the name as it is."""
+    for link, target in fleet_links(home, kit_root):
+        if not target.is_file() or (link.is_symlink() and Path(os.readlink(link)) == target):
+            continue
+        if os.path.lexists(link) and not link.is_symlink():
+            print(f"left ~/.local/bin/{link.name} alone: it is a file, not a link")
+        else:
+            link.parent.mkdir(parents=True, exist_ok=True)
+            atomic_symlink(target, link)
+
+
 def command_problem(home: Path, kit_root: Path) -> str:
     """Say why a person at a fresh login shell could not type `siso-seats`, or return an empty string."""
     link, target = home / COMMAND, kit_root / "current/bin/siso-seats"
@@ -674,6 +704,7 @@ def command_problem(home: Path, kit_root: Path) -> str:
 def command_checked(home: Path, kit_root: Path) -> int:
     """Exit code for the command check. It never moves a release: the hooks are not at fault."""
     link_command(home, kit_root)
+    link_fleet(home, kit_root)
     if problem := command_problem(home, kit_root):
         print(f"FAIL: {problem}")
         return 1
@@ -1346,6 +1377,9 @@ def cmd_uninstall(_args: argparse.Namespace, home: Path, kit_root: Path, _source
         if data and set(data) <= {"hooks", "env"} and set(data.get("env", {})) <= {MOD_DIRS} and all(
                 any(part in str(line.get("command", "")) for part in ours) for line in lines):
             (home / rel).unlink()
+    for link in (home / ".local/bin").glob("*"):
+        if link.is_symlink() and Path(os.readlink(link)).parent == kit_root / "current/fleet/bin":
+            link.unlink()
     command = home / COMMAND
     if command.is_symlink() and Path(os.readlink(command)) == kit_root / "current/bin/siso-seats":
         command.unlink()
