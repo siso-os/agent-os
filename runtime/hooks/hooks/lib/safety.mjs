@@ -201,7 +201,7 @@ const RULES = [
   ['W08', (c, git, { cwd }) => git?.verb === 'worktree' && git.args[0] === 'remove' && git.args.some((a) => long(a, '--force', '--f') || short(a, 'f'))
     && !git.args.slice(1).every((a) => a.startsWith('-') || isThrowaway(a, c, cwd)), 'a forced worktree remove throws away its uncommitted work; read `git status` there, then remove it without force'],
   ['W09', (c, git, { mine }) => git !== null && !mine && dropsWholeTree(git), 'this throws away every uncommitted change in the folder, other agents\' too; undo your own files by name'],
-  ['W10', (c, git, { cmds }) => (/^(?:pkill|killall)$/.test(c.name) && picksEverybodys(c.name, c.cmd.slice(1))) || killsWhatASearchFound(c, cmds), 'this ends every process with that name, other agents\' too; find yours with `pgrep -fl` and end it by number'],
+  ['W10', (c, git, { cmds }) => (/^(?:pkill|killall)$/.test(c.name) && picksEverybodys(c.name, c.cmd.slice(1))) || killsWhatASearchFound(c, cmds), 'this ends every process with that name, other agents\' too; stop your own process by its number: `pgrep -fl <name>`, then `kill <number>`'],
   ['W11', (c, git, { cwd }) => (isRecursiveRm(c) && c.cmd.slice(1).some((a) => !a.startsWith('-') && isKept(a, c, cwd))) || findsAndDeletes(c, cwd), 'this deletes a whole home, project or system folder for good; name the folder inside it that you made'],
   ['W17', (c) => wipesDisk(c), 'this writes over a whole disk; work on a file or a folder instead'],
   ['W17', (c, git, { cwd }) => /^(?:chmod|chown|chgrp)$/.test(c.name) && c.cmd.slice(1).some((a) => short(a, 'R') || long(a, '--recursive', '--rec')) && c.cmd.slice(2).some((a) => !a.startsWith('-') && (isHomeOrAbove(a, c, cwd) || isSystem(placeOf(a, c, cwd)))),
