@@ -14,6 +14,13 @@ env:
   TZ: UTC
   PYTHONDONTWRITEBYTECODE: '1'
 jobs:
+  siso-wiring-gate:
+    name: siso-wiring-gate and offline 40-job evals
+    uses: siso-os/siso-ecosystem/.github/workflows/ci-fast.yml@caf3a997c86bc40a1b6612d9d154b42df2e3883f # v3.40.0
+    with:
+      ref: caf3a997c86bc40a1b6612d9d154b42df2e3883f # v3.40.0
+      runs-on: ubuntu-24.04
+      clock: ${{ github.event_name == 'push' && 'trunk' || 'pr' }}
   repo:   # the layout, the sources, the boundaries, private data and the lander
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -73,10 +80,6 @@ jobs:
           python3 -m unittest runtime/outcomes/tests/test_receipt.py
           python3 runtime/hooks/scripts/bundle.py "$RUNNER_TEMP/agent-os-hooks.tar.gz" > "$RUNNER_TEMP/SHA256SUMS"
           (cd "$RUNNER_TEMP" && sha256sum --check SHA256SUMS)
-      - name: Evals scorer and frozen 40-job scar compiler
-        run: |
-          python3 work/evals/scar_compiler.py --verify
-          python3 -m unittest work/evals/tests/test_score.py work/evals/tests/test_scar_compiler.py
   parts:   # each part's own tests, side by side
     runs-on: ubuntu-24.04
     timeout-minutes: 15

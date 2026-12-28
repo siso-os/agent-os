@@ -1,0 +1,17 @@
+{
+  "shards": "work/evals",
+  "pins": {
+    "latest": "caf3a997c86bc40a1b6612d9d154b42df2e3883f",
+    "max_drift": 0,
+    "consumers": [
+      {
+        "path": ".github/workflows/*.{yml,yaml}",
+        "regex": "^[ \\t]*(?:- +)?uses: +['\"]?siso-os/siso-ecosystem(?:/[^@\\s]+)?@([^\\s'\"]+)"
+      },
+      {
+        "path": ".github/workflows/ci.yml",
+        "regex": "uses: +['\"]?siso-os/siso-ecosystem/\\.github/workflows/ci-fast\\.yml@\\S+\\s+with:\\s+ref: +['\"]?([^\\s'\"]+)"
+      }
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "schema": "siso.shard/1",
+  "id": "agent-os.evals.offline",
+  "title": "Verify the frozen 40-job eval harness offline",
+  "kind": "benchmark",
+  "pillar": "agent-os",
+  "sub_pillar": "work/evals",
+  "tier": 2,
+  "stage": "wired",
+  "why_10x": "Catch scoring regressions on every pull request without paying for 80 model runs.",
+  "reasoning": [
+    "Recompile the scars and score synthetic pairs against the frozen jobs before using live results."
+  ],
+  "sources": [
+    { "type": "file", "ref": "work/evals/contract.json" },
+    { "type": "file", "ref": "work/evals/scars.json" }
+  ],
+  "success_criteria": "All 40 jobs recompile exactly and a cheaper arm with 39 passes loses to 40 passes.",
+  "falsifier": "The scorer awards BEATS_STOCK after the planted failure in agent-os-10.",
+  "target_consumers": ["agent-os.ci"],
+  "wired_in": [{ "repo": "agent-os", "path": "bedrock-ci.json" }],
+  "created_at": "2026-12-28T17:33:00Z",
+  "updated_at": "2026-12-28T17:33:00Z"
+}
