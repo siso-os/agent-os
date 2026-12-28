@@ -85,6 +85,12 @@ class PinnedRelease(unittest.TestCase):
         self.assertIn("current:  agent-os v1", said)
         self.assertIn("previous: agent-os v4", said)
 
+        self.pin("v5")  # a later kit change must not undo the way back
+        self.assertIn("went back by hand", self.seats("update").stdout)
+        self.assertIn("current:  agent-os v1", self.seats("version").stdout)
+        self.assertEqual(self.seats("update", "--retry").returncode, 0)
+        self.assertIn("current:  agent-os v5", self.seats("version").stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

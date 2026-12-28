@@ -29,6 +29,7 @@ OVERLAY_FILES = ("kit-hooks.json", "kit-seats.json")
 OVERLAY_OFF = {"", "0", "false", "none", "off", "/dev/null"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 KEEP_RELEASES = 5
+MANUAL = "manual rollback"  # holds every later release until `update --retry` or `install`
 UNSURE_LIMIT_S = 1800  # a check that cannot finish for this long is reported as a failure
 SKILL_HOMES = (
     ".agents/skills",
@@ -74,7 +75,8 @@ def detect_machine(override: str | None) -> str:
     """Which of kit/text/machines this machine reads: a Linux laptop, an Apple silicon Mac, or the worker, any other Mac.
     The private overlay may have the worker under a name of its own."""
     worker = seat_rules().get("worker_machine") or "worker"
-    machine = override or os.environ.get("SISO_MACHINE")
+    host = platform.node().split(".")[0].lower()
+    machine = override or os.environ.get("SISO_MACHINE") or (seat_rules().get("host_machines") or {}).get(host)
     if machine in ("laptop", "mini", worker):
         return machine
     if machine:
@@ -88,7 +90,8 @@ def detect_machine(override: str | None) -> str:
 
 def seat_rules() -> dict:
     """kit-seats.json of the private overlay: `forbidden`, a pattern for the seats of other houses, which this tool never
-    touches, `skill_homes`, more folders of skills, and `worker_machine`, see detect_machine. {} where there is no overlay, and
+    touches, `skill_homes`, more folders of skills, `worker_machine` and
+    `host_machines`, host name to machine, see detect_machine. {} where there is no overlay, and
     a refusal where it cannot be read: without it another house's seat looks like ours. The folders are the ones
     hooks/lib/overlay.mjs looks in."""
     chosen = os.environ.get("SISO_OVERLAY")
@@ -1075,8 +1078,11 @@ def cmd_update(args: argparse.Namespace, home: Path, kit_root: Path, source: str
             print(f"up to date ({current[:12]})" + (f" ({repaired} link(s) repaired)" if repaired else ""))
             return 0
         held = st.get("last_rollback") or {}
-        if held.get("from") == target and not args.commit and not args.retry:
+        manual = held.get("reason") == MANUAL
+        if (manual or held.get("from") == target) and not args.commit and not args.retry:
             print(
+                f"holding {current[:12]} (went back by hand: nothing newer is installed; go forward: siso-seats update --retry)"
+                if manual else
                 f"holding {current[:12]} ({target[:12]} was refused: {held['reason']}; "
                 "try again: siso-seats update --retry)"
             )
@@ -1117,7 +1123,7 @@ def cmd_rollback(_args: argparse.Namespace, home: Path, kit_root: Path, _source:
     atomic_symlink(kit_root / "releases" / prev_sha, cur)
     if cur_sha and (kit_root / "releases" / cur_sha).is_dir():
         atomic_symlink(kit_root / "releases" / cur_sha, prev)
-    rb = {"from": cur_sha, "to": prev_sha, "reason": "manual rollback"} if cur_sha else None
+    rb = {"from": cur_sha, "to": prev_sha, "reason": MANUAL} if cur_sha else None
     save_state(kit_root, prev_sha, verdict, rsn, rb)
     print_hooks(home, kit_root)
     print(f"rolled back {cur_sha[:12] if cur_sha else 'none'} -> {prev_sha[:12]} ({verdict})")

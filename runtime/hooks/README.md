@@ -68,4 +68,4 @@ that repo holds `kit/agent-os.lock`, lays the pinned release of these hooks over
 
 - `siso-seats install` or `update`: builds, replays `selfcheck.json`, and only then moves the seats. A failure leaves the old release running.
 - `siso-seats version`: the release running and the one before it.
-- `siso-seats back`: one command back; `update --retry` goes forward again.
+- `siso-seats back`: one command back; nothing newer is installed until `update --retry` (or `install`) goes forward.
