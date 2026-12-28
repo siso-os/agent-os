@@ -31,6 +31,9 @@ class PinnedRelease(unittest.TestCase):
         shutil.copy(HOOKS / "tests/fixtures/overlay/kit-hooks.json", overlay)
         (self.home / ".claude").mkdir(parents=True)
         (self.home / ".claude/settings.json").write_text("{}")
+        for profile in (".profile", ".zprofile"):  # a login shell that finds ~/.local/bin, as a set-up machine's does
+            (self.home / profile).write_text('PATH="$HOME/.local/bin:$PATH"\n')
+        self.command = self.home / ".local/bin/siso-seats"
         self.git("init", "-q", "-b", "main")
 
     def clean(self):
@@ -90,6 +93,40 @@ class PinnedRelease(unittest.TestCase):
         self.assertIn("current:  agent-os v1", self.seats("version").stdout)
         self.assertEqual(self.seats("update", "--retry").returncode, 0)
         self.assertIn("current:  agent-os v5", self.seats("version").stdout)
+
+    def typed(self, *args):
+        """`siso-seats ...` as a person types it, from a login shell."""
+        return subprocess.run(["sh", "-lc", 'exec siso-seats "$@"', "sh", *args, "--home", str(self.home)],
+                              capture_output=True, text=True, env={"HOME": str(self.home), "PATH": "/usr/bin:/bin"}, timeout=300)
+
+    def test_command_is_typeable_and_follows_back(self):
+        self.pin("v1")
+        self.assertEqual(self.seats("install").returncode, 0)
+        self.assertEqual(os.readlink(self.command), str(self.home / ".siso/kit/current/bin/siso-seats"))
+        self.pin("v2")
+        self.assertEqual(self.seats("update").returncode, 0)
+        self.assertIn("rolled back", self.typed("back").stdout)
+        self.assertIn("current:  agent-os v1", self.typed("version").stdout)
+        self.assertEqual(self.seats("uninstall").returncode, 0)
+        self.assertFalse(os.path.lexists(self.command))
+
+    def test_command_name_taken_or_off_the_path(self):
+        self.command.parent.mkdir(parents=True)
+        self.command.write_text("mine\n")
+        self.pin("v1")
+        taken = self.seats("install")
+        self.assertEqual(taken.returncode, 0, taken.stderr)
+        self.assertIn("something else has that name", taken.stdout)
+        self.assertEqual(self.command.read_text(), "mine\n")
+
+        self.command.unlink()
+        for profile in (".profile", ".zprofile"):
+            (self.home / profile).write_text("PATH=/usr/bin:/bin\n")
+        self.pin("v2")
+        lost = self.seats("update")
+        self.assertEqual(lost.returncode, 1, lost.stdout)
+        self.assertIn("not found from a login shell", lost.stdout)
+        self.assertIn("current:  agent-os v2", self.seats("version").stdout)  # the hooks are fine, so they stay
 
 
 if __name__ == "__main__":

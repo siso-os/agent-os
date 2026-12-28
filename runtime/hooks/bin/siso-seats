@@ -11,6 +11,7 @@ import io
 import json
 import os
 import platform
+import pwd
 import re
 import shutil
 import stat
@@ -29,6 +30,7 @@ OVERLAY_FILES = ("kit-hooks.json", "kit-seats.json")
 OVERLAY_OFF = {"", "0", "false", "none", "off", "/dev/null"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 KEEP_RELEASES = 5
+COMMAND = ".local/bin/siso-seats"
 MANUAL = "manual rollback"  # holds every later release until `update --retry` or `install`
 UNSURE_LIMIT_S = 1800  # a check that cannot finish for this long is reported as a failure
 SKILL_HOMES = (
@@ -636,6 +638,44 @@ def find_bad_link(home: Path, kit_root: Path, rel_dir: Path) -> str:
     return ""
 
 
+def link_command(home: Path, kit_root: Path) -> None:
+    """Make `siso-seats` typeable from any shell. The link goes through `current`, so it follows each release and `back`."""
+    link, target = home / COMMAND, kit_root / "current/bin/siso-seats"
+    if link.is_symlink() and Path(os.readlink(link)) == target:
+        return
+    if os.path.lexists(link):
+        print(f"left ~/{COMMAND} alone: something else has that name (this one is {target})")
+    elif target.is_file():
+        atomic_symlink(target, link)
+
+
+def command_problem(home: Path, kit_root: Path) -> str:
+    """Say why a person at a fresh login shell could not type `siso-seats`, or return an empty string."""
+    link, target = home / COMMAND, kit_root / "current/bin/siso-seats"
+    if not (link.is_symlink() and Path(os.readlink(link)) == target):
+        return ""  # no release has the command, or the name is someone else's and link_command has said so
+    user = pwd.getpwuid(os.getuid())
+    shell = user.pw_shell or "/bin/sh"
+    env = {"HOME": str(home), "USER": user.pw_name, "LOGNAME": user.pw_name, "SHELL": shell, "TERM": "dumb"}
+    try:
+        ran = subprocess.run([shell, "-lc", "command -v siso-seats"], env=env, cwd="/", capture_output=True,
+                             stdin=subprocess.DEVNULL, text=True, timeout=20, start_new_session=True)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""  # a profile that hangs says nothing about the command
+    if ran.returncode == 0:
+        return ""
+    return f"`siso-seats` is not found from a login shell ({shell}): add ~/.local/bin to its PATH; until then run {target}"
+
+
+def command_checked(home: Path, kit_root: Path) -> int:
+    """Exit code for the command check. It never moves a release: the hooks are not at fault."""
+    link_command(home, kit_root)
+    if problem := command_problem(home, kit_root):
+        print(f"FAIL: {problem}")
+        return 1
+    return 0
+
+
 def after_check(
     home: Path,
     kit_root: Path,
@@ -1014,7 +1054,7 @@ def cmd_install(args: argparse.Namespace, home: Path, kit_root: Path, source: st
         f"installed {sha[:12]} ({machine}, {verdict}): {changed} link(s) updated, "
         f"{len(reports['unknown'])} unknown skill(s), {len(reports['agents'])} replaced agent(s){suffix}"
     )
-    return 0
+    return command_checked(home, kit_root)
 
 
 def refuse_release(kit_root: Path, bad: str, keep: str, reason: str) -> int:
@@ -1074,9 +1114,9 @@ def cmd_update(args: argparse.Namespace, home: Path, kit_root: Path, source: str
         target, external = plan_release(source, commit, machine, home)
         if target == current and (releases / current).is_dir():
             if st.get("sha") != current or st.get("verdict") != "ok":
-                return recheck_current(home, kit_root, current, st)
+                return recheck_current(home, kit_root, current, st) or command_checked(home, kit_root)
             print(f"up to date ({current[:12]})" + (f" ({repaired} link(s) repaired)" if repaired else ""))
-            return 0
+            return command_checked(home, kit_root)
         held = st.get("last_rollback") or {}
         manual = held.get("reason") == MANUAL
         if (manual or held.get("from") == target) and not args.commit and not args.retry:
@@ -1086,7 +1126,7 @@ def cmd_update(args: argparse.Namespace, home: Path, kit_root: Path, source: str
                 f"holding {current[:12]} ({target[:12]} was refused: {held['reason']}; "
                 "try again: siso-seats update --retry)"
             )
-            return 0
+            return command_checked(home, kit_root)
         final = stage_release(kit_root, source, commit, tip, machine, target, external)
     except CouldNotTell as exc:
         return stay_put(kit_root, current, str(exc), st)
@@ -1107,7 +1147,7 @@ def cmd_update(args: argparse.Namespace, home: Path, kit_root: Path, source: str
     print_hooks(home, kit_root)
     prune_releases(kit_root)
     print(f"updated {current[:12]} -> {target[:12]} ({verdict})")
-    return 0
+    return command_checked(home, kit_root)
 
 
 def cmd_rollback(_args: argparse.Namespace, home: Path, kit_root: Path, _source: str) -> int:
@@ -1136,6 +1176,9 @@ def cmd_uninstall(_args: argparse.Namespace, home: Path, kit_root: Path, _source
         raise SeatsError("nothing to uninstall (no manifest.json)")
     manifest = read_json(mfile)
     restored = 0
+    command = home / COMMAND
+    if command.is_symlink() and Path(os.readlink(command)) == kit_root / "current/bin/siso-seats":
+        command.unlink()
     for rel, rec in reversed(list(manifest.get("entries", {}).items())):
         dst = home / rel
         if dst.is_symlink() and (str(kit_root) in os.readlink(dst) or rec.get("kind") == "external-link"):
@@ -1263,6 +1306,9 @@ def cmd_status(args: argparse.Namespace, home: Path, kit_root: Path, _source: st
         for rel in switch_on_hooks(home, kit_root, read_manifest(cur / "hooks/hooks.manifest.json"), write=False):
             print(f"DRIFT: ~/{rel} (hooks differ from the kit's; the next `siso-seats update` puts them right)")
             bad += 1
+    if cur_sha and (problem := command_problem(home, kit_root)):
+        print(f"FAIL: {problem}")
+        bad += 1
     for warn in codex_warnings(home):
         print(warn)
     if bad == 0:
