@@ -13,7 +13,7 @@ const ROUTER = fileURLToPath(new URL('../hooks/diet-router.mjs', import.meta.url
 const HOOK = join(TOOLS, 'siso-diet-hook');
 
 function runRouter(payload, extraEnv = {}) {
-  const env = { ...process.env, PATH: `${TOOLS}:${process.env.PATH || ''}`, ...extraEnv };
+  const env = { ...process.env, SISO_NATIVE_DISABLE: '1', PATH: `${TOOLS}:${process.env.PATH || ''}`, ...extraEnv };
   delete env.SISO_DIET_RAW;
   if (!('SISO_DIET_HOOK' in extraEnv)) delete env.SISO_DIET_HOOK;
   const res = spawnSync(process.execPath, [ROUTER], {
@@ -68,7 +68,7 @@ test('fast-path never bypasses repo_guard or advisory sleep/grep rules', () => {
   assert.match(grepOut?.hookSpecificOutput?.updatedInput?.command || '', /siso-spill/);
 });
 
-test('large unbounded Read of a .diff/.txt gets a non-blocking slice hint; bounded or small Reads stay silent', { todo: 'fails the same way against the tool the kit runs live (28 Dec 2026)' }, () => {
+test('large unbounded Read of a .diff/.txt gets a non-blocking slice hint; bounded or small Reads stay silent', () => {
   const dir = mkdtempSync(join(tmpdir(), 'diet-read-'));
   const big = join(dir, 'change.diff');
   const small = join(dir, 'small.diff');

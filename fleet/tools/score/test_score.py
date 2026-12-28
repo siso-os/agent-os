@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Focused tests for kit/score/score.py (prompt lock, batch resume, band, unknown group, plain page)."""
+"""Focused tests for tools/score/score.py (prompt lock, batch resume, band, unknown group, plain page)."""
 
 from __future__ import annotations
 

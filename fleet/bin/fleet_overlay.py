@@ -10,7 +10,7 @@ import json
 import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-OFF = ('', '0', 'false', 'none', os.devnull)
+OFF = ('', '0', 'false', 'none', 'off', os.devnull)
 
 
 def path_of(name):
@@ -20,6 +20,8 @@ def path_of(name):
         return None
     place = os.path.expanduser(place)
     tries = (place, os.path.join(place, 'factory', 'overlay', file), os.path.join(place, file))
+    if 'SISO_OVERLAY' not in os.environ:
+        tries += (os.path.join(os.path.dirname(ROOT), 'overlay', file),)
     return next((p for p in tries if os.path.isfile(p)), None)
 
 

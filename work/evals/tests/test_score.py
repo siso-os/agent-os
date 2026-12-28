@@ -1,5 +1,7 @@
 import json
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -78,6 +80,20 @@ class Score(unittest.TestCase):
         self.assertEqual(res['jobs_completed'], 40)
         self.assertEqual(res['suite_id'], SUITE_ID)
         self.assertEqual(res['gaps'], [])
+
+    def test_cli_from_an_unrelated_directory_with_offline_fixture(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def run(*args):
+                proc = subprocess.run([sys.executable, str(score.HERE / 'score.py'), *args],
+                                      cwd=folder, capture_output=True, text=True)
+                return proc.returncode, json.loads(proc.stdout)
+
+            code, empty = run()
+            self.assertEqual((code, empty['verdict'], empty['jobs_completed']), (1, 'UNPROVEN', 0))
+            fixture = Path(folder) / 'mock.jsonl'
+            fixture.write_text(''.join(json.dumps(row) + '\n' for row in make_run(jobs=LIVE_JOBS)))
+            code, paired = run(fixture.name)
+            self.assertEqual((code, paired['jobs_completed'], paired['gaps']), (0, 40, []))
 
     def test_planted_missing_object_fails_to_unproven(self):
         full = make_run(jobs=LIVE_JOBS)

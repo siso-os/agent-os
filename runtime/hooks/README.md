@@ -29,6 +29,9 @@ The installer writes versioned source under `~/.siso/agent-hooks/`, merges SISO-
 | `pending-stop` | `baseline` | Stops a turn ending while the session's own background command or PR is still open |
 | `advisor` | `baseline` | Opt-in pre-completion advisor consult after code edits |
 | `continual-learning` | `baseline` | Opt-in memory-update prompt (never wired into default profiles) |
+| `read-dedupe` | `baseline` | Hints when a previously read file is unchanged (opt-in only) |
+| `session-cache-pin` | `baseline` | Reports seat changes and idle gaps (opt-in only) |
+| `token-budget` | `baseline` | Shows remaining context after tool calls (opt-in only) |
 | `command-group` | `fleet` | Restores Linux command memory isolation for Claude Bash |
 | `ui-kit` | `fleet` | Lays our look under a bare T3 HTML page and names what to start a new screen from |
 | `lead-memory` | `fleet` | Injects standing-lead objectives, memory, and open task rows on session start/resume/compact |
@@ -76,3 +79,18 @@ that repo holds `kit/agent-os.lock`, lays the pinned release of these hooks over
 - The installer links the command at `~/.local/bin/siso-seats`, through `current`, so it follows each release and `back`. A file of
   someone else's with that name is left alone. `install`, `update` and `status` fail when a login shell cannot find it.
 - `siso-seats back`: one command back; nothing newer is installed until `update --retry` (or `install`) goes forward.
+
+## Seat releases
+
+From a clean checkout of the release commit, build the archive and publish it together with the checksum file.
+
+```sh
+python3 runtime/hooks/scripts/bundle.py agent-os-hooks.tar.gz > SHA256SUMS
+sha256sum --check SHA256SUMS
+```
+
+The builder reads committed hooks, outcomes and fleet files from Git. It includes commands, tools, proofs, native sources and Rust crates. The per-file SHA-256 manifest covers the public archive. Set the private checkout's `kit/agent-os.lock` to the release version, URL and archive SHA-256. Deploy the updated installer there before switching the pin. A legacy installer only understands hooks and commands.
+
+At install time `siso-seats` reads the private checkout's committed `factory/overlay/*.json` into the local release. Every overlay change creates a new release. No private overlay is published. Only commands named in `kit-seats.json` get links. Keep the old command in place until both the current and previous releases carry it.
+
+Run `siso-seats update`, then `siso-seats version`. Use `siso-seats back` to check and switch to the previous release with its matching overlays. Manual rollback holds until `siso-seats update --retry`. Earlier hooks-only pins still use their pinned archive checksum.

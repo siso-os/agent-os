@@ -68,6 +68,11 @@ jobs:
           python3 -m unittest work/lander/tests/test_ship_lander.py 2>&1 | tee "$RUNNER_TEMP/lander.log"
           grep -qE '^Ran (5[0-9]|[6-9][0-9]|[0-9]{3,}) tests' "$RUNNER_TEMP/lander.log"
           grep -qx 'OK' "$RUNNER_TEMP/lander.log"   # a skipped test would make it "OK (skipped=1)"
+      - name: Outcome receipts and release checksum
+        run: |
+          python3 -m unittest runtime/outcomes/tests/test_receipt.py
+          python3 runtime/hooks/scripts/bundle.py "$RUNNER_TEMP/agent-os-hooks.tar.gz" > "$RUNNER_TEMP/SHA256SUMS"
+          (cd "$RUNNER_TEMP" && sha256sum --check SHA256SUMS)
       - name: Evals scorer and frozen 40-job scar compiler
         run: |
           python3 work/evals/scar_compiler.py --verify

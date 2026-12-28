@@ -568,20 +568,20 @@ def laptop_disk_line(usage=None, floor_gb=25):
 
 
 def learn_score():
-    """kit/score/score.py of the release this file is in. Not R: a measuring run points R at a copy without kit/."""
-    spec = importlib.util.spec_from_file_location('learn_score', os.path.join(os.path.dirname(B), 'kit', 'score', 'score.py'))
+    """tools/score/score.py of the release this file is in. Use the installed location even during a measuring run."""
+    spec = importlib.util.spec_from_file_location('learn_score', os.path.join(os.path.dirname(B), 'tools', 'score', 'score.py'))
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
 
 
 def corrections_line(run=True):
-    """Agent quality as one number (decision 101): SISO last-250 correction rate (A + B) from kit/score/score.py.
+    """Agent quality as one number (decision 101): SISO last-250 correction rate (A + B) from tools/score/score.py.
     A count that could not run says so, and the page still renders."""
     try:
         return learn_score().morning_line(YDAY, run=run)
     except Exception as e:
-        return f'- **Corrections:** not counted today (kit/score/score.py failed: {type(e).__name__}).'
+        return f'- **Corrections:** not counted today (tools/score/score.py failed: {type(e).__name__}).'
 
 
 MISTAKES = ('-R', 'example-org/siso-omarchy', '--label', 'repeated-mistake')
@@ -589,7 +589,7 @@ MISTAKES = ('-R', 'example-org/siso-omarchy', '--label', 'repeated-mistake')
 
 def mistake_text(score, rows, group, count, of):
     cases = [r for r in reversed(rows) if r.get('group') == group and r.get('summary')][:8]
-    return '\n'.join([f'{OWNER} had to step in for this {count} times in his last {of} messages. The morning job counts it (`kit/score/score.py`) '
+    return '\n'.join([f'{OWNER} had to step in for this {count} times in his last {of} messages. The morning job counts it (`tools/score/score.py`) '
                       'and keeps this number current.', '', 'Latest cases, in neutral words:', '',
                       *(f"- {r.get('day') or '?'}: {score.clean_summary(r['summary'])}" for r in cases), '',
                       '**Done when** a design change, a type, a check or a test makes the mistake impossible or catches it. A sentence in a rules '

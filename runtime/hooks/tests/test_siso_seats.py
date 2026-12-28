@@ -1,6 +1,7 @@
 """The kit installer with a pinned release, in a throwaway home: it installs, refuses a release whose guard no longer
 refuses, keeps the old one running, and goes back."""
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -68,6 +69,84 @@ class PinnedRelease(unittest.TestCase):
         return subprocess.run([sys.executable, str(SEATS), *args, "--home", str(self.home), "--source", str(self.src),
                                "--machine", "laptop"], capture_output=True, text=True, env=env, timeout=300,
                               cwd=self.dir)  # a throwaway folder: the recorded inputs must answer the same from here
+
+    def test_full_bundle_verifies_pinned_bytes_and_restores_overlay_on_back(self):
+        archive = self.dir / "agent-os-hooks.tar.gz"
+        builder = HOOKS / "scripts/bundle.py"
+
+        def build():
+            return subprocess.check_output([sys.executable, str(builder), str(archive)], cwd=self.dir, text=True)
+
+        first = build()
+        self.assertEqual(first, build())
+        self.assertEqual(first, f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n")
+        with tarfile.open(archive) as tree:
+            paths = tree.getnames()
+            self.assertFalse(any(name.startswith(("overlay/", "factory/", "fleet/kit/")) for name in paths))
+            self.assertEqual(len(paths), len(set(paths)))
+            self.assertIn("agent-os.sha256.json", paths)
+        current = self.home / ".siso/kit/current"
+        overlay = self.src / "factory/overlay"
+        lock = {"version": "full", "url": archive.as_uri(), "sha256": first.split()[0]}
+        (self.src / "kit/agent-os.lock").write_text(json.dumps(lock))
+
+        def commit(value):
+            (overlay / "bin-example.json").write_text(json.dumps({"value": value}))
+            self.git("add", "-A")
+            self.git("commit", "-qm", value)
+
+        def read_overlay():
+            env = {**os.environ, "HOME": str(self.home), "PYTHONDONTWRITEBYTECODE": "1"}
+            env.pop("SISO_OVERLAY", None)
+            probe = ("import fleet_overlay; from control_plane.overlay import load_overlay_json; "
+                     "print(fleet_overlay.load('example')['value'], "
+                     "load_overlay_json('factory/overlay/bin-example.json')['value'])")
+            env["PYTHONPATH"] = os.pathsep.join(str(current / "fleet" / d) for d in ("bin", "tools"))
+            return subprocess.check_output([sys.executable, "-c", probe], env=env, cwd=self.dir, text=True).strip()
+
+        commit("one")
+        (overlay / "bin-example.json").write_text("uncommitted")
+        installed = self.seats("install")
+        self.assertEqual(installed.returncode, 0, installed.stdout + installed.stderr)
+        self.assertEqual(read_overlay(), "one one")
+        for name in ("fleet/bin/heavy", "fleet/tools/control_plane/overlay.py", "fleet/native/native.manifest.json",
+                     "fleet/rust/siso-room-fast/Cargo.toml", "runtime/outcomes/receipt.py"):
+            self.assertTrue((current / name).is_file(), name)
+        self.assertTrue(os.access(current / "fleet/bin/heavy", os.X_OK))
+        old = current.resolve()
+        commit("two")
+        updated = self.seats("update")
+        self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
+        self.assertNotEqual(current.resolve(), old)
+        self.assertEqual(read_overlay(), "two two")
+        self.assertEqual(self.seats("back").returncode, 0)
+        self.assertEqual(current.resolve(), old)
+        self.assertEqual(read_overlay(), "one one")
+
+        damaged = self.home / ".siso/kit/previous/fleet/tools/control_plane/overlay.py"
+        damaged.chmod(0o644)
+        damaged.write_text("# corrupted")
+        refused = self.seats("back")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("checksum mismatch", refused.stderr)
+        self.assertEqual(current.resolve(), old)
+
+        # Pin a valid outer digest for an archive with a stale per-file digest.
+        bad = self.dir / "bad.tar.gz"
+        with tarfile.open(archive) as tree, tarfile.open(bad, "w:gz") as out:
+            for member in tree:
+                data = tree.extractfile(member).read()
+                if member.name == "fleet/bin/heavy":
+                    self.assertTrue(data)
+                    data = bytes([data[0] ^ 1]) + data[1:]
+                out.addfile(member, io.BytesIO(data))
+        lock.update(url=bad.as_uri(), sha256=hashlib.sha256(bad.read_bytes()).hexdigest())
+        (self.src / "kit/agent-os.lock").write_text(json.dumps(lock))
+        commit("three")
+        refused = self.seats("update", "--retry")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("manifest mismatch", refused.stderr)
+        self.assertEqual(current.resolve(), old)
 
     def test_install_refuse_and_back(self):
         self.pin("v1")

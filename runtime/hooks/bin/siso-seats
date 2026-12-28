@@ -24,9 +24,9 @@ import tomllib
 import urllib.request
 from pathlib import Path
 
-# What a release takes from the private overlay (factory/overlay), so that the hooks and this tool find it beside them on
-# every machine. kit-hooks.json is read by hooks/lib/overlay.mjs, kit-seats.json here. The public copy has neither.
-OVERLAY_FILES = ("kit-hooks.json", "kit-seats.json", "bin-siso-remote-offload.json")  # the last is read by fleet/bin
+# Only these public trees can enter an archive. Overlay values come from the separate checkout at install time.
+BUNDLE_ROOTS = ("runtime/hooks", "runtime/outcomes", "fleet/bin", "fleet/tools", "fleet/native", "fleet/rust", "fleet/proofs")
+BUNDLE_MANIFEST = "agent-os.sha256.json"
 OVERLAY_OFF = {"", "0", "false", "none", "off", "/dev/null"}
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 KEEP_RELEASES = 5
@@ -359,31 +359,66 @@ def fetch_release(kit_root: Path, lock: dict) -> bytes:
     return data
 
 
+def release_path(name: str) -> Path | None:
+    path = Path(name)
+    if path.is_absolute() or ".." in path.parts or str(path) != name:
+        raise BrokenRelease(f"unsafe archive member: {name}")
+    if len(path.parts) < 3 or "/".join(path.parts[:2]) not in BUNDLE_ROOTS:
+        raise BrokenRelease(f"unexpected archive member: {name}")
+    if path.parts[:2] != ("runtime", "hooks"):
+        return path
+    relative = path.relative_to("runtime/hooks")
+    if str(relative) in ("bin/siso-seats", "bin/siso-seats-check-live"):
+        return relative
+    if relative.parts[0] in ("hooks", "mods", "scripts", "tests", "hooks.manifest.json", "selfcheck.json"):
+        return Path("hooks") / relative
+    return None
+
+
 def add_release(data: bytes, stage: Path) -> None:
-    """Lay the public release over the private kit/: its hooks and its installer win, and a file only the overlay has stays."""
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
-        for member in tf.getmembers():
-            parts = Path(member.name).parts
-            if parts[:2] == ("fleet", "bin") and len(parts) > 2 and member.isfile():  # commands the release ships
-                if ".." in parts:
-                    raise BrokenRelease(f"unsafe archive member: {member.name}")
-                dest = stage / Path(*parts)
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(tf.extractfile(member).read())
-                os.chmod(dest, 0o755 if member.mode & 0o111 else 0o644)
-                continue
-            if parts[:2] != ("runtime", "hooks") or len(parts) < 3 or not member.isfile():
-                continue
-            name = Path(*parts[2:])
-            top = name.parts[0]
-            if ".." in parts:
-                raise BrokenRelease(f"unsafe archive member: {member.name}")
-            if top not in ("hooks", "mods", "scripts", "tests", "hooks.manifest.json", "selfcheck.json") and str(name) != "bin/siso-seats":
-                continue
-            dest = stage / name if str(name) == "bin/siso-seats" else stage / "hooks" / name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(tf.extractfile(member).read())
-            os.chmod(dest, 0o755 if member.mode & 0o111 else 0o644)
+    """Check the exact public file set before installing. Old hooks + bin pins remain usable."""
+    files = {}
+    hashes = {}
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tf:
+            for member in tf:
+                if member.isdir():
+                    continue
+                if not member.isfile() or member.name in files:
+                    raise BrokenRelease(f"invalid archive member: {member.name}")
+                body = tf.extractfile(member).read()
+                files[member.name] = (body, member.mode)
+                if member.name != BUNDLE_MANIFEST:
+                    release_path(member.name)
+                    hashes[member.name] = hashlib.sha256(body).hexdigest()
+        extended = BUNDLE_MANIFEST in files
+        if extended:
+            if json.loads(files.pop(BUNDLE_MANIFEST)[0]) != hashes:
+                raise BrokenRelease("release SHA-256 manifest mismatch")
+            for root in BUNDLE_ROOTS:
+                if not any(name.startswith(root + "/") for name in files):
+                    raise BrokenRelease(f"missing release tree: {root}")
+        elif any(not name.startswith(("runtime/hooks/", "fleet/bin/")) for name in files):
+            raise BrokenRelease("extended release missing SHA-256 manifest")
+    except (tarfile.TarError, EOFError, OSError, ValueError) as exc:
+        raise BrokenRelease("invalid release archive or manifest") from exc
+
+    installed = {}
+    for name, (body, mode) in files.items():
+        relative = release_path(name)
+        if relative is None:
+            continue
+        dest = stage / relative
+        if dest.resolve() != stage.resolve() / relative:
+            raise BrokenRelease(f"unsafe release destination: {relative}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(body)
+        os.chmod(dest, 0o755 if mode & 0o111 else 0o644)
+        installed[str(relative)] = hashes[name]
+    if extended:
+        for path in (stage / "overlay").glob("*.json"):
+            installed[str(path.relative_to(stage))] = hashlib.sha256(path.read_bytes()).hexdigest()
+        (stage / BUNDLE_MANIFEST).write_text(json.dumps(installed, sort_keys=True), "utf-8")
 
 
 def read_manifest(path: Path) -> dict:
@@ -397,10 +432,17 @@ def read_manifest(path: Path) -> dict:
 
 
 def overlay_blobs(source: str, commit: str) -> dict[str, str]:
-    """The overlay files a commit has for a release: name -> git object."""
-    paths = [f"factory/overlay/{name}" for name in OVERLAY_FILES]
-    listed = git("-C", str(Path(source).resolve()), "ls-tree", "--full-tree", commit, *paths).stdout
-    return {Path(path).name: sha for _mode, _kind, sha, path in (line.split(None, 3) for line in listed.splitlines())}
+    """Every regular JSON file in the private overlay contributes to release identity."""
+    listed = git("-C", str(Path(source).resolve()), "ls-tree", "-z", commit, "factory/overlay/").stdout
+    blobs = {}
+    for entry in listed.rstrip("\0").split("\0") if listed else []:
+        meta, path = entry.split("\t", 1)
+        mode, kind, sha = meta.split()
+        if path.endswith(".json"):
+            if kind != "blob" or mode not in ("100644", "100755"):
+                raise BrokenRelease("overlay JSON must be a regular file")
+            blobs[Path(path).name] = sha
+    return blobs
 
 
 def plan_release(source: str, commit: str, machine: str, home: Path) -> tuple[str, dict[str, str]]:
@@ -461,10 +503,30 @@ def extract_kit_from_checkout(source: str, sha: str, tip: str, stage: Path) -> N
 
 
 def add_overlay(source: str, commit: str, stage: Path) -> None:
-    """The hooks run from the release and never see the repo, so what they know of our partners' houses goes along."""
-    for name, sha in overlay_blobs(source, commit).items():
-        (stage / "overlay").mkdir(exist_ok=True)
-        (stage / "overlay" / name).write_text(git("-C", str(Path(source).resolve()), "cat-file", "blob", sha).stdout, "utf-8")
+    """Read all selected blobs together, preserving the bytes of the pinned commit."""
+    blobs = overlay_blobs(source, commit)
+    if not blobs:
+        return
+    folder = stage / "overlay"
+    if folder.is_symlink():
+        raise BrokenRelease("unsafe overlay folder")
+    folder.mkdir(exist_ok=True)
+    try:
+        result = subprocess.run(["git", "-C", source, "cat-file", "--batch"],
+                                input="".join(f"{sha}\n" for sha in blobs.values()).encode(),
+                                capture_output=True, env=git_env(), check=True,
+                                timeout=float(os.environ.get("SISO_SEATS_GIT_TIMEOUT", "30")))
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise CouldNotTell("cannot read overlay blobs") from exc
+    stream = io.BytesIO(result.stdout)
+    for name, sha in blobs.items():
+        header = stream.readline().decode().split()
+        if header[:2] != [sha, "blob"] or (folder / name).is_symlink():
+            raise BrokenRelease(f"invalid overlay/{name}")
+        data = stream.read(int(header[2]))
+        if stream.read(1) != b"\n":
+            raise BrokenRelease(f"incomplete overlay/{name}")
+        (folder / name).write_bytes(data)
 
 
 def link_external_skills(stage: Path, external: dict[str, str]) -> None:
@@ -531,6 +593,18 @@ def claude_mods(manifest: dict) -> list[str]:
 
 
 def check_release_files(rel_dir: Path) -> tuple[str, str, list[dict]]:
+    # Recheck installed bytes before activation and before switching back to an older release.
+    if (rel_dir / BUNDLE_MANIFEST).exists() or (rel_dir / "fleet/tools").exists():
+        expected = read_json(rel_dir / BUNDLE_MANIFEST)
+        if not isinstance(expected, dict) or not expected:
+            return ("broken", "invalid release SHA-256 manifest", [])
+        for name, digest in expected.items():
+            path = rel_dir / name
+            try:
+                if not path.resolve().is_relative_to(rel_dir.resolve()) or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+                    return ("broken", f"release checksum mismatch: {name}", [])
+            except OSError:
+                return ("broken", f"unreadable release file: {name}", [])
     for req in ("seat.md", "text/owner.md", "hooks/hooks.manifest.json", "bin/siso-seats"):
         path = rel_dir / req
         try:
@@ -549,11 +623,14 @@ def check_release_files(rel_dir: Path) -> tuple[str, str, list[dict]]:
     hooks = read_manifest(rel_dir / "hooks/hooks.manifest.json").get("hooks") or []
     if not hooks:
         return ("broken", "invalid or empty hooks.manifest.json", [])
-    for name in OVERLAY_FILES:
-        path = rel_dir / "overlay" / name
-        if path.is_file() and not (isinstance(rules := read_json(path), dict) and rules):
-            return ("broken", f"invalid overlay/{name}", [])
-        if path.is_file():
+    for path in (rel_dir / "overlay").glob("*.json"):
+        try:
+            rules = json.loads(path.read_bytes())
+        except (OSError, ValueError):
+            return ("broken", f"invalid overlay/{path.name}", [])
+        if not isinstance(rules, dict) or (path.name in ("kit-hooks.json", "kit-seats.json", "bin-siso-remote-offload.json") and not rules):
+            return ("broken", f"invalid overlay/{path.name}", [])
+        if path.name == "kit-hooks.json":
             hooks = hooks + rules.get("manifest_hooks", [])
     for mod in claude_mods(read_manifest(rel_dir / "hooks/hooks.manifest.json")):
         if not (rel_dir / "hooks" / mod / ".claude-plugin/plugin.json").is_file():

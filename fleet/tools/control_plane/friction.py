@@ -671,7 +671,7 @@ def action_queue(t3, sessions, corrections, machine, top, relay=None):
         top_cause, n = next(iter(corrections["by_cause"].items()))
         add(40 + min(40, corrections["total"] * 2), f"founder corrections ({top_cause} leads)",
             f"{corrections['total']} in window; " + ", ".join(f"{k}={v}" for k, v in list(corrections["by_cause"].items())[:4]),
-            "kit/score/score.py   # then fix the top cause at its source (hook, brief or prompt)")
+            "tools/score/score.py   # then fix the top cause at its source (hook, brief or prompt)")
     q.sort(key=lambda r: -r["severity"])
     for i, r in enumerate(q, 1):
         r["rank"] = i
