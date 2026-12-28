@@ -64,7 +64,7 @@ MIT licensed.
 
 `bin/siso-seats` builds a release from your own private repo (`kit/` seat text and skills, `factory/overlay/` names) and, when
 that repo holds `kit/agent-os.lock`, lays the pinned release of these hooks over it. The lock is
-`{"version": "...", "url": "...tar.gz", "sha256": "...", "machines": ["..."]}`.
+`{"version": "...", "url": "...tar.gz", "sha256": "...", "hosts": ["..."]}`.
 
 - `siso-seats install` or `update`: builds, replays `selfcheck.json`, and only then moves the seats. A failure leaves the old release running.
 - `siso-seats version`: the release running and the one before it.

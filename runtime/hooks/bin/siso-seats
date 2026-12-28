@@ -319,13 +319,15 @@ LOCK = "kit/agent-os.lock"
 
 def release_lock(source: str, commit: str, machine: str) -> dict:
     """The released Agent OS this commit of the private repo pins for this machine, or {} where it pins none: the kit then
-    comes from the repo's own kit/ alone, as before. `machines` in the lock rolls a release out one machine at a time."""
+    comes from the repo's own kit/ alone, as before. `hosts` in the lock, by host name, rolls a release out one machine at a
+    time: two machines may read the same machine profile."""
     shown = git("-C", str(Path(source).resolve()), "show", f"{commit}:{LOCK}", check=False)
     if shown.returncode != 0:
         return {}
     try:
         lock = json.loads(shown.stdout)
-        if machine not in lock.get("machines", [machine]):
+        host = platform.node().split(".")[0].lower()
+        if host not in [str(name).lower() for name in lock.get("hosts", [host])]:
             return {}
         if not (lock["version"] and lock["url"] and re.fullmatch(r"[0-9a-f]{64}", lock["sha256"])):
             raise ValueError("version, url and sha256 are needed")
