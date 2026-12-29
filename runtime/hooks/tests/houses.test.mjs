@@ -84,5 +84,8 @@ test('the manifest starts the hooks it should', () => {
     .flatMap(host => Object.values(host.events).flat()).map(entry => entry.hook));
   const unwired = manifest.hooks.filter(h => !active.has(h.id)).map(h => h.id);
   assert.deepEqual(unwired, manifest.opt_in.ids);
-  assert.ok(unwired.includes('continual-learning'));
+  assert.deepEqual(unwired, []);
+  for (const id of ['read-dedupe', 'session-cache-pin', 'token-budget', 'continual-learning']) {
+    assert.ok(active.has(id), `${id} should be wired into baseline profile`);
+  }
 });

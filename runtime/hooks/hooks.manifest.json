@@ -65,25 +65,25 @@
       "id": "continual-learning",
       "profile": "baseline",
       "file": "hooks/continual-learning.mjs",
-      "description": "Continual learning (ported from Cursor's continual-learning plugin, MIT © Cursor): every N turns and minutes, ask for a memory update. Opt-in only; never wired into default profiles."
+      "description": "Continual learning (ported from Cursor's continual-learning plugin, MIT © Cursor): every N turns and minutes, ask for a memory update."
     },
     {
       "id": "read-dedupe",
       "profile": "baseline",
       "file": "hooks/read-dedupe.mjs",
-      "description": "Hints when a previously read file is unchanged. Opt-in only."
+      "description": "Hints when a previously read file is unchanged (runtime env-gated via SISO_READ_DEDUPE)."
     },
     {
       "id": "session-cache-pin",
       "profile": "baseline",
       "file": "hooks/session-cache-pin.mjs",
-      "description": "Reports seat changes and idle gaps. Opt-in only."
+      "description": "Reports seat changes and idle gaps (runtime env-gated via SISO_CACHE_PIN_GUARD)."
     },
     {
       "id": "token-budget",
       "profile": "baseline",
       "file": "hooks/token-budget.mjs",
-      "description": "Shows remaining context after tool calls. Opt-in only."
+      "description": "Shows remaining context after tool calls (runtime env-gated via SISO_TOKEN_BUDGET_FOOTER)."
     },
     {
       "id": "command-group",
@@ -164,7 +164,8 @@
         "target": ".claude/settings.json",
         "events": {
           "SessionStart": [
-            { "hook": "agent-state", "args": ["idle"] }
+            { "hook": "agent-state", "args": ["idle"] },
+            { "hook": "read-dedupe", "matcher": "^compact$", "timeout": 5 }
           ],
           "UserPromptSubmit": [
             { "hook": "agent-state", "args": ["working"] }
@@ -172,13 +173,16 @@
           "PreToolUse": [
             { "hook": "safety-guard", "matcher": "Bash", "timeout": 10 },
             { "hook": "safety-guard", "matcher": "^mcp__t3-code__(delegate_task|t3_thread_launch|create_threads|t3_thread_configure|t3_thread_send|t3_thread_organize|link_pull_requests?)$", "timeout": 10 },
-            { "hook": "context-guard", "matcher": "Bash|Read|Edit|Write|Agent|Task", "timeout": 10 }
+            { "hook": "context-guard", "matcher": "Bash|Read|Edit|Write|Agent|Task", "timeout": 10 },
+            { "hook": "read-dedupe", "matcher": "Read|Write|Edit|MultiEdit|NotebookEdit", "timeout": 5 }
           ],
           "PostToolUse": [
             { "hook": "skill-events", "matcher": "Skill", "async": true },
             { "hook": "verification-state", "matcher": "Bash|Edit|Write|MultiEdit|apply_patch|exec|exec_command|functions\\.exec", "timeout": 10 },
             { "hook": "pending-stop", "args": ["mark"], "matcher": "^(Bash|BashOutput|TaskOutput|KillShell|KillBash|TaskStop|mcp__t3-code__delegate_task|mcp__t3-code__task_status|mcp__t3-code__task_cancel|mcp__t3-code__t3_thread_wait|mcp__t3-code__watch_pull_request)$", "timeout": 10 },
-            { "hook": "advisor", "args": ["mark"], "matcher": "Edit|Write|MultiEdit|NotebookEdit", "timeout": 10 }
+            { "hook": "advisor", "args": ["mark"], "matcher": "Edit|Write|MultiEdit|NotebookEdit", "timeout": 10 },
+            { "hook": "session-cache-pin", "timeout": 5 },
+            { "hook": "token-budget", "timeout": 5 }
           ],
           "PreCompact": [
             { "hook": "checkpoint", "timeout": 10 }
@@ -187,7 +191,8 @@
             { "hook": "verify-stop", "timeout": 10 },
             { "hook": "agent-state", "args": ["idle"], "async": true },
             { "hook": "pending-stop", "args": ["stop"], "timeout": 10 },
-            { "hook": "advisor", "args": ["stop"], "timeout": 10 }
+            { "hook": "advisor", "args": ["stop"], "timeout": 10 },
+            { "hook": "continual-learning", "timeout": 10 }
           ],
           "SessionEnd": [
             { "hook": "agent-state", "args": ["released"], "async": true }
@@ -212,17 +217,39 @@
           ],
           "PreToolUse": [
             { "hook": "safety-guard", "timeout": 10 },
-            { "hook": "context-guard", "timeout": 10 }
+            { "hook": "context-guard", "timeout": 10 },
+            { "hook": "read-dedupe", "timeout": 5 }
           ],
           "PostToolUse": [
-            { "hook": "verification-state", "matcher": "Bash|Edit|Write|apply_patch|exec|exec_command|functions\\.exec", "timeout": 10 }
+            { "hook": "verification-state", "matcher": "Bash|Edit|Write|apply_patch|exec|exec_command|functions\\.exec", "timeout": 10 },
+            { "hook": "session-cache-pin", "timeout": 5 },
+            { "hook": "token-budget", "timeout": 5 }
           ],
           "Stop": [
             { "hook": "verify-stop", "timeout": 10 },
-            { "hook": "agent-state", "args": ["idle"] }
+            { "hook": "agent-state", "args": ["idle"] },
+            { "hook": "continual-learning", "timeout": 10 }
           ],
           "PreCompact": [
             { "hook": "checkpoint", "timeout": 10 }
+          ]
+        }
+      },
+      "antigravity": {
+        "target": ".gemini/config/hooks.json",
+        "format": "antigravity",
+        "section": "siso-agent-hooks",
+        "optional_dir": ".gemini",
+        "events": {
+          "PreToolUse": [
+            { "hook": "read-dedupe", "matcher": "read_file|view_file|write_file|edit_file", "timeout": 5 }
+          ],
+          "PostToolUse": [
+            { "hook": "session-cache-pin", "timeout": 5 },
+            { "hook": "token-budget", "timeout": 5 }
+          ],
+          "Stop": [
+            { "hook": "continual-learning", "timeout": 10 }
           ]
         }
       }
@@ -308,7 +335,7 @@
     "generated telemetry databases"
   ],
   "opt_in": {
-    "note": "These files ship without any default event binding.",
-    "ids": ["continual-learning", "read-dedupe", "session-cache-pin", "token-budget"]
+    "note": "All portable baseline hooks are wired into the baseline profile; opt-in behavior is controlled by runtime env gates.",
+    "ids": []
   }
 }

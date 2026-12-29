@@ -48,7 +48,7 @@ Live disk component counts below are scanned directly from this checkout and enf
 | Component | Live count | Source |
 |---|---|---|
 | Canonical hooks | **25** | [`runtime/hooks/hooks/`](runtime/hooks/hooks) |
-| Fleet CLI commands | **104** | [`fleet/bin/`](fleet/bin) |
+| Fleet CLI commands | **105** | [`fleet/bin/`](fleet/bin) |
 | Rust crates | **1** (`siso-room-fast`) | [`fleet/rust/`](fleet/rust) |
 | Frozen eval tasks | **40** (`UNPROVEN`: 0/40 live runs) | [`work/evals/jobs.jsonl`](work/evals/jobs.jsonl) |
 | Pinned Bedrock | **`v3.43.2`** | [`wiring-gate.config.json`](wiring-gate.config.json) · [`ECOSYSTEM.json`](ECOSYSTEM.json) |
@@ -57,7 +57,7 @@ Live disk component counts below are scanned directly from this checkout and enf
 Tracked repository inventory below is generated and byte-checked by [`bin/emit-site-facts.py`](bin/emit-site-facts.py):
 
 <!-- BEGIN generated inventory -->
-**Tracked inventory** · 12 modules · 25 hooks · 9 skill packs · 306 test files · 40 frozen eval jobs
+**Tracked inventory** · 12 modules · 25 hooks · 9 skill packs · 308 test files · 40 frozen eval jobs
 
 **11 CLI verbs** · `bench` · `check` · `eval` · `have` · `inspect` · `map` · `ops` · `ship` · `site` · `ui` · `where`
 <!-- END generated inventory -->

@@ -254,6 +254,37 @@ class BudgetTest(Fixture):
         b = self.compile("apply_discount", "web/format.ts")
         self.assertEqual(a["bundle"], b["bundle"])
 
+    def test_turn0_auto_includes_sibling_ts_and_py_tests_within_byte_and_token_ceilings(self):
+        # Untracked hyphenated TS module + untracked Python module with direct sibling tests
+        write(self.repo, "web/cart-item.ts", "export function lineTotal(qty: number, price: number) { return qty * price; }\n")
+        write(self.repo, "web/cart-item.test.ts",
+              "import test from 'node:test';\ntest('computes line total', () => {});\n")
+        write(self.repo, "shop/coupon.py", "def redeem(code):\n    return code.upper()\n")
+        write(self.repo, "shop/test_coupon.py",
+              "import unittest\nclass CouponTest(unittest.TestCase):\n    def test_redeem_upper(self):\n        pass\n")
+        try:
+            res = self.compile("web/cart-item.ts", "shop/coupon.py", budget_bytes=6000)
+            self.assertIn("web/cart-item.test.ts", res["sibling_tests"])
+            self.assertIn("shop/test_coupon.py", res["sibling_tests"])
+            self.assertIn("web/cart-item.test.ts", res["tests"])
+            self.assertIn("shop/test_coupon.py", res["tests"])
+            self.assertIn("## sibling tests", res["bundle"])
+            self.assertIn("computes line total", res["bundle"])
+            self.assertIn("test_redeem_upper", res["bundle"])
+            self.assertLessEqual(res["bundle_bytes"], 6000)
+
+            # Token ceiling strictly caps output bytes (budget_tokens * 4)
+            tight = self.compile("web/cart-item.ts", "shop/coupon.py", budget_bytes=8000, budget_tokens=160)
+            self.assertLessEqual(tight["bundle_bytes"], 160 * 4)
+            self.assertGreater(tight["dropped"], 0)
+            with self.assertRaises(ValueError):
+                self.compile("web/cart-item.ts", budget_tokens=0)
+        finally:
+            for rel in ("web/cart-item.ts", "web/cart-item.test.ts", "shop/coupon.py", "shop/test_coupon.py"):
+                p = Path(self.repo) / rel
+                if p.exists():
+                    p.unlink()
+
 
 class CodegraphIndexTest(Fixture):
     @classmethod

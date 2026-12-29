@@ -4,6 +4,7 @@ import argparse
 from collections import Counter, defaultdict
 from datetime import datetime
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,9 @@ SIGNALS = ("quality", "environmental", "contract_defect", "binding_defect", "cor
 PILLARS = ("bedrock", "agency-os", "agent-os", "great-library")
 FIELDS = {"schema", "receipt_id", "timestamp", "pillar", "target_id", "release_sha", "signal_class",
           "cause_id", "attribution_granularity", "outcome", "detail"}
+HOOK_FIELDS = {"schema", "ts", "hook", "repo", "verdict", "reason", "duration_ms"}
+HOOK_VERDICTS = ("pass", "block", "deny")
+HOOK_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
 def instant(value):
@@ -23,7 +27,55 @@ def instant(value):
     return datetime.fromisoformat(value)
 
 
+def is_hook_receipt(row):
+    return isinstance(row, dict) and set(row) == HOOK_FIELDS
+
+
+def validate_hook_receipt(row):
+    if not is_hook_receipt(row) or row["schema"] != SCHEMA:
+        raise ValueError(f"expected exactly the fields of {SCHEMA}")
+    instant(row["ts"])
+    if not isinstance(row["hook"], str) or not HOOK_NAME_RE.fullmatch(row["hook"]):
+        raise ValueError("invalid hook")
+    if not isinstance(row["repo"], str) or not row["repo"].strip() or len(row["repo"]) > 120:
+        raise ValueError("invalid repo")
+    if row["verdict"] not in HOOK_VERDICTS:
+        raise ValueError("invalid verdict")
+    if not isinstance(row["reason"], str) or len(row["reason"]) > 240:
+        raise ValueError("invalid reason")
+    dur = row["duration_ms"]
+    if type(dur) is not int or dur < 0:
+        raise ValueError("invalid duration_ms")
+    return row
+
+
+def hook_receipt_id(row, line_no=None):
+    digest = hashlib.sha256(json.dumps(row, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+    suffix = f":{line_no}" if line_no is not None else ""
+    return f"hook:{row['hook']}:{row['ts']}:{digest}{suffix}"
+
+
+def canonicalize(row, line_no=None):
+    if not is_hook_receipt(row):
+        return row
+    return {
+        "schema": SCHEMA,
+        "receipt_id": hook_receipt_id(row, line_no),
+        "timestamp": row["ts"],
+        "pillar": "agent-os",
+        "target_id": f"hook:{row['hook']}",
+        "release_sha": "0" * 40,
+        "signal_class": "quality",
+        "cause_id": None,
+        "attribution_granularity": 1,
+        "outcome": "pass" if row["verdict"] == "pass" else "fail",
+        "detail": row["reason"],
+    }
+
+
 def validate(row):
+    if is_hook_receipt(row):
+        return validate_hook_receipt(row)
     if not isinstance(row, dict) or set(row) != FIELDS or row["schema"] != SCHEMA:
         raise ValueError(f"expected exactly the fields of {SCHEMA}")
     for key in ("receipt_id", "pillar", "target_id", "release_sha", "signal_class", "outcome"):
@@ -52,9 +104,10 @@ def read_ledger(stream):
             if not line.endswith(b"\n"):
                 raise ValueError("incomplete write")
             row = validate(json.loads(line))
-            if row["receipt_id"] in receipts:
+            rid = hook_receipt_id(row, n) if is_hook_receipt(row) else row["receipt_id"]
+            if rid in receipts:
                 raise ValueError("duplicate receipt_id")
-            receipts[row["receipt_id"]] = row
+            receipts[rid] = row
         except ValueError as exc:
             raise ValueError(f"line {n}: {exc}") from exc
     return receipts
@@ -62,18 +115,23 @@ def read_ledger(stream):
 
 def record(path, row):
     validate(row)
+    rid = hook_receipt_id(row) if is_hook_receipt(row) else row["receipt_id"]
     # One lock covers validation, retry detection and append, including simultaneous first writers.
     with open(os.open(path, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600), "a+b") as ledger:
         fcntl.flock(ledger, fcntl.LOCK_EX)
         ledger.seek(0)
-        prior = read_ledger(ledger).get(row["receipt_id"])
+        existing = read_ledger(ledger)
+        if is_hook_receipt(row):
+            prior = next((v for v in existing.values() if v == row), None)
+        else:
+            prior = existing.get(rid)
         if prior is not None and prior != row:
             raise ValueError("receipt_id already has different content")
         if prior is None:
             ledger.write((json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n").encode())
             ledger.flush()
             os.fsync(ledger.fileno())
-    return {"receipt_id": row["receipt_id"], "appended": prior is None}
+    return {"receipt_id": rid, "appended": prior is None}
 
 
 def summarize(rows, declared_attribution_class, since=None, target=None):
@@ -86,7 +144,8 @@ def summarize(rows, declared_attribution_class, since=None, target=None):
     failures = defaultdict(set)
     if target:
         evidence[target] = Counter()
-    for row in rows:
+    for idx, raw_row in enumerate(rows, 1):
+        row = canonicalize(raw_row, idx)
         key = (row["pillar"], row["target_id"])
         counts = evidence[key]  # Keep silent targets visible even when their last observation has aged out.
         if since and instant(row["timestamp"]) < since:

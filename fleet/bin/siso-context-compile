@@ -27,8 +27,8 @@ sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 from control_plane import context_compiler as CC  # noqa: E402
 
-COMPACT = ("schema", "repo", "targets", "index", "tests", "invocations", "checks", "leases", "refused", "dropped",
-           "budget_bytes", "bundle_bytes", "ms", "bundle")
+COMPACT = ("schema", "repo", "targets", "index", "sibling_tests", "tests", "invocations", "checks", "leases",
+           "refused", "dropped", "budget_bytes", "bundle_bytes", "ms", "bundle")
 
 
 def main(argv=None):
@@ -39,6 +39,7 @@ def main(argv=None):
     ap.add_argument("--recent-hours", type=int, default=CC.DEFAULT_RECENT_HOURS)
     ap.add_argument("--goal", help="Optional goal text for semantic overlap against active leases")
     ap.add_argument("--budget-bytes", type=int, default=CC.DEFAULT_BUDGET)
+    ap.add_argument("--budget-tokens", type=int, default=None)
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--json-full", action="store_true")
     ap.add_argument("--codegraph-db")
@@ -51,6 +52,7 @@ def main(argv=None):
         res = CC.compile_bundle(
             a.repo, a.targets, a.budget_bytes, a.codegraph_db,
             lease_db=a.lease_db, goal=a.goal, auto=a.auto, recent_hours=a.recent_hours,
+            budget_tokens=a.budget_tokens,
         )
     except ValueError as e:
         print(f"siso-context-compile: {e}", file=sys.stderr)

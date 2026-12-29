@@ -333,6 +333,97 @@ class PinnedRelease(unittest.TestCase):
         self.assertEqual(self.seats("uninstall").returncode, 0)
         self.assertFalse((bin_dir / "heavy").is_symlink())
 
+    def test_baseline_and_fleet_hooks_compose_without_stripping_compounding_hooks(self):
+        (self.home / ".gemini/config").mkdir(parents=True)
+        (self.home / ".gemini/config/hooks.json").write_text("{}")
+        self.pin("v1")
+        for command in ("install", "update", "update"):
+            done = self.seats(command)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+        claude_data = json.loads((self.home / ".claude/settings.json").read_text())
+        claude_cmds = self.commands(".claude", "settings.json")
+        agy_data = json.loads((self.home / ".gemini/config/hooks.json").read_text())
+        agy_events = agy_data["siso-agent-hooks"]
+        agy_cmds = [
+            line["command"]
+            for groups in agy_events.values()
+            for g in groups
+            for line in g.get("hooks", [g])
+        ]
+
+        compounding = ("read-dedupe", "session-cache-pin", "token-budget", "continual-learning")
+        for hook_id in (
+            *compounding,
+            "verify-stop",
+            "safety-guard",
+            "context-guard",
+            "checkpoint",
+            "verification-state",
+            "pending-stop",
+            "advisor",
+            "agent-state",
+            "skill-events",
+            "merge-guard",
+            "diet-router",
+            "session-guard",
+        ):
+            self.assertTrue(
+                any(f"/hooks/{hook_id}.mjs'" in cmd for cmd in claude_cmds),
+                f"expected {hook_id} in Claude settings.json",
+            )
+        for hook_id in (*compounding, "diet-router", "ask-check", "end-check"):
+            self.assertTrue(
+                any(f"/hooks/{hook_id}.mjs'" in cmd for cmd in agy_cmds),
+                f"expected {hook_id} in Gemini/Antigravity hooks.json",
+            )
+        # Host-native Antigravity format: flat command objects when no matcher, matcher+{hooks:[...]} when matcher set.
+        self.assertTrue(all("command" in row and "hooks" not in row for row in agy_events["PostToolUse"]))
+        self.assertTrue(all("matcher" in row and "hooks" in row for row in agy_events["PreToolUse"]))
+        # No duplicate groups emitted per event on idempotent re-runs.
+        for event, groups in claude_data["hooks"].items():
+            serialized = [json.dumps(g, sort_keys=True) for g in groups]
+            self.assertEqual(len(serialized), len(set(serialized)), f"duplicate Claude groups in {event}")
+        for event, groups in agy_events.items():
+            serialized = [json.dumps(g, sort_keys=True) for g in groups]
+            self.assertEqual(len(serialized), len(set(serialized)), f"duplicate Antigravity groups in {event}")
+
+        # Explicit opt-out (--fleet-only) strips baseline hooks on demand and leaves fleet hooks.
+        opt_out = self.seats("update", "--fleet-only")
+        self.assertEqual(opt_out.returncode, 0, opt_out.stdout + opt_out.stderr)
+        # Verify composed manifest helper directly for fleet-only vs default (including Codex profile).
+        probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import importlib.machinery, importlib.util, json; from pathlib import Path; "
+                    f"p = Path({str(SEATS)!r}); "
+                    "spec = importlib.util.spec_from_loader('siso_seats', importlib.machinery.SourceFileLoader('siso_seats', str(p))); "
+                    "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+                    f"mf = Path({str(HOOKS / 'hooks.manifest.json')!r}); "
+                    "both = mod.read_manifest(mf); "
+                    "only = mod.read_manifest(mf, fleet_only=True); "
+                    "print(json.dumps({"
+                    "'both_ids': [h['id'] for h in both['hooks']], "
+                    "'only_ids': [h['id'] for h in only['hooks']], "
+                    "'codex_both': [r['hook'] for rows in both['profiles']['codex']['events'].values() for r in rows], "
+                    "'codex_only': [r['hook'] for rows in only['profiles']['codex']['events'].values() for r in rows]"
+                    "}))"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        res = json.loads(probe.stdout)
+        for hook_id in compounding:
+            self.assertIn(hook_id, res["both_ids"])
+            self.assertIn(hook_id, res["codex_both"])
+            self.assertNotIn(hook_id, res["only_ids"])
+            self.assertNotIn(hook_id, res["codex_only"])
+        self.assertIn("merge-guard", res["only_ids"])
+
 
 if __name__ == "__main__":
     unittest.main()

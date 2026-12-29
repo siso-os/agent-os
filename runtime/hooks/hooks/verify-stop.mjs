@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync } from 'node:fs';
 import { readJsonLinesReverse, readPayload } from './lib/common.mjs';
+import { recordOutcomeReceipt } from './lib/outcome-receipt.mjs';
 import { commandFrom, isMutationCommand, isMutationTool, isShellTool, isVerificationCommand, responseSucceeded, verificationStatePath } from './lib/verification.mjs';
 
+const startedAt = Date.now();
 const payload = await readPayload();
 if (!payload || payload.stop_hook_active || typeof payload.transcript_path !== 'string') process.exit(0);
 
@@ -49,8 +51,25 @@ const completionText = typeof payload.last_assistant_message === 'string'
   ? payload.last_assistant_message
   : finalText;
 const claimsCompletion = /\b(done|complete|completed|fixed|implemented|shipped|all set)\b/i.test(completionText);
-if (boundary !== 'mutation' || !claimsCompletion) process.exit(0);
+if (boundary !== 'mutation' || !claimsCompletion) {
+  recordOutcomeReceipt({
+    hook: 'verify-stop',
+    cwd: payload.cwd,
+    verdict: 'pass',
+    reason: boundary || 'no_mutation',
+    durationMs: Date.now() - startedAt
+  });
+  process.exit(0);
+}
+const reason = 'SISO verify gate: code was changed and completion was claimed without a later test, build, lint, typecheck, doctor, verify, or smoke command.';
+recordOutcomeReceipt({
+  hook: 'verify-stop',
+  cwd: payload.cwd,
+  verdict: 'block',
+  reason: 'unverified_completion_claim',
+  durationMs: Date.now() - startedAt
+});
 process.stdout.write(JSON.stringify({
   decision: 'block',
-  reason: 'SISO verify gate: code was changed and completion was claimed without a later test, build, lint, typecheck, doctor, verify, or smoke command.'
+  reason
 }));
