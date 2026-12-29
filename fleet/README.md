@@ -54,14 +54,14 @@ Omit DIR to use the current directory. The publisher declares its package versio
 must pin the listed workflow calls, CI input and wiring gate to mapped Bedrock commits.
 Missing sources and unmapped revisions count as drift. The command works offline.
 
-Run `bin/siso-versions --repos .. --latest bedrock=v3.43.0` or
+Run `bin/siso-versions --repos .. --latest bedrock=v3.43.2` or
 `bin/siso-versions --manifest fleet.json --json --fail-behind`. Paths are relative to the manifest.
 
 ```json
 {
   "targets": [{"name": "example", "path": "snapshots/app"}],
-  "latest": {"bedrock": "v3.43.0", "agent-os": "hooks-v0.6.0", "agency-os": "v1.2.0"},
-  "history": {"bedrock": ["v3.43.0", "v3.42.1", "v3.42.0", "v3.41.1", "v3.41.0"]}
+  "latest": {"bedrock": "v3.43.2", "agent-os": "hooks-v0.6.0", "agency-os": "v1.2.0"},
+  "history": {"bedrock": ["v3.43.2", "v3.43.1", "v3.43.0", "v3.42.1", "v3.42.0", "v3.41.1", "v3.41.0"]}
 }
 ```
 

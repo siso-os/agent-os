@@ -51,7 +51,7 @@ Live disk component counts below are scanned directly from this checkout and enf
 | Fleet CLI commands | **104** | [`fleet/bin/`](fleet/bin) |
 | Rust crates | **1** (`siso-room-fast`) | [`fleet/rust/`](fleet/rust) |
 | Frozen eval tasks | **40** (`UNPROVEN`: 0/40 live runs) | [`work/evals/jobs.jsonl`](work/evals/jobs.jsonl) |
-| Pinned Bedrock | **`v3.43.0`** | [`wiring-gate.config.json`](wiring-gate.config.json) · [`ECOSYSTEM.json`](ECOSYSTEM.json) |
+| Pinned Bedrock | **`v3.43.2`** | [`wiring-gate.config.json`](wiring-gate.config.json) · [`ECOSYSTEM.json`](ECOSYSTEM.json) |
 <!-- frontdoor-counts:end -->
 
 Tracked repository inventory below is generated and byte-checked by [`bin/emit-site-facts.py`](bin/emit-site-facts.py):
