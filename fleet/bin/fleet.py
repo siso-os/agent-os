@@ -53,7 +53,7 @@ run time, so it never sits in ~/.ssh/config where every seat on the laptop could
 schedule wakes: it is never STALE or STANDING and is not a job.
 Then a network block, one NET line per tailnet device (bin/tailnet.py): online, T3 link each way, ssh. It never flags.
 """
-import json, os, platform, re, socket, subprocess, sys, time
+import json, os, re, socket, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
 
 BIN = os.path.dirname(os.path.abspath(__file__))
@@ -125,7 +125,7 @@ from orchestration_v2_projection_threads t where {LIVE} and ({PARENT} is null or
 COLS = ('id', 'project_id', 'project', 'title', 'provider', 'model', 'pinned', 'created_by', 'created_at', 'run', 'last_at',
         'items', 'helpers', 'branch', 'runs', 'parent', 'root')
 
-# Which service starts an agent. The same source runs here and, over ssh, on a Mac (MAC_SCRIPT).
+# Which service starts an agent. The same source runs locally and over ssh (SERVICES_SCRIPT), detecting macOS vs Linux.
 AGENT_RULE = r'''
 import os, re
 AGENTS = ('claude', 'codex', 'cc-connect', 'herdr', 'opencode')
@@ -149,24 +149,97 @@ def program(args):
             b += ' ' + os.path.basename(rest[0].split()[0])
     return b
 '''
-MAC_SCRIPT = AGENT_RULE + r'''
-import glob, json, plistlib, subprocess
-loaded = set(l.split('\t')[-1] for l in subprocess.run(['launchctl', 'list'], capture_output=True, text=True).stdout.splitlines()[1:])
-out = []
-for f in sorted(glob.glob(os.path.expanduser('~/Library/LaunchAgents/*.plist'))):
+SERVICES_SCRIPT = AGENT_RULE + r'''
+import glob, json, platform, plistlib, subprocess, sys
+
+
+def darwin_services(run=None, plist_glob=None):
+    """LaunchAgents plists on macOS whose Program/ProgramArguments run an agent, plus launchctl loaded state."""
+    run = run or subprocess.run
     try:
-        d = plistlib.load(open(f, 'rb'))
-    except Exception:
-        continue
-    args = ([d['Program']] if d.get('Program') else []) + list(d.get('ProgramArguments') or [])
-    if runs_agent(args):
-        label = d.get('Label') or os.path.basename(f)[:-6]
-        out.append({'label': label, 'program': program(args), 'loaded': label in loaded})
-print(json.dumps(out))
+        res = run(['launchctl', 'list'], capture_output=True, text=True, timeout=20)
+        loaded = set(l.split('\t')[-1] for l in res.stdout.splitlines()[1:] if l)
+    except FileNotFoundError:
+        loaded = set()
+    pattern = plist_glob or os.path.expanduser('~/Library/LaunchAgents/*.plist')
+    out = []
+    for f in sorted(glob.glob(pattern)):
+        try:
+            with open(f, 'rb') as fh:
+                d = plistlib.load(fh)
+        except Exception:
+            continue
+        args = ([d['Program']] if d.get('Program') else []) + list(d.get('ProgramArguments') or [])
+        if runs_agent(args):
+            label = d.get('Label') or os.path.basename(f)[:-6]
+            out.append({'label': label, 'program': program(args), 'loaded': label in loaded})
+    return out
+
+
+def _systemd_env(env=None):
+    """Populate user-session bus variables for non-interactive SSH systemd --user probes."""
+    out = dict(os.environ if env is None else env)
+    uid = os.getuid() if hasattr(os, 'getuid') else None
+    if uid is not None:
+        runtime = out.get('XDG_RUNTIME_DIR') or f'/run/user/{uid}'
+        if not out.get('XDG_RUNTIME_DIR') and os.path.isdir(runtime):
+            out['XDG_RUNTIME_DIR'] = runtime
+        bus = os.path.join(runtime, 'bus')
+        if not out.get('DBUS_SESSION_BUS_ADDRESS') and os.path.exists(bus):
+            out['DBUS_SESSION_BUS_ADDRESS'] = f'unix:path={bus}'
+    return out
+
+
+def linux_services(run=None, env=None):
+    """Enabled systemd user units (services, and the services enabled timers start) whose ExecStart runs an agent."""
+    run = run or subprocess.run
+    sc_env = _systemd_env(env)
+
+    def sc(*a):
+        try:
+            return run(['systemctl', '--user', *a], capture_output=True, text=True, timeout=20, env=sc_env).stdout
+        except FileNotFoundError:
+            return ''
+
+    out = []
+    for line in sc('list-unit-files', '--state=enabled', '--no-legend', '--type=service,timer').splitlines():
+        parts = line.split()
+        unit = parts[0] if parts else ''
+        if not unit or '@.' in unit:
+            continue
+        svc = sc('show', '-p', 'Unit', '--value', unit).strip() if unit.endswith('.timer') else unit
+        if not svc:
+            svc = unit[:-6] + '.service' if unit.endswith('.timer') else unit
+        argvs = re.findall(r'argv\[\]=([^;]*)', sc('show', '-p', 'ExecStart', '--value', svc))
+        for raw_argv in argvs:
+            words = raw_argv.split()
+            if runs_agent(words):
+                out.append({'label': unit, 'program': program(words),
+                            'loaded': sc('is-active', unit).strip() == 'active'})
+                break
+    return out
+
+
+def probe_services(system=None, run=None, **kw):
+    """Detect host OS dynamically (Darwin -> launchctl, Linux -> systemctl --user) and return agent services."""
+    plat = (system or platform.system() or sys.platform or '').lower()
+    if plat.startswith('darwin'):
+        return darwin_services(run=run, **kw)
+    if plat.startswith('linux'):
+        return linux_services(run=run, **kw)
+    return []
+
+
+if __name__ == '__main__':
+    print(json.dumps(probe_services()))
 '''
-_rule = {}
-exec(AGENT_RULE, _rule)
-runs_agent, program = _rule['runs_agent'], _rule['program']
+MAC_SCRIPT = SERVICES_SCRIPT  # backward-compatible alias; now dispatches dynamically by host OS
+_probe = {'__name__': 'fleet_services_probe'}
+exec(SERVICES_SCRIPT, _probe)
+runs_agent, program = _probe['runs_agent'], _probe['program']
+darwin_services, linux_services, probe_services = (
+    _probe['darwin_services'], _probe['linux_services'], _probe['probe_services'],
+)
 
 
 def ssh(machine, cmd, stdin=''):
@@ -184,33 +257,14 @@ def ssh(machine, cmd, stdin=''):
     return r.stdout
 
 
-def linux_services():
-    """Enabled systemd user units (services, and the services enabled timers start) whose ExecStart runs an agent."""
-    sc = lambda *a: subprocess.run(['systemctl', '--user', *a], capture_output=True, text=True, timeout=20).stdout
-    out = []
-    for line in sc('list-unit-files', '--state=enabled', '--no-legend', '--type=service,timer').splitlines():
-        unit = line.split()[0] if line.split() else ''
-        if not unit or '@.' in unit:
-            continue
-        svc = sc('show', '-p', 'Unit', '--value', unit).strip() if unit.endswith('.timer') else unit
-        argv = re.findall(r'argv\[\]=([^;]*)', sc('show', '-p', 'ExecStart', '--value', svc))
-        if argv and runs_agent(argv[0].split()):
-            out.append({'label': unit, 'program': program(argv[0].split()),
-                        'loaded': sc('is-active', unit).strip() == 'active'})
-    return out
-
-
 def local_services():
-    if platform.system() == 'Darwin':
-        return json.loads(subprocess.run([sys.executable, '-I', '-'], input=MAC_SCRIPT, capture_output=True,
-                                         text=True, timeout=20).stdout)
-    return linux_services()
+    return probe_services()
 
 
 def services(machine):
     if not (machine.get('ssh') or machine.get('via')):
         return local_services()
-    return json.loads(ssh(machine, 'python3 -I -', MAC_SCRIPT) or '[]')
+    return json.loads(ssh(machine, 'python3 -I -', SERVICES_SCRIPT) or '[]')
 
 
 def open_db(machine):

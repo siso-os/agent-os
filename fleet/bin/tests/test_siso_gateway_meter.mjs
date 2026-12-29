@@ -108,7 +108,11 @@ test('the gateway meters tool and error kind on both routes, and no message, arg
   await facade('siso_act', { backend: 'lib' });
 
   const file = join(dir, 'state', 'meter.jsonl');
-  assert.doesNotMatch(readFileSync(file, 'utf8'), /SECRET/u);
+  const rawText = readFileSync(file, 'utf8');
+  assert.doesNotMatch(rawText, /SECRET/u);
+  const probeRow = rawText.trim().split('\n').map((l) => JSON.parse(l)).find((r) => r.method === 'server/discover');
+  assert.equal(probeRow?.ok, true, 'protocol-expected server/discover probes must not inflate ok:false counts');
+  assert.equal(probeRow?.errorKind, PROBE_KIND);
   const { backends, probes } = await summarizeMeter(file);
   assert.equal(probes, 1);
   assert.deepEqual(backends.lib.tools, {
