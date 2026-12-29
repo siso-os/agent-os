@@ -83,6 +83,49 @@ class Versions(unittest.TestCase):
         drift = json.loads(self.run_cli("--json", "--fail-behind", code=1))[0]
         self.assertEqual((drift["status"], drift["commits"]), ("drift", sorted([old, latest])))
 
+    def test_public_estate_checks_required_sources_and_stale_pins(self):
+        latest = "2f6c72cc5805030b5deb688044a4294c827d2474"
+        old = "768d7af332423485934ad2e7d4174c7f9711da9e"
+        publisher = self.base / "siso-ecosystem"
+        publisher.mkdir()
+        (publisher / "package.json").write_text(json.dumps({"name": "@siso/ecosystem", "version": "3.42.1"}))
+
+        def consumer(name, sha, ref=True):
+            root = self.base / name
+            workflows = root / ".github/workflows"
+            workflows.mkdir(parents=True, exist_ok=True)
+            machine = name == "bedrock-machine"
+            file = workflows / ("basics.yml" if machine else "ci.yml")
+            prefix = "siso-os/siso-ecosystem/.github/workflows"
+            calls = f"  basics:\n    uses: {prefix}/basics.yml@{sha}\n" if machine else ""
+            calls += f"  gate:\n    uses: {prefix}/ci-fast.yml@{sha}\n"
+            if ref:
+                calls += f"    with:\n      ref: {sha}\n"
+            file.write_text("jobs:\n" + calls)
+            (root / "wiring-gate.config.json").write_text(json.dumps({"pins": {"latest": sha}}))
+
+        def check(code):
+            result = subprocess.run([CLI, "--check-local-roots", self.base, "--json", "--fail-behind"],
+                                    text=True, capture_output=True)
+            self.assertEqual(result.returncode, code, result.stderr or result.stdout)
+            return {row["target"]: row for row in json.loads(result.stdout)}
+
+        for repo in ("agent-os", "great-library", "bedrock-machine"):
+            consumer(repo, latest)
+        rows = check(0)
+        self.assertEqual(set(rows), {"siso-os/siso-ecosystem", "siso-os/agent-os",
+                                     "siso-os/great-library", "siso-os/bedrock-machine"})
+        self.assertTrue(all(row["status"] == "current" for row in rows.values()))
+        consumer("great-library", old)
+        self.assertEqual(check(1)["siso-os/great-library"]["status"], "1 behind")
+        consumer("great-library", latest, ref=False)
+        self.assertEqual(check(1)["siso-os/great-library"]["missing"], ["ci.yml:ci-fast.yml@ref"])
+        consumer("great-library", "a" * 40)
+        self.assertIn("ci.yml:ci-fast.yml@uses", check(1)["siso-os/great-library"]["unmapped"])
+        consumer("great-library", latest)
+        (self.base / "agent-os/wiring-gate.config.json").unlink()
+        self.assertEqual(check(1)["siso-os/agent-os"]["missing"], ["wiring-gate.config.json:pins.latest"])
+
     def test_internal_drift_and_ignored_comment(self):
         self.write(".github/workflows/basics.yml",
                    "# uses: siso-os/bedrock/build@v3.30.0\nuses: siso-os/bedrock/build@v3.42.1\n")

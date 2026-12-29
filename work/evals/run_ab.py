@@ -7,16 +7,18 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
 import uuid
 
 if __package__:
-    from . import scar_compiler, score
+    from . import scar_compiler, score, task_bank
 else:
     import scar_compiler
     import score
+    import task_bank
 
 HERE = Path(__file__).resolve().parent
 ARMS = ("ours", "stock")
@@ -36,6 +38,7 @@ def plan(args):
     require(verified["ok"], "invalid frozen suite: " + ", ".join(f["rule"] for f in verified["findings"]))
     jobs = score.rows(args.jobs)
     require(jobs == score.rows(HERE / contract["jobs_file"]), "jobs differ from scorer input")
+    task_bank.load(args.tasks, jobs)
     require(args.model.strip() and args.effort.strip(), "model and effort must be nonempty")
     requests = {}
     probes = []
@@ -114,13 +117,53 @@ def batch(args, contract, jobs, requests, attempts, completed):
     pending = [key for key in requests if key not in completed]
     selected = list(dict.fromkeys(job for job, arm in pending))[:args.max_jobs]
     keys = [key for key in pending if key[0] in selected]
+    limit = Decimal(str(args.max_cost)) if args.max_cost is not None else None
+    spent = sum((Decimal(str(a["cost"])) for a in attempts.values()), Decimal(0))
+    require(limit is None or spent <= limit, "journal exceeds --max-cost")
     if args.plan:
-        print(json.dumps({"verdict": "UNPROVEN", "suite_id": contract["suite_id"], "jobs": len(jobs),
-                          "arms": ARMS, "planned_rows": len(requests), "measured_runs": len(completed),
-                          "batch_jobs": selected, "batch_rows": len(keys), "max_cost": args.max_cost,
-                          "provider_calls": sum(key not in attempts for key in keys),
-                          "result_fields": sorted(score.ROW_KEYS)}))
-    return keys
+        calls = sum(key not in attempts for key in keys)
+        remaining = limit - spent if limit is not None else None
+        require(not calls or remaining != 0, "--max-cost exhausted before next arm")
+        report = {"schema": "siso.eval-plan/1", "verdict": "UNPROVEN", "suite_id": contract["suite_id"],
+                  "jobs": len(jobs), "tasks_sha256": task_bank.BANK_SHA256, "arms": list(ARMS),
+                  "planned_rows": len(requests), "measured_runs": len(completed), "max_jobs": args.max_jobs,
+                  "batch_jobs": selected, "batch_rows": len(keys), "max_cost": args.max_cost,
+                  "spent": str(spent), "remaining_cost": str(remaining) if remaining is not None else None,
+                  "provider_calls": calls, "result_fields": sorted(score.ROW_KEYS)}
+        validate_plan(report, contract)
+        print(json.dumps(report, sort_keys=True, allow_nan=False))
+    return keys, spent, limit
+
+
+def validate_plan(report, contract):
+    fields = {"schema", "verdict", "suite_id", "jobs", "tasks_sha256", "arms", "planned_rows", "measured_runs",
+              "max_jobs", "batch_jobs", "batch_rows", "max_cost", "spent", "remaining_cost", "provider_calls",
+              "result_fields"}
+    require(set(report) == fields, "invalid plan fields")
+    jobs = report["batch_jobs"]
+    require(isinstance(jobs, list) and all(isinstance(job, str) and job for job in jobs)
+            and all(type(report[k]) is int for k in ("jobs", "max_jobs", "planned_rows", "batch_rows",
+                                                     "measured_runs", "provider_calls")), "invalid plan fields")
+    require(report["schema"] == "siso.eval-plan/1" and report["verdict"] == "UNPROVEN"
+            and report["suite_id"] == contract["suite_id"] and report["jobs"] == contract["jobs"]
+            and report["tasks_sha256"] == task_bank.BANK_SHA256
+            and report["arms"] == list(ARMS)
+            and report["result_fields"] == sorted(score.ROW_KEYS), "invalid plan schema")
+    spent, remaining = report["spent"], report["remaining_cost"]
+    require(isinstance(spent, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:E[+-]?[0-9]+)?", spent), "invalid plan spend")
+    if report["max_cost"] is None:
+        require(remaining is None, "unexpected remaining budget")
+    else:
+        valid_limit(report["max_cost"])
+        balance = Decimal(str(report["max_cost"])) - Decimal(spent)
+        require(balance >= 0 and remaining == str(balance), "invalid plan balance")
+    require(report["planned_rows"] == contract["jobs"] * len(ARMS)
+            and 1 <= report["max_jobs"] <= contract["jobs"]
+            and len(set(jobs)) == len(jobs) <= report["max_jobs"]
+            and len(jobs) <= report["batch_rows"] <= len(jobs) * len(ARMS)
+            and 0 <= report["provider_calls"] <= report["batch_rows"]
+            and 0 <= report["measured_runs"] <= report["planned_rows"] - report["batch_rows"],
+            "invalid plan counts")
 
 
 def valid_limit(value):
@@ -160,12 +203,9 @@ def run(args, contract, jobs, requests, results, journal):
                 "missing attempt or invalid result")
         test = {"test_bundle_sha256": bundles[key[0]], "passed": row["passed"]}
         require(row == result_row(requests[key], attempts[key], test), "result differs from frozen attempt")
-    keys = batch(args, contract, jobs, requests, attempts, completed)
+    keys, spent, limit = batch(args, contract, jobs, requests, attempts, completed)
     if args.plan:
         return 0
-    limit = Decimal(str(args.max_cost)) if args.max_cost is not None else None
-    spent = sum(Decimal(str(a["cost"])) for a in attempts.values())
-    require(limit is None or spent <= limit, "journal exceeds --max-cost")
     commands = {"ours": args.agent_os_cmd, "stock": args.stock_cmd, "test": args.hidden_test_cmd}
     if keys:
         require(all(commands.values()), "live runs require all three adapter commands")
@@ -208,6 +248,7 @@ def main(argv=None):
     parser.add_argument("--max-jobs", type=int, default=1, help="unfinished paired jobs per invocation (default 1)")
     parser.add_argument("--max-cost", type=float, help="cumulative cost ceiling including journaled attempts")
     parser.add_argument("--jobs", type=Path, default=HERE / "jobs.jsonl")
+    parser.add_argument("--tasks", type=Path, default=task_bank.DEFAULT, help="frozen public case bank")
     parser.add_argument("--model")
     parser.add_argument("--effort")
     parser.add_argument("--agent-os-cmd")

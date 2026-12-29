@@ -6,10 +6,11 @@ from pathlib import Path
 import re
 import sys
 
+ESTATE = Path(__file__).resolve().parent / "manifests/public-estate.json"
 COMPONENTS = ("bedrock", "agent-os", "agency-os")
 VERSION = re.compile(r"(?:hooks-)?v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))")
 WORKFLOW = re.compile(
-    r"""^\s*(?:-\s*)?uses:\s*['"]?siso-os/(?:siso-ecosystem|bedrock)/[^@\s]+@([^\s'"]+)"""
+    r"""^\s*(?:-\s*)?uses:\s*['"]?siso-os/(?:siso-ecosystem|bedrock)/(?P<workflow>[^@\s]+)@([^\s'"]+)"""
 )
 REF = re.compile(r"""^\s*ref:\s*['"]?([^\s'"]+)""")
 SHA = re.compile(r"[a-f0-9]{40}")
@@ -23,34 +24,46 @@ def version(value):
 def workflow_pins(text):
     """Only follow ref within a Bedrock call. Keep SHAs to detect stale tag comments."""
     indent = None
+    in_inputs = False
     for line in text.splitlines():
         code, _, comment = line.partition("#")
         if not code.strip():
             continue
         depth = len(code) - len(code.lstrip())
         # Reusable workflows put "with" at the same depth as "uses".
-        if indent is not None and depth <= indent and not (depth == indent and code.strip() == "with:"):
-            indent = None
+        if indent is not None and depth <= indent:
+            in_inputs = depth == indent and code.strip() == "with:"
+            if not in_inputs:
+                indent = None
         match = WORKFLOW.match(code)
         if match:
             indent = depth
-        elif indent is not None:
-            match = REF.match(code)
-        if match:
-            ref = match[1]
-            if version(ref):
-                yield version(ref), None
-            elif SHA.fullmatch(ref):
-                yield version(comment.strip().split(" ")[0]), ref
+            in_inputs = False
+            workflow = match["workflow"]
+            field, ref = "uses", match[2]
+        elif in_inputs and (match := REF.match(code)):
+            field, ref = "ref", match[1]
+        else:
+            continue
+        sha = ref if SHA.fullmatch(ref) else None
+        tag = version(comment.strip().split(" ")[0]) if sha else version(ref)
+        yield workflow, field, tag, sha
 
 
-def inspect(root, releases):
+def inspect(root, releases, required):
+    missing = set(required)
+    invalid = set()
     tags = {key: set() for key in COMPONENTS}
     commits = {key: set() for key in COMPONENTS}
     workflows = root / ".github/workflows"
     for file in (root / "basics.yml", *sorted(workflows.glob("*"))):
         if file.suffix in (".yml", ".yaml") and file.is_file():
-            for tag, sha in workflow_pins(file.read_text(encoding="utf-8")):
+            for workflow, field, tag, sha in workflow_pins(file.read_text(encoding="utf-8")):
+                source = f"{file.name}:{Path(workflow).name}@{field}"
+                if sha and file.parent == workflows and workflow.startswith(".github/workflows/"):
+                    missing.discard(source)
+                if required and sha not in releases:
+                    invalid.add(source)
                 if tag:
                     tags["bedrock"].add(tag)
                 if sha:
@@ -82,8 +95,17 @@ def inspect(root, releases):
             continue
         if path == "wiring-gate.config.json":
             if isinstance(data.get("pins"), dict):
-                add("bedrock", data["pins"].get("latest"))
+                pin = data["pins"].get("latest")
+                add("bedrock", pin)
+                if isinstance(pin, str) and SHA.fullmatch(pin):
+                    missing.discard("wiring-gate.config.json:pins.latest")
+                    if required and pin not in releases:
+                        invalid.add("wiring-gate.config.json:pins.latest")
             continue
+        if path == "package.json" and data.get("name") == "@siso/ecosystem":
+            default = "bedrock"
+            if version(data.get("version")):
+                missing.discard("package.json:version")
         name = str(data.get("name", root.name)).split("/")[-1]
         if default == "agency-os" and name in COMPONENTS:
             default = name
@@ -106,7 +128,7 @@ def inspect(root, releases):
         for sha in commits[key]:
             if sha in releases:
                 tags[key].add(version(releases[sha]))
-    return tags, commits
+    return tags, commits, sorted(missing), sorted(invalid)
 
 
 def compare(pins, latest, history, conflict):
@@ -129,11 +151,12 @@ def compare(pins, latest, history, conflict):
 
 
 def report(args):
-    if args.manifest:
-        doc = json.loads(args.manifest.read_text(encoding="utf-8"))
+    manifest = ESTATE if args.check_local_roots is not None else args.manifest
+    if manifest:
+        doc = json.loads(manifest.read_text(encoding="utf-8"))
         if not isinstance(doc, dict):
             raise ValueError("manifest must be an object")
-        base, targets = args.manifest.parent, doc.get("targets")
+        base, targets = args.check_local_roots or manifest.parent, doc.get("targets")
     else:
         doc, base = {}, Path(".")
         targets = [{"name": path.resolve().name, "path": str(path)} for path in args.repos]
@@ -165,19 +188,29 @@ def report(args):
         if not isinstance(target, dict) or not all(isinstance(target.get(k), str) and target[k].strip()
                                                    for k in ("name", "path")):
             raise ValueError("each target needs a name and path")
-        pins, commits = inspect(base / target["path"], releases)
-        for key in COMPONENTS:
+        required = target.get("required_bedrock", [])
+        if not isinstance(required, list) or not all(isinstance(pin, str) and pin for pin in required):
+            raise ValueError("required_bedrock must list pin sources")
+        pins, commits, missing, invalid = inspect(base / target["path"], releases, required)
+        components = ("bedrock",) if required else COMPONENTS
+        for key in components:
             conflict = len(commits[key]) > 1
             status, lag, unit = compare(pins[key], latest.get(key), history.get(key), conflict)
+            if missing or invalid:
+                status, lag, unit = "drift", None, None
             rows.append({"target": target["name"], "component": key, "pins": sorted(pins[key]),
                          "commits": sorted(commits[key]), "latest": latest.get(key),
                          "status": status, "lag": lag, "unit": unit})
+            if required:
+                rows[-1].update(missing=missing, unmapped=invalid)
     return rows
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--check-local-roots", type=Path, nargs="?", const=Path.cwd(), metavar="DIR",
+                        help="check sibling public checkouts under DIR (default: current directory)")
     source.add_argument("--manifest", type=Path)
     source.add_argument("--repos", type=Path, nargs="+")
     parser.add_argument("--latest", action="append", default=[], metavar="COMPONENT=TAG")

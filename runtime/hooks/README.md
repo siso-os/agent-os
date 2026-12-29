@@ -84,6 +84,14 @@ that repo holds `kit/agent-os.lock`, lays the pinned release of these hooks over
 
 ## Seat releases
 
+To rehearse `hooks-v0.7.0` locally, run the following from the repository root.
+The test builds HEAD twice, compares every file, executable bit and digest with Git, then
+installs, updates and rolls back in a temporary home. It creates no tag or release.
+
+```sh
+python3 -B -m unittest runtime.hooks.tests.test_siso_seats.PinnedRelease.test_full_bundle_verifies_pinned_bytes_and_restores_overlay_on_back
+```
+
 From a clean checkout of the release commit, build the archive and publish it together with the checksum file.
 
 ```sh

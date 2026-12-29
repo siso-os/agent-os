@@ -1,0 +1,25 @@
+{
+  "latest": {"bedrock": "v3.42.1"},
+  "releases": {
+    "2f6c72cc5805030b5deb688044a4294c827d2474": "v3.42.1",
+    "768d7af332423485934ad2e7d4174c7f9711da9e": "v3.42.0"
+  },
+  "targets": [
+    {
+      "name": "siso-os/siso-ecosystem", "path": "siso-ecosystem",
+      "required_bedrock": ["package.json:version"]
+    },
+    {
+      "name": "siso-os/agent-os", "path": "agent-os",
+      "required_bedrock": ["ci.yml:ci-fast.yml@uses", "ci.yml:ci-fast.yml@ref", "wiring-gate.config.json:pins.latest"]
+    },
+    {
+      "name": "siso-os/great-library", "path": "great-library",
+      "required_bedrock": ["ci.yml:ci-fast.yml@uses", "ci.yml:ci-fast.yml@ref", "wiring-gate.config.json:pins.latest"]
+    },
+    {
+      "name": "siso-os/bedrock-machine", "path": "bedrock-machine",
+      "required_bedrock": ["basics.yml:basics.yml@uses", "basics.yml:ci-fast.yml@uses", "basics.yml:ci-fast.yml@ref", "wiring-gate.config.json:pins.latest"]
+    }
+  ]
+}
