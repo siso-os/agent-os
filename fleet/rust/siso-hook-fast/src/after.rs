@@ -5,8 +5,9 @@ use serde_json::Value;
 use Verdict::{Silent, Unknown};
 
 /// The words isVerificationCommand looks for.
-const VERIFIES: &[&str] = &["test", "tests", "unittest", "pytest", "vitest", "jest", "mocha", "ava", "build", "lint", "oxlint", "eslint", "biome", "ruff", "flake8",
-    "mypy", "pyright", "typecheck", "tsc", "tsgo", "doctor", "verify", "smoke", "check", "clippy", "vet", "validate", "sh"];
+const VERIFIES: &[&str] = &["test", "tests", "unittest", "pytest", "vitest", "jest", "mocha", "ava", "rspec", "bats", "tox", "nox", "phpunit",
+    "build", "lint", "oxlint", "eslint", "biome", "ruff", "flake8", "pylint", "mypy", "pyright", "typecheck", "tsc", "tsgo", "doctor",
+    "verify", "smoke", "check", "clippy", "vet", "validate", "py_compile", "compileall", "shellcheck", "actionlint", "sh"];
 
 pub fn verification(line: &Line) -> Verdict {
     if VERIFIES.iter().any(|w| has_word(line.raw, w)) {

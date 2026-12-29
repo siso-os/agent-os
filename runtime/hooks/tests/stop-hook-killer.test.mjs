@@ -81,6 +81,96 @@ test('verify-stop does not block on negated completion claims or re-block a late
   assert.equal(secondTurn.stdout.trim(), '');
 });
 
+test('verify-stop git + compound-command gate: blocks unverified heredoc edits, passes compound and separate checks, passes clean repo', (t) => {
+  const makeGitRepo = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'verify-stop-git-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const git = (...args) => spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@x.invalid', ...args], { encoding: 'utf8' });
+    assert.equal(git('init', '-q').status, 0);
+    writeFileSync(join(dir, 'app.ts'), 'export const value = 1;\n');
+    assert.equal(git('add', 'app.ts').status, 0);
+    assert.equal(git('commit', '-q', '-m', 'init').status, 0);
+    return dir;
+  };
+  const home = mkdtempSync(join(tmpdir(), 'verify-stop-state-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { ...process.env, SISO_STATE_HOME: home };
+  const transcript = join(home, 'empty.jsonl');
+  writeFileSync(transcript, '');
+  const runState = (payload) => spawnSync(process.execPath, [join(hooks, 'verification-state.mjs')], {
+    input: JSON.stringify(payload), encoding: 'utf8', env
+  });
+  const runStop = (payload) => spawnSync(process.execPath, [join(hooks, 'verify-stop.mjs')], {
+    input: JSON.stringify(payload), encoding: 'utf8', env
+  });
+
+  // 1. Clean repo with no tracked edits (even with an untracked cache/temp file) -> Stop MUST NOT block.
+  {
+    const repo = makeGitRepo();
+    writeFileSync(join(repo, 'untracked-cache.tmp'), 'noise\n');
+    const res = runStop({ session_id: 'clean-1', cwd: repo, transcript_path: transcript, last_assistant_message: 'Done and all set.' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), '', 'clean repo with no tracked edits must not block');
+  }
+
+  // 2. Heredoc editing a tracked file with nothing run after it -> Stop MUST block (even when heredoc body contains the word "test").
+  {
+    const repo = makeGitRepo();
+    const heredocCmd = "cat <<'EOF' > app.ts\nexport const testValue = 2;\nEOF";
+    writeFileSync(join(repo, 'app.ts'), 'export const testValue = 2;\n');
+    runState({ session_id: 'heredoc-unverified', cwd: repo, tool_name: 'Bash', tool_input: { command: heredocCmd }, tool_response: { exit_code: 0 } });
+    const res = runStop({ session_id: 'heredoc-unverified', cwd: repo, transcript_path: transcript, last_assistant_message: 'Implemented and fixed.' });
+    assert.equal(JSON.parse(res.stdout).decision, 'block', 'heredoc edit without subsequent check must block');
+  }
+
+  // 2b. Unrecognized script/heredoc edit on disk with no Edit/Write tool call recorded -> git detection at Stop MUST block.
+  {
+    const repo = makeGitRepo();
+    writeFileSync(join(repo, 'app.ts'), 'export const value = 99;\n');
+    const res = runStop({ session_id: 'git-only-dirty', cwd: repo, transcript_path: transcript, last_assistant_message: 'Fixed app.ts and complete.' });
+    assert.equal(JSON.parse(res.stdout).decision, 'block', 'git dirty tracked code file with no prior verification must block');
+  }
+
+  // 3. Same heredoc edit followed by a passing repo check/test in ONE compound command (`&& ...`) -> Stop MUST NOT block.
+  {
+    const repo = makeGitRepo();
+    const compoundCmd = "cat <<'EOF' > app.ts\nexport const value = 3;\nEOF\n&& python3 -m unittest";
+    writeFileSync(join(repo, 'app.ts'), 'export const value = 3;\n');
+    runState({ session_id: 'compound-pass', cwd: repo, tool_name: 'Bash', tool_input: { command: compoundCmd }, tool_response: { exit_code: 0 } });
+    const res = runStop({ session_id: 'compound-pass', cwd: repo, transcript_path: transcript, last_assistant_message: 'Implemented and complete.' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), '', 'compound heredoc edit && passing test must not block');
+  }
+
+  // 3b. Compound command with edit && test in transcript-only fallback (no persisted state) -> Stop MUST NOT block.
+  {
+    const repo = makeGitRepo();
+    writeFileSync(join(repo, 'app.ts'), 'export const value = 4;\n');
+    const tx = join(home, 'compound-tx.jsonl');
+    writeFileSync(tx, [
+      JSON.stringify({ message: { content: [{ type: 'tool_use', id: 'c1', name: 'Bash', input: { command: "cat <<'EOF' > app.ts && npm test\nexport const value = 4;\nEOF" } }] } }),
+      JSON.stringify({ message: { content: [{ type: 'tool_result', tool_use_id: 'c1', is_error: false, content: 'ok' }] } })
+    ].join('\n'));
+    const res = runStop({ session_id: 'compound-tx-only', cwd: repo, transcript_path: tx, last_assistant_message: 'Done and fixed.' });
+    assert.equal(res.stdout.trim(), '', 'transcript-only compound edit && passing test must not block');
+  }
+
+  // 4. Edit followed by a passing repo check in a separate command -> Stop MUST NOT block.
+  {
+    const repo = makeGitRepo();
+    writeFileSync(join(repo, 'app.ts'), 'export const value = 5;\n');
+    runState({ session_id: 'separate-pass', cwd: repo, tool_name: 'Edit', tool_input: { file_path: join(repo, 'app.ts') }, tool_response: { ok: true } });
+    runState({ session_id: 'separate-pass', cwd: repo, tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_response: { exit_code: 0 } });
+    const res = runStop({ session_id: 'separate-pass', cwd: repo, transcript_path: transcript, last_assistant_message: 'Fixed and complete.' });
+    assert.equal(res.stdout.trim(), '', 'edit followed by passing test in separate command must not block');
+
+    // Editing again after the passing test invalidates verification via git fingerprint -> Stop MUST block.
+    writeFileSync(join(repo, 'app.ts'), 'export const value = 6;\n');
+    const afterReEdit = runStop({ session_id: 'separate-pass', cwd: repo, transcript_path: transcript, last_assistant_message: 'All set.' });
+    assert.equal(JSON.parse(afterReEdit.stdout).decision, 'block', 'unverified edit after passing test must block');
+  }
+});
+
 test('ask-check & exec-signal respect negation, subagent agent_id, and SISO_EVAL_ARM', () => {
   assert.equal(needlessAsk("You don't need me to touch that file."), null);
   assert.equal(checkStop({ agent_id: 'sub-1', last_assistant_message: 'Want me to merge it?' }), null);

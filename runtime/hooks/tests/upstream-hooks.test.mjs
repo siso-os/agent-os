@@ -115,8 +115,9 @@ test('advisor: its own state files and other sessions do not arm it', () => {
 
 test('continual-learning: asks for the memory update only after enough turns, then resets', () => {
   const dir = project();
+  const stateDir = project();
   const transcript = join(dir, 't.jsonl');
-  const env = { CONTINUAL_LEARNING_MIN_TURNS: '2', CONTINUAL_LEARNING_MIN_MINUTES: '1' };
+  const env = { CONTINUAL_LEARNING_MIN_TURNS: '2', CONTINUAL_LEARNING_MIN_MINUTES: '1', SISO_HOOK_STATE_DIR: stateDir };
   const stop = (n) => {
     writeFileSync(transcript, `${n}\n`);
     return run('continual-learning.mjs', [], { session_id: 's1', transcript_path: transcript, stop_hook_active: false }, dir, env);
@@ -126,4 +127,33 @@ test('continual-learning: asks for the memory update only after enough turns, th
   assert.equal(out.decision, 'block');
   assert.match(out.reason, /^Run the `continual-learning` skill now\./);
   assert.equal(stop(3), null);
+});
+
+test('continual-learning: keeps working git repo completely clean and persists state under XDG_STATE_HOME / SISO_HOOK_STATE_DIR', () => {
+  const repo = project();
+  const xdgState = project();
+  const transcriptDir = project();
+  const transcript = join(transcriptDir, 't.jsonl');
+  const git = (...args) => spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@x.invalid', ...args], { encoding: 'utf8' });
+  assert.equal(git('init', '-q').status, 0);
+  writeFileSync(join(repo, 'app.ts'), 'export const x = 1;\n');
+  assert.equal(git('add', 'app.ts').status, 0);
+  assert.equal(git('commit', '-q', '-m', 'init').status, 0);
+
+  const env = { CONTINUAL_LEARNING_MIN_TURNS: '2', CONTINUAL_LEARNING_MIN_MINUTES: '1', XDG_STATE_HOME: xdgState };
+  delete env.SISO_HOOK_STATE_DIR;
+  const stop = (n) => {
+    writeFileSync(transcript, `${n}\n`);
+    return run('continual-learning.mjs', [], { session_id: 's1', cwd: repo, transcript_path: transcript, stop_hook_active: false }, repo, env);
+  };
+
+  assert.equal(stop(1), null);
+  assert.equal(git('status', '--short').stdout.trim(), '', 'git status must remain completely empty after turn 1');
+  assert.equal(existsSync(join(repo, '.claude')), false, '.claude must never be created inside the repo');
+
+  const out = stop(2);
+  assert.equal(out.decision, 'block', 'state must persist across turns for the same repo');
+  assert.equal(out.reason.includes(join(xdgState, 'siso', 'hooks', 'continual-learning')), true, 'index path must live outside the repo');
+  assert.equal(git('status', '--short').stdout.trim(), '', 'git status must remain completely empty after turn 2');
+  assert.equal(existsSync(join(repo, '.claude')), false);
 });
