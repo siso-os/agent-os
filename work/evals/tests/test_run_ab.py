@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from work.evals import run_ab, scar_compiler, score  # noqa: E402
+from work.evals import run_ab, scar_compiler, score, task_bank  # noqa: E402
 
 JOBS = score.rows(score.HERE / "jobs.jsonl")
 BUNDLES = {job["id"]: job["hidden_tests_sha256"] for job in JOBS}
@@ -59,6 +59,59 @@ class Runner(unittest.TestCase):
                 self.assertEqual(plan["verdict"], "UNPROVEN")
                 self.assertEqual(set(plan["result_fields"]), score.ROW_KEYS)
         self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_public_bank_grades_all_frozen_cases_and_rejects_drift(self):
+        cases = task_bank.load(task_bank.DEFAULT, JOBS)
+        self.assertEqual(list(cases), [job["id"] for job in JOBS])
+        for case in cases.values():
+            with self.subTest(job=case["id"]):
+                self.assertTrue(task_bank.grade(case, case["expected"]))
+                self.assertFalse(task_bank.grade(case, case["regression"]))
+                self.assertFalse(task_bank.grade(case, {}))
+        self.assertFalse(task_bank.grade(cases["bedrock-06"], {"reuse": 0}))
+        path = self.root / "tasks.jsonl"
+        lines = task_bank.DEFAULT.read_bytes().splitlines(keepends=True)
+        args = ["--tasks", str(path), "--dry-run", "--max-jobs", "40"]
+        path.write_bytes(b"".join(lines))
+        report = self.cli(args)
+        self.assertEqual((report["schema"], report["batch_rows"], report["measured_runs"]),
+                         ("siso.eval-plan/1", 80, 0))
+        self.assertEqual(report["batch_jobs"], list(cases))
+        self.assertEqual(report["verdict"], "UNPROVEN")
+        contract = json.loads((score.HERE / "contract.json").read_text())
+        for edit in ({"batch_rows": 81}, {"verdict": "BEATS_STOCK"}, {"result_fields": []}, {"jobs": True},
+                     {"spent": "NaN"}, {"remaining_cost": "1"}, {"max_cost": 10, "remaining_cost": "9"}):
+            with self.assertRaises(ValueError):
+                run_ab.validate_plan({**report, **edit}, contract)
+        for broken in (lines[:-1], lines[::-1], lines[:1] + lines[:-1], [lines[0].replace(b'replay', b'bad'), *lines[1:]]):
+            path.write_bytes(b"".join(broken))
+            self.assertEqual(self.cli(args, 2)["verdict"], "UNPROVEN")
+
+    def test_grade_real_budget_cli_at_worker_boundary(self):
+        case = task_bank.load(task_bank.DEFAULT, JOBS)["agent-os-04"]
+        usage = {"input_tokens": case["input"]["tokens"]}
+        sample = self.root / "usage.jsonl"
+        sample.write_text(json.dumps({"message": {"usage": usage}}) + "\n")
+        cmd = [sys.executable, "-B", score.HERE.parent / "lander/lander/budget.py", "--session-kind"]
+        codes = [subprocess.run([*cmd, kind, sample], capture_output=True).returncode
+                 for kind in case["input"]["sessions"]]
+        for observed, status in (({"exit": codes}, 0), (case["regression"], 1)):
+            run = subprocess.run([sys.executable, "-B", task_bank.__file__, case["id"]],
+                                 input=json.dumps(observed), text=True, capture_output=True)
+            self.assertEqual(run.returncode, status, run.stderr)
+            self.assertEqual(json.loads(run.stdout), {"job": case["id"], "example_passed": status == 0,
+                                                      "verdict": "UNPROVEN"})
+
+    def test_resume_preview_enforces_budget_without_changing_journal(self):
+        with mock.patch.object(run_ab, "invoke", self.adapter):
+            self.cli([*self.start, "--max-cost", "8"], 2)
+        before = self.file.read_bytes(), self.journal.read_bytes()
+        preview = [*self.resume, "--tasks", str(task_bank.DEFAULT), "--dry-run"]
+        self.assertIn("exhausted", self.cli(preview, 2)["error"])
+        self.assertIn("exceeds", self.cli([*preview, "--max-cost", "7"], 2)["error"])
+        plan = self.cli([*preview, "--max-cost", "18"])
+        self.assertEqual((plan["batch_rows"], plan["spent"], plan["remaining_cost"]), (1, "8", "10.0"))
+        self.assertEqual((self.file.read_bytes(), self.journal.read_bytes()), before)
 
     def test_modified_job_or_pin_never_starts(self):
         jobs = self.root / "jobs.jsonl"

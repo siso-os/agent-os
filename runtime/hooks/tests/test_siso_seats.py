@@ -70,8 +70,34 @@ class PinnedRelease(unittest.TestCase):
                                "--machine", "laptop"], capture_output=True, text=True, env=env, timeout=300,
                               cwd=self.dir)  # a throwaway folder: the recorded inputs must answer the same from here
 
+    def check_committed_files(self, tree):
+        # Independent of the builder's roots and manifest, including in a shallow checkout.
+        roots = ("runtime/hooks", "runtime/outcomes", "fleet/bin", "fleet/tools",
+                 "fleet/native", "fleet/rust", "fleet/proofs")
+        listing = subprocess.check_output(["git", "ls-tree", "-rz", "HEAD", "--", *roots], cwd=HOOKS.parents[1])
+        expected = {}
+        for entry in listing.rstrip(b"\0").split(b"\0"):
+            metadata, name = entry.decode().split("\t", 1)
+            mode, kind, oid = metadata.split()
+            self.assertEqual(kind, "blob")
+            expected[name] = (mode == "100755", oid)
+
+        manifest = json.load(tree.extractfile("agent-os.sha256.json"))
+        self.assertEqual(set(manifest), set(expected))
+        self.assertEqual(set(tree.getnames()), set(expected) | {"agent-os.sha256.json"})
+        for name, (executable, oid) in expected.items():
+            member = tree.getmember(name)
+            self.assertTrue(member.isfile(), name)
+            self.assertEqual(bool(member.mode & 0o111), executable, name)
+            data = tree.extractfile(member).read()
+            self.assertEqual(hashlib.sha256(data).hexdigest(), manifest[name], name)
+            blob = f"blob {len(data)}\0".encode() + data
+            self.assertEqual(hashlib.sha1(blob, usedforsecurity=False).hexdigest(), oid, name)
+        self.assertTrue(expected["fleet/bin/agy-pool"][0])
+        self.assertIn("fleet/bin/tests/test_agy_pool.py", expected)
+
     def test_full_bundle_verifies_pinned_bytes_and_restores_overlay_on_back(self):
-        archive = self.dir / "agent-os-hooks.tar.gz"
+        archive = self.dir / "hooks-v0.7.0.tar.gz"
         builder = HOOKS / "scripts/bundle.py"
 
         def build():
@@ -84,13 +110,13 @@ class PinnedRelease(unittest.TestCase):
             paths = tree.getnames()
             self.assertFalse(any(name.startswith(("overlay/", "factory/", "fleet/kit/")) for name in paths))
             self.assertEqual(len(paths), len(set(paths)))
-            self.assertIn("agent-os.sha256.json", paths)
+            self.check_committed_files(tree)
         current = self.home / ".siso/kit/current"
         overlay = self.src / "factory/overlay"
-        lock = {"version": "full", "url": archive.as_uri(), "sha256": first.split()[0]}
-        (self.src / "kit/agent-os.lock").write_text(json.dumps(lock))
+        lock = {"version": "fixture", "url": archive.as_uri(), "sha256": first.split()[0]}
 
         def commit(value):
+            (self.src / "kit/agent-os.lock").write_text(json.dumps(lock))
             (overlay / "bin-example.json").write_text(json.dumps({"value": value}))
             self.git("add", "-A")
             self.git("commit", "-qm", value)
@@ -114,13 +140,17 @@ class PinnedRelease(unittest.TestCase):
             self.assertTrue((current / name).is_file(), name)
         self.assertTrue(os.access(current / "fleet/bin/heavy", os.X_OK))
         old = current.resolve()
+        lock["version"] = "hooks-v0.7.0"
         commit("two")
         updated = self.seats("update")
         self.assertEqual(updated.returncode, 0, updated.stdout + updated.stderr)
         self.assertNotEqual(current.resolve(), old)
         self.assertEqual(read_overlay(), "two two")
+        self.assertIn("current:  agent-os hooks-v0.7.0", self.seats("version").stdout)
+        self.assertTrue(os.access(current / "fleet/bin/agy-pool", os.X_OK))
         self.assertEqual(self.seats("back").returncode, 0)
         self.assertEqual(current.resolve(), old)
+        self.assertIn("current:  agent-os fixture", self.seats("version").stdout)
         self.assertEqual(read_overlay(), "one one")
 
         damaged = self.home / ".siso/kit/previous/fleet/tools/control_plane/overlay.py"
@@ -141,7 +171,6 @@ class PinnedRelease(unittest.TestCase):
                     data = bytes([data[0] ^ 1]) + data[1:]
                 out.addfile(member, io.BytesIO(data))
         lock.update(url=bad.as_uri(), sha256=hashlib.sha256(bad.read_bytes()).hexdigest())
-        (self.src / "kit/agent-os.lock").write_text(json.dumps(lock))
         commit("three")
         refused = self.seats("update", "--retry")
         self.assertNotEqual(refused.returncode, 0)

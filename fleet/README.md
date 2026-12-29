@@ -48,6 +48,12 @@ requires Bedrock's `packages/formal/prove-core.sh` on Linux x86-64.
 
 ## Versions and return receipts
 
+Run `bin/siso-versions --check-local-roots DIR --json --fail-behind` with the parent directory
+of the four sibling checkouts in the [public estate](bin/manifests/public-estate.json).
+Omit DIR to use the current directory. The publisher declares its package version. Each consumer
+must pin the listed workflow calls, CI input and wiring gate to mapped Bedrock commits.
+Missing sources and unmapped revisions count as drift. The command works offline.
+
 Run `bin/siso-versions --repos .. --latest bedrock=v3.42.1` or
 `bin/siso-versions --manifest fleet.json --json --fail-behind`. Paths are relative to the manifest.
 

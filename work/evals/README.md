@@ -8,8 +8,17 @@ Run from the repository root with Python 3.12 or later.
 
 ```sh
 python3 -B work/evals/scar_compiler.py --verify
+python3 -B work/evals/run_ab.py --tasks work/evals/tasks_40.jsonl --dry-run --max-jobs 40
+echo '{"exit":[3,0]}' | python3 -B work/evals/task_bank.py agent-os-04
 python3 -B -m unittest discover -s work/evals/tests
 ```
+
+[The public case bank](tasks_40.jsonl) joins each job by ID and fixture SHA-256 in frozen order.
+Use the job's repo, base and prompt from [jobs.jsonl](jobs.jsonl) with the case's `input`.
+Feed your observed JSON object to `task_bank.py JOB`. It exits 0 for the exact expected output,
+1 for a mismatch and 2 for invalid input. Each `regression` shows an output the grader must reject.
+The example above checks the worker and interactive exit codes at the token limit.
+Only the job prompt goes to the model. Public examples never count toward the live score.
 
 The compiler checks that the 40 jobs match `scars.json` byte for byte. The tests use synthetic results for both arms.
 For `agent-os-10`, a temporary [OutcomeReceipt ledger](../../runtime/outcomes/README.md) records one planted failure.
@@ -24,7 +33,10 @@ the eval tests and check both Bedrock pins and the [eval shard](offline.shard.js
 ## Run both arms
 
 `python3 -B work/evals/run_ab.py --plan` (also `--dry-run`) checks the 40 frozen jobs, pins, paired inputs
-and scorer schema offline. It writes nothing. `--jobs` accepts a copy of the frozen suite.
+and scorer schema offline. It writes nothing. `--jobs` and `--tasks` accept copies of the frozen jobs and public cases.
+The `siso.eval-plan/1` report validates all 80 rows. `batch_rows` counts the next chunk and
+`provider_calls` counts planned calls in that chunk. A dry run makes zero calls. On resume it checks
+journal spend against the cap and reports the remaining budget before any further work.
 The live verdict stays **UNPROVEN** until all 80 real attempts have independent hidden-test results.
 
 ```sh
