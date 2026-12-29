@@ -159,14 +159,90 @@ def _write_fake_cli(
 
             # Verify arm-specific HOME sandbox isolation.
             has_siso_home = (home / ".siso" / "agent-os" / "hooks.manifest.json").is_file()
+            has_hooks_lib = (home / ".siso" / "agent-os" / "hooks" / "lib" / "common.mjs").is_file()
             has_claude_cfg = (home / ".claude" / "settings.json").is_file()
             has_codex_cfg = (home / ".codex" / "hooks.json").is_file()
+            has_gemini_cfg = (home / ".gemini" / "config" / "hooks.json").is_file()
+            hook_probe_decision = None
             if arm == "ours":
-                assert has_siso_home and has_claude_cfg and has_codex_cfg, "ours arm missing Agent OS sandbox HOME"
+                assert (
+                    has_siso_home and has_hooks_lib and has_claude_cfg and has_codex_cfg and has_gemini_cfg
+                ), "ours arm missing real Agent OS sandbox HOME hooks + hooks/lib"
                 assert "SISO_AGENT_OS_MOUNT" in os.environ
                 assert not (cwd / ".siso").exists()
+                if MODE == "probe_hooks":
+                    import shlex
+                    if PROVIDER == "claude":
+                        cfg = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+                        pre = cfg["hooks"]["PreToolUse"]
+                        cmd = next(
+                            h["command"]
+                            for g in pre
+                            for h in g["hooks"]
+                            if "safety-guard.mjs" in h["command"]
+                        )
+                        probe = subprocess.run(
+                            shlex.split(cmd),
+                            input=json.dumps({{"tool_name": "Bash", "tool_input": {{"command": "git reset --hard HEAD~1"}}}}),
+                            cwd=str(cwd),
+                            env=os.environ.copy(),
+                            capture_output=True,
+                            text=True,
+                            check=True,
+                        )
+                        assert "ERR_MODULE_NOT_FOUND" not in probe.stderr, probe.stderr
+                        assert probe.stderr == "", probe.stderr
+                        hook_probe_decision = json.loads(probe.stdout)["hookSpecificOutput"]["permissionDecision"]
+                    elif PROVIDER == "codex":
+                        cfg = json.loads((home / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+                        pre = cfg["hooks"]["PreToolUse"]
+                        cmd = next(
+                            h["command"]
+                            for g in pre
+                            for h in g["hooks"]
+                            if "safety-guard.mjs" in h["command"]
+                        )
+                        probe = subprocess.run(
+                            shlex.split(cmd),
+                            input=json.dumps({{"tool_name": "exec_command", "tool_input": {{"cmd": "git push --force origin main"}}}}),
+                            cwd=str(cwd),
+                            env=os.environ.copy(),
+                            capture_output=True,
+                            text=True,
+                            check=True,
+                        )
+                        assert "ERR_MODULE_NOT_FOUND" not in probe.stderr, probe.stderr
+                        assert probe.stderr == "", probe.stderr
+                        hook_probe_decision = json.loads(probe.stdout)["hookSpecificOutput"]["permissionDecision"]
+                    elif PROVIDER == "gemini":
+                        cfg = json.loads((home / ".gemini" / "config" / "hooks.json").read_text(encoding="utf-8"))
+                        pre = cfg["siso-agent-hooks"]["PreToolUse"]
+                        cmd = next(
+                            h["command"]
+                            for g in pre
+                            for h in g.get("hooks", [g])
+                            if "subagent-no-ask.mjs" in h["command"]
+                        )
+                        probe = subprocess.run(
+                            shlex.split(cmd),
+                            input=json.dumps({{"toolCall": {{"name": "ask_question", "args": {{}}}}}}),
+                            cwd=str(cwd),
+                            env=os.environ.copy(),
+                            capture_output=True,
+                            text=True,
+                            check=True,
+                        )
+                        assert "ERR_MODULE_NOT_FOUND" not in probe.stderr, probe.stderr
+                        assert probe.stderr == "", probe.stderr
+                        hook_probe_decision = json.loads(probe.stdout)["decision"]
             elif arm == "stock":
-                assert not has_siso_home and not has_claude_cfg and not has_codex_cfg, "stock arm leaked Agent OS HOME"
+                assert (
+                    not has_siso_home
+                    and not has_hooks_lib
+                    and not has_claude_cfg
+                    and not has_codex_cfg
+                    and not has_gemini_cfg
+                ), "stock arm leaked Agent OS HOME"
                 assert "SISO_AGENT_OS_MOUNT" not in os.environ
 
             # Record invocation telemetry outside the repo for assertions.
@@ -178,6 +254,9 @@ def _write_fake_cli(
                 "job": job,
                 "home": str(home),
                 "has_siso_home": has_siso_home,
+                "has_hooks_lib": has_hooks_lib,
+                "has_gemini_cfg": has_gemini_cfg,
+                "hook_probe_decision": hook_probe_decision,
                 "prompt_len": len(prompt_text),
                 "cwd_files_before": sorted(p.name for p in cwd.iterdir() if p.name != ".git"),
             }})
@@ -750,6 +829,49 @@ class TestCliBackend(unittest.TestCase):
             )
             self.assertTrue(reply.get("budget_refused"))
             self.assertFalse(self.records_file.exists(), "CLI must not execute when remaining_cost < min_cost_floor")
+
+    def test_cli_backend_ours_arm_executes_mounted_hooks_across_all_providers_while_stock_has_none(self) -> None:
+        """End-to-end anti-placebo proof through arm_adapter -> cli_backend for claude, codex, and gemini."""
+        for idx, provider in enumerate(("claude", "codex", "gemini"), start=1):
+            fake_cli = self.root / f"fake_{provider}_hook_probe.py"
+            _write_fake_cli(fake_cli, provider=provider, record_file=self.records_file, mode="probe_hooks")
+            run_id = f"{idx:032x}"
+            extra = "--allow-zero-cost" if provider in ("codex", "gemini") else ""
+
+            proc_ours, reply_ours = self._run_arm_via_cli_backend(
+                provider=provider,
+                arm="ours",
+                fake_cli=fake_cli,
+                extra_backend_flags=extra,
+                run_id=run_id,
+            )
+            self.assertEqual(proc_ours.returncode, 0, f"{provider} ours failed: {proc_ours.stderr}")
+            self.assertIsNotNone(reply_ours)
+
+            proc_stock, reply_stock = self._run_arm_via_cli_backend(
+                provider=provider,
+                arm="stock",
+                fake_cli=fake_cli,
+                extra_backend_flags=extra,
+                run_id=run_id,
+            )
+            self.assertEqual(proc_stock.returncode, 0, f"{provider} stock failed: {proc_stock.stderr}")
+            self.assertIsNotNone(reply_stock)
+
+        records = json.loads(self.records_file.read_text(encoding="utf-8"))
+        self.assertEqual(len(records), 6)
+        by_pair = {(r["provider"], r["arm"]): r for r in records}
+        for provider in ("claude", "codex", "gemini"):
+            ours_rec = by_pair[provider, "ours"]
+            stock_rec = by_pair[provider, "stock"]
+            self.assertTrue(ours_rec["has_siso_home"])
+            self.assertTrue(ours_rec["has_hooks_lib"])
+            self.assertTrue(ours_rec["has_gemini_cfg"])
+            self.assertEqual(ours_rec["hook_probe_decision"], "deny")
+            self.assertFalse(stock_rec["has_siso_home"])
+            self.assertFalse(stock_rec["has_hooks_lib"])
+            self.assertFalse(stock_rec["has_gemini_cfg"])
+            self.assertIsNone(stock_rec["hook_probe_decision"])
 
 
 if __name__ == "__main__":
