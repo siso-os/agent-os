@@ -1,5 +1,7 @@
 """Exercise the fleet CI driver through its public command line."""
 import json
+import os
+import sys
 import subprocess
 import tempfile
 import unittest
@@ -21,13 +23,15 @@ class FleetBench(unittest.TestCase):
         self.root = Path(tmp.name)
         self.output = self.root / "today.json"
 
-    def benchmark(self, reports, *flags, status=0):
+    def benchmark(self, reports, *flags, status=0, separate=False):
         source = self.root / "fleet.json"
         source.write_text(json.dumps({"schema": "siso.ci-bench-fleet/1", "reports": reports}))
-        result = subprocess.run([DRIVER, "--input", source, "--out-json", self.output,
+        output = self.root / "result.json" if separate else self.output
+        result = subprocess.run([DRIVER, "--input", source, "--out-json", output,
                                  "--out-md", "today.md", *flags], cwd=self.root, capture_output=True, text=True)
         self.assertEqual(result.returncode, status, result.stderr)
-        return json.loads(self.output.read_text())
+        self.stderr = result.stderr
+        return json.loads(output.read_text())
 
     def test_rank(self):
         result = self.benchmark([report("small"), report("busy", 40, 4), report("medium", 40, 3)])
@@ -38,7 +42,7 @@ class FleetBench(unittest.TestCase):
     def test_all_alerts_and_exit(self):
         self.benchmark([report("other", smells=9), report("busy")])
         result = self.benchmark([report("busy", 51, 3, 125, 1)], "--baseline", self.output,
-                                "--fail-on-drift", status=1)
+                                "--fail-on-drift", status=1, separate=True)
         codes = ["HIGH_QUEUE_WAIT", "SMELL_REGRESSION", "COMPUTE_REGRESSION", "FLAKE_DETECTED"]
         self.assertEqual(result["alerts"], [{"repo": "busy", "code": code} for code in codes])
 
@@ -49,7 +53,7 @@ class FleetBench(unittest.TestCase):
         command = "siso-prompt compose --mission siso-ci-bench-and-cut --repo small"
         self.assertEqual(result["nextDispatch"]["command"], command)
         summary = (self.root / "today.md").read_text()
-        self.assertIn("| small | 10 | 2 | 100 | 0 |", summary)
+        self.assertIn("| small | 10 | — | 2 | 100 | 0 |", summary)
         self.assertIn(command, summary)
 
     def test_strict_boundaries_and_missing_samples(self):
@@ -57,6 +61,52 @@ class FleetBench(unittest.TestCase):
         result = self.benchmark([report("busy", 50, 2, 115), report("unknown", smells=1)],
                                 "--baseline", self.output, "--fail-on-drift")
         self.assertEqual(result["alerts"], [])
+
+    def test_preserve_baseline_on_repeated_drift(self):
+        self.benchmark([report("busy")])
+        original = self.output.read_bytes()
+        alias = self.root / "baseline.json"
+        alias.symlink_to(self.output)
+        for baseline in (self.output, alias):
+            self.benchmark([report("busy", compute=125)], "--baseline", baseline, "--fail-on-drift", status=1)
+            self.assertIn("Baseline preserved", self.stderr)
+            self.assertEqual(self.output.read_bytes(), original)
+            self.assertIn("COMPUTE_REGRESSION", (self.root / "today.md").read_text())
+
+    def test_probe_failures_and_severity(self):
+        for stats, probes in [({"failCount": 2, "passCount": 0}, []), ({"brokenProbe": True}, []),
+                              ({}, [{"exitCode": 0}, {"exitCode": 1}]), ({}, [{"coldExit": 2}])]:
+            broken = report("broken", wait=0)
+            broken["ec4"].update(stats)
+            broken["ec3"] = {"probes": probes}
+            result = self.benchmark([report("healthy", wait=1), report("flaky", wait=0, flakes=80), broken],
+                                    "--fail-on-drift", status=1)
+            self.assertEqual([r["repo"] for r in result["repos"]], ["broken", "flaky", "healthy"])
+            self.assertEqual([a["code"] for a in result["alerts"]], ["PROBE_FAILED", "FLAKE_DETECTED"])
+        result = self.benchmark([report("healthy", wait=1), report("flaky", wait=0, flakes=80)])
+        self.assertEqual(result["nextDispatch"]["repo"], "flaky")
+
+    def test_lost_telemetry(self):
+        for key in ("computeP50Sec", "queueWaitP50Sec"):
+            sample = report("busy")
+            sample["ec2"]["queueWaitP50Sec"] = 0
+            self.benchmark([sample])
+            sample["ec2"][key] = None
+            result = self.benchmark([sample], "--baseline", self.output, "--fail-on-drift", status=1, separate=True)
+            self.assertEqual(result["alerts"], [{"repo": "busy", "code": "TELEMETRY_MISSING"}])
+
+    def test_table_escaping(self):
+        self.benchmark([report("a|b\nc")])
+        self.assertIn(r"| a\|b<br>c |", (self.root / "today.md").read_text())
+
+    def test_multiword_and_fallback(self):
+        data = {"schema": "siso.ci-bench-fleet/1", "reports": [report("one")]}
+        bench = self.root / "siso"
+        bench.write_text(f"#!{sys.executable}\nimport sys\nassert sys.argv[1] == 'ci-bench'\nprint({json.dumps(data)!r})\n")
+        bench.chmod(0o755)
+        for flags in ([], ["--bench-bin", "siso 'ci-bench'"]):
+            subprocess.run([sys.executable, DRIVER, "--repos", "one", *flags], cwd=self.root,
+                           env=dict(os.environ, PATH=str(self.root)), check=True)
 
     def test_live_arguments_and_nulls(self):
         bench = self.root / "bench"
