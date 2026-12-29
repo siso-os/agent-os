@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Plan or run the frozen paired evaluation. See README.md for the JSON adapter protocol."""
 import argparse
+from decimal import Decimal
 import fcntl
 import json
 import math
@@ -109,6 +110,24 @@ def append(stream, row):
     os.fsync(stream.fileno())
 
 
+def batch(args, contract, jobs, requests, attempts, completed):
+    pending = [key for key in requests if key not in completed]
+    selected = list(dict.fromkeys(job for job, arm in pending))[:args.max_jobs]
+    keys = [key for key in pending if key[0] in selected]
+    if args.plan:
+        print(json.dumps({"verdict": "UNPROVEN", "suite_id": contract["suite_id"], "jobs": len(jobs),
+                          "arms": ARMS, "planned_rows": len(requests), "measured_runs": len(completed),
+                          "batch_jobs": selected, "batch_rows": len(keys), "max_cost": args.max_cost,
+                          "provider_calls": sum(key not in attempts for key in keys),
+                          "result_fields": sorted(score.ROW_KEYS)}))
+    return keys
+
+
+def valid_limit(value):
+    require(type(value) in (int, float) and math.isfinite(value) and value > 0,
+            "--max-cost must be positive and finite")
+
+
 def run(args, contract, jobs, requests, results, journal):
     bundles = {job["id"]: job["hidden_tests_sha256"] for job in jobs}
     checkouts = {}
@@ -116,12 +135,19 @@ def run(args, contract, jobs, requests, results, journal):
     metadata = {"model": args.model, "effort": args.effort, "suite_id": contract["suite_id"],
                 "jobs_sha256": scar_compiler.sha256_text(scar_compiler.canonical_json(jobs))}
     if not args.resume:
+        if args.max_cost is not None:
+            metadata["max_cost"] = args.max_cost
         append(journal, {**metadata, "run_id": uuid.uuid4().hex})
         journal.seek(0)
     line = journal.readline()
     require(line.endswith("\n"), "incomplete journal header")
     header = json.loads(line, object_pairs_hook=unique_fields)
     run_id = header.pop("run_id") if isinstance(header, dict) else None
+    if args.resume and isinstance(header, dict) and "max_cost" in header:
+        saved_limit = header.pop("max_cost")
+        valid_limit(saved_limit)
+        if args.max_cost is None:
+            args.max_cost = saved_limit
     require(header == metadata and isinstance(run_id, str) and len(run_id) == 32, "resume metadata mismatch")
     for request in requests.values():
         request["run_id"] = run_id
@@ -134,19 +160,30 @@ def run(args, contract, jobs, requests, results, journal):
                 "missing attempt or invalid result")
         test = {"test_bundle_sha256": bundles[key[0]], "passed": row["passed"]}
         require(row == result_row(requests[key], attempts[key], test), "result differs from frozen attempt")
+    keys = batch(args, contract, jobs, requests, attempts, completed)
+    if args.plan:
+        return 0
+    limit = Decimal(str(args.max_cost)) if args.max_cost is not None else None
+    spent = sum(Decimal(str(a["cost"])) for a in attempts.values())
+    require(limit is None or spent <= limit, "journal exceeds --max-cost")
     commands = {"ours": args.agent_os_cmd, "stock": args.stock_cmd, "test": args.hidden_test_cmd}
-    if len(completed) < len(requests):
+    if keys:
         require(all(commands.values()), "live runs require all three adapter commands")
         commands = {key: shlex.split(value) for key, value in commands.items()}
         require(all(commands.values()), "empty adapter command")
-    for key, request in requests.items():
-        if key in completed:
-            continue
+    for key in keys:
+        request = requests[key]
         job, arm = key
         if key not in attempts:
-            reply = invoke(commands[arm], request, arm)
+            payload = request
+            if limit is not None:
+                require(spent < limit, "--max-cost exhausted before next arm")
+                payload = {**request, "remaining_cost": str(limit - spent)}
+            reply = invoke(commands[arm], payload, arm)
             attempts[key] = validate_attempt(request, reply, checkouts)
             append(journal, attempts[key])
+            spent += Decimal(str(attempts[key]["cost"]))
+            require(limit is None or spent <= limit, "adapter exceeded --max-cost")
         attempt = attempts[key]
         # The independent adapter obtains the pinned hidden tests and a clean base itself.
         spec = {k: attempt[k] for k in ("job", "repo", "base_sha", "artifact_sha256")}
@@ -155,13 +192,21 @@ def run(args, contract, jobs, requests, results, journal):
         require(test.get("checkout_sha256") == attempt["checkout_sha256"], "hidden test checkout mismatch")
         require(test.get("test_bundle_sha256") == bundles[job], "wrong hidden test bundle")
         require(type(test.get("passed")) is bool, "hidden test must return boolean passed")
-        append(results, result_row(request, attempt, test))
+        completed[key] = result_row(request, attempt, test)
+        append(results, completed[key])
+    if len(completed) < len(requests):
+        print(json.dumps({"verdict": "UNPROVEN", "status": "incomplete", "measured_runs": len(completed),
+                          "jobs_completed": sum(all((j["id"], arm) in completed for arm in ARMS) for j in jobs),
+                          "spent": str(spent)}))
+        return 0
     return score.main([str(args.results)])
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", "--dry-run", action="store_true")
+    parser.add_argument("--max-jobs", type=int, default=1, help="unfinished paired jobs per invocation (default 1)")
+    parser.add_argument("--max-cost", type=float, help="cumulative cost ceiling including journaled attempts")
     parser.add_argument("--jobs", type=Path, default=HERE / "jobs.jsonl")
     parser.add_argument("--model")
     parser.add_argument("--effort")
@@ -173,22 +218,23 @@ def main(argv=None):
     output.add_argument("--resume", type=Path, metavar="RESULTS")
     args = parser.parse_args(argv)
     try:
-        if args.plan:
+        require(1 <= args.max_jobs <= 40, "--max-jobs must be between 1 and 40")
+        if args.max_cost is not None:
+            valid_limit(args.max_cost)
+        if args.plan and not args.resume:
             args.model = args.model if args.model is not None else "plan-only"
             args.effort = args.effort if args.effort is not None else "plan-only"
         require(args.model and args.effort, "live runs require --model and --effort")
         contract, jobs, requests = plan(args)
-        if args.plan:
-            print(json.dumps({"verdict": "UNPROVEN", "suite_id": contract["suite_id"], "jobs": len(jobs),
-                              "arms": ARMS, "planned_rows": len(requests), "measured_runs": 0,
-                              "result_fields": sorted(score.ROW_KEYS)}))
+        if args.plan and not args.resume:
+            batch(args, contract, jobs, requests, {}, {})
             return 0
         if not args.resume:
             require(all(cmd and cmd.strip() for cmd in (args.agent_os_cmd, args.stock_cmd, args.hidden_test_cmd)),
                     "live runs require all three adapter commands")
         args.results = args.resume or args.results
         journal = args.results.with_suffix(args.results.suffix + ".attempts")
-        mode = "r+" if args.resume else "x+"
+        mode = "r" if args.plan else ("r+" if args.resume else "x+")
         with args.results.open(mode, encoding="utf-8") as results:
             fcntl.flock(results, fcntl.LOCK_EX | fcntl.LOCK_NB)
             with journal.open(mode, encoding="utf-8") as attempts:

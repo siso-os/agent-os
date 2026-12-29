@@ -21,12 +21,14 @@ would act as that thread. The Gemini account belongs to the process. T3 sends ea
 its own MCP servers and working directory in `session/new`.
 """
 import asyncio
+from contextlib import suppress
 import hashlib
 import json
 import os
 from pathlib import Path
 import plistlib
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -58,8 +60,24 @@ class Agy:
     async def start(self):
         self.proc = await asyncio.create_subprocess_exec(*self.pool.command, stdin=subprocess.PIPE, limit=LINE,
                                                          stdout=subprocess.PIPE, stderr=self.pool.log)
-        asyncio.ensure_future(self.read())
+        self.reader = asyncio.create_task(self.read())
         self.ask(None, "hello", "initialize", self.hello)
+
+    async def reap(self):
+        # EOF can precede the child watcher's exit notification. Let it collect the status.
+        self.proc.stdin.close()
+        try:
+            await asyncio.wait_for(self.proc.wait(), timeout=2)
+        except asyncio.TimeoutError:
+            with suppress(ProcessLookupError):
+                self.proc.kill()
+            await self.proc.wait()
+
+    async def stop(self):
+        if self.clients and not self.pool.stopping.is_set():
+            return  # placed a new client since the idle check
+        await self.reap()
+        await self.reader
 
     def ask(self, client, theirs, method, params):
         self.count += 1
@@ -67,7 +85,7 @@ class Agy:
         self.write({"jsonrpc": "2.0", "id": self.count, "method": method, "params": params})
 
     def write(self, message):
-        if self.proc.returncode is None:
+        if not self.proc.stdin.is_closing() and self.proc.returncode is None:
             self.proc.stdin.write(json.dumps(message, ensure_ascii=False).encode() + b"\n")
 
     async def read(self):
@@ -79,12 +97,11 @@ class Agy:
                     continue
                 self.route(message)
         finally:
-            self.pool.agys.discard(self)
             self.greeting.set()
             for client in list(self.clients):
                 client.close()
-            if self.proc.returncode is None:
-                self.proc.kill()
+            await self.reap()
+            self.pool.agys.discard(self)
 
     def claimed(self, session):
         return any(session in a.owner or session in a.loading for a in self.pool.agys)
@@ -249,10 +266,34 @@ class Client:
 class Pool:
     def __init__(self, command, log):
         self.command, self.log, self.agys, self.lock = command, log, set(), asyncio.Lock()
+        self.stopping = asyncio.Event()
+        self.clients = set()
+
+    async def connect(self, reader, writer):
+        if self.stopping.is_set():
+            writer.close()
+            return
+        client = Client(self, writer)
+        self.clients.add(client)
+        try:
+            await client.run(reader)
+        finally:
+            self.clients.discard(client)
+
+    async def shutdown(self):
+        self.stopping.set()
+        for client in self.clients:
+            client.close()
+        # A subprocess may still be starting when the listener closes.
+        async with self.lock:
+            await asyncio.gather(*(agy.stop() for agy in self.agys))
 
     async def place(self, client, hello):
         async with self.lock:
-            open_ones = [a for a in self.agys if a.hello == hello and len(a.clients) < PER and a.proc.returncode is None]
+            if self.stopping.is_set():
+                raise ConnectionAbortedError
+            open_ones = [a for a in self.agys if a.hello == hello and len(a.clients) < PER
+                         and a.proc.returncode is None and not a.proc.stdin.is_closing()]
             agy = max(open_ones, key=lambda a: len(a.clients), default=None)
             if agy is None:
                 agy = Agy(self, hello)
@@ -266,19 +307,29 @@ class Pool:
         """Stop an agy nobody uses, then this server when none is left."""
         quiet = time.monotonic()
         while self.agys or time.monotonic() - quiet < IDLE:
-            await asyncio.sleep(min(5, IDLE / 4))
-            for agy in [a for a in self.agys if not a.clients and time.monotonic() - a.empty_since >= IDLE]:
-                agy.proc.terminate()
+            try:
+                await asyncio.wait_for(self.stopping.wait(), min(5, IDLE / 4))
+                return
+            except asyncio.TimeoutError:
+                pass
+            idle = [a for a in self.agys if not a.clients and time.monotonic() - a.empty_since >= IDLE]
+            await asyncio.gather(*(agy.stop() for agy in idle))
             quiet = time.monotonic() if self.agys else quiet
 
 
 async def serve(sock, command):
-    pool = Pool(command, open(sock.with_suffix(".log"), "wb"))
-    sock.unlink(missing_ok=True)
-    server = await asyncio.start_unix_server(lambda r, w: Client(pool, w).run(r), str(sock), limit=LINE)
-    sock.chmod(0o600)
-    async with server:
-        await pool.tidy()
+    with open(sock.with_suffix(".log"), "wb") as log:
+        pool = Pool(command, log)
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, pool.stopping.set)
+        sock.unlink(missing_ok=True)
+        server = await asyncio.start_unix_server(pool.connect, str(sock), limit=LINE)
+        sock.chmod(0o600)
+        async with server:
+            try:
+                await pool.tidy()
+            finally:
+                server.close()
+                await pool.shutdown()
     for left in (sock, sock.with_suffix(".plist"), sock.with_suffix(".log")):
         left.unlink(missing_ok=True)
     if sys.platform == "darwin":

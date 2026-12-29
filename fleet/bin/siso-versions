@@ -28,7 +28,8 @@ def workflow_pins(text):
         if not code.strip():
             continue
         depth = len(code) - len(code.lstrip())
-        if indent is not None and depth <= indent:
+        # Reusable workflows put "with" at the same depth as "uses".
+        if indent is not None and depth <= indent and not (depth == indent and code.strip() == "with:"):
             indent = None
         match = WORKFLOW.match(code)
         if match:
@@ -46,9 +47,9 @@ def workflow_pins(text):
 def inspect(root, releases):
     tags = {key: set() for key in COMPONENTS}
     commits = {key: set() for key in COMPONENTS}
-    for path in ("basics.yml", ".github/workflows/basics.yml", ".github/workflows/ci.yml"):
-        file = root / path
-        if file.is_file():
+    workflows = root / ".github/workflows"
+    for file in (root / "basics.yml", *sorted(workflows.glob("*"))):
+        if file.suffix in (".yml", ".yaml") and file.is_file():
             for tag, sha in workflow_pins(file.read_text(encoding="utf-8")):
                 if tag:
                     tags["bedrock"].add(tag)
@@ -65,6 +66,7 @@ def inspect(root, releases):
             commits[key].add(value)
 
     for path, default in (
+        ("wiring-gate.config.json", "bedrock"),
         ("bedrock-ci.json", "bedrock"), ("ecosystem.lock.json", "bedrock"),
         (".siso/ecosystem.lock.json", "bedrock"), ("kit/agent-os.lock", "agent-os"),
         ("package.json", "agency-os"), ("RELEASE.json", "agency-os"),
@@ -77,6 +79,10 @@ def inspect(root, releases):
         except ValueError:
             continue
         if not isinstance(data, dict):
+            continue
+        if path == "wiring-gate.config.json":
+            if isinstance(data.get("pins"), dict):
+                add("bedrock", data["pins"].get("latest"))
             continue
         name = str(data.get("name", root.name)).split("/")[-1]
         if default == "agency-os" and name in COMPONENTS:
