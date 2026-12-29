@@ -32,9 +32,33 @@ It looks after 30, 60, 120 and then every 300 seconds, and parks a change after 
 a rerun that passes still lands. After a STUCK packet, a later failure on the same commit sends nothing: ship again.
 A PR closed without merging leaves the queue silently, as a `closed` row.
 
+## One turn at a time
+
+When every green change checks and lands at once, each landing makes all the others start over. `landing_turn.py` keeps
+one line per repo, and only the front of it works. It calls no model and does not touch GitHub: it says what to do, and the
+caller does it and reports back.
+
+```sh
+L=work/lander/landing_turn.py
+$L request example-org/app 12 "$HEAD"                        # join the line; the same head keeps its place
+$L next example-org/app --base "$MAIN" --by runner-1         # {"action": "check" | "land" | "wait" | "idle", "cars": [...]}
+$L proof example-org/app --base "$MAIN" --heads "$HEAD" pass # what the check said
+$L landed example-org/app 12 "$HEAD" --new-base "$NEW" --parent "$MAIN"
+```
+
+- The longest wait goes first. A new commit goes to the back.
+- A change already proven on the commit main is on now gets `land` at once, with no second check.
+- Up to 4 changes (`--train`) share one check. When it passes, the rest of the train stays proven after each landing, as long
+  as main moved by that change and nothing else (`--parent`). When it fails, the front half is checked, down to one change.
+- A change that failed alone leaves the line until it has a new commit, or `request --again` after a flake.
+- A passed train proves its changes together. Main can hold only part of it for the moment between two merges.
+- A turn lasts 45 minutes at most, so a runner that died holds nobody up.
+
+In a simulation where every check passes, 12 waiting changes need 3 checks. If each rechecked after every landing it would be 78.
+
 ## Files, in `~/.local/state/siso-lander` (`--state-dir`)
 
-`queue.json`, `metrics.jsonl`, `outbox/` (every packet, also when no thread was given), `heartbeat.json`, and an optional
+`queue.json`, `metrics.jsonl`, `landing-turns.json`, `outbox/` (every packet, also when no thread was given), `heartbeat.json`, and an optional
 `config.json`: `{"repos": {"owner/repo": {"external": true, "required": ["test"], "owner_paths": [], "repro": "cmd"}}}`.
 `wake_command` there replaces `t3 thread send {thread} -`; the packet arrives on stdin.
 
@@ -47,6 +71,7 @@ ones, where a person talks, are exempt. The caller must say which kind it is.
 
 ## Not done yet
 
+- `siso-lander` does not ask `landing_turn.py` for its turn yet; a caller has to.
 - No timer runs the lander. Until one does, `ship` says so in its receipt and nothing lands.
 - The queue is local to one machine: ship on the machine where the lander runs.
 - No long run has been measured yet. The bar we set is 50 changes in a row landed this way.
