@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from inspect_ecosystem import project_folders
+
 ROOT_FILES = {'README.md', 'LICENSE', 'AGENTS.md', 'SOURCES.json', 'layers.json', 'ECOSYSTEM.json', 'site-facts.json',
               'bedrock-ci.json', 'wiring-gate.config.json'}
 ROOT_MAY = ROOT_FILES | {'.gitignore'}
@@ -47,7 +49,7 @@ def files_of(root):
 
 def layout(root, files, layers):
     allowed = {layer['folder'] for layer in layers['layers']}
-    folders = {name.split('/')[0] for name in files if '/' in name} - {'.github'}
+    folders = project_folders(files)
     top = {name for name in files if '/' not in name}
     if len(folders) > min(layers['maxTopLevelFolders'], 6):
         yield f'layout: {len(folders)} top-level folders, and 6 is the most'

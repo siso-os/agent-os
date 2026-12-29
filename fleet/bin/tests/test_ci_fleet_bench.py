@@ -1,6 +1,7 @@
 """Exercise the fleet CI driver through its public command line."""
 import json
 import os
+import shlex
 import sys
 import subprocess
 import tempfile
@@ -38,6 +39,84 @@ class FleetBench(unittest.TestCase):
         self.assertEqual(result["schema"], "siso.fleet-ci-health/1")
         self.assertEqual([row["repo"] for row in result["repos"]], ["busy", "medium", "small"])
         self.assertEqual(result["nextDispatch"]["topLever"], "Cache dependencies for busy.")
+
+    def test_ranked_actions_preserve_plan_and_use_the_slowest_compute_job(self):
+        cuts = [{"id": "compute", "action": "Split the suite.", "evidence": "slow (78s)", "estimatedCutPct": 28},
+                {"id": "cache", "action": "Check hits.", "files": ["ci.yml"], "command": "review only"}]
+        sample = report("slow", compute=15)
+        sample["cutPlan"] = cuts
+        sample["ec2"].update(queueWaitP50Sec=7, topJobs=[{"name": "other", "computeP50": 12}],
+                             slowestJob={"name": "slow", "computeP50": 78})
+        sample["ec6"] = {"zeroAssertions": ["a.ts", "b.ts"]}
+        queued = report("queued", compute=12)
+        queued["ec2"]["queueWaitP50Sec"] = 50
+        self.benchmark([queued, sample], "--out-actions", "actions.json")
+        queue = json.loads((self.root / "actions.json").read_text())
+        self.assertEqual(queue["schema"], "siso.ci-fleet-actions/1")
+        self.assertEqual([(a["rank"], a["repo"]) for a in queue["actions"]], [(1, "slow"), (2, "queued")])
+        first, second = queue["actions"]
+        self.assertEqual(first["cutPlan"], cuts)
+        self.assertEqual(first["slowestJob"], sample["ec2"]["slowestJob"])
+        self.assertEqual((first["smellCount"], first["zeroAssertionCount"], first["queueWaitP50Sec"]), (2, 2, 7))
+        self.assertIn("Split the suite.", first["action"])
+        self.assertIn("queue wait", second["action"])
+
+    def test_actions_preserve_health_and_support_old_reports(self):
+        old = report("old")
+        old["ec2"]["topJobs"] = [{"name": "first", "computeP50": 10}, {"name": "unit", "computeP50": 90}]
+        expected = self.benchmark([old])
+        self.assertFalse((self.root / "actions.json").exists())
+        self.assertEqual(self.benchmark([old], "--out-actions", "actions.json"), expected)
+        item, = json.loads((self.root / "actions.json").read_text())["actions"]
+        self.assertEqual(item["cutPlan"], [])
+        self.assertIsNone(item["queueWaitP50Sec"])
+        self.assertIsNone(item["zeroAssertionCount"])
+        self.assertEqual(item["slowestJob"]["name"], "unit")
+        self.assertIn("unit", item["action"])
+        self.assertFalse(item["computeRegression"])
+
+    def test_regression_actions_survive_drift_and_ties_are_stable(self):
+        self.benchmark([report("new", compute=10)])
+        baseline = self.output.read_bytes()
+        self.benchmark([report("z"), report("a"), report("new", compute=12)], "--baseline", self.output,
+                       "--fail-on-drift", "--out-actions", "actions.json", status=1)
+        actions = json.loads((self.root / "actions.json").read_text())["actions"]
+        self.assertEqual([a["repo"] for a in actions], ["new", "a", "z"])
+        self.assertTrue(actions[0]["computeRegression"])
+        self.assertEqual(actions[0]["baselineComputeP50Sec"], 10)
+        self.assertEqual(self.output.read_bytes(), baseline)
+
+    def test_action_estimates_break_ties_and_invalid_plans_fail_closed(self):
+        a, b = report("a"), report("b")
+        for sample, estimate in ((a, 5), (b, 20)):
+            sample["cutPlan"] = [{"action": "Cache tools.", "estimatedCutPct": estimate}]
+        self.benchmark([a, b], "--out-actions", "actions.json")
+        path = self.root / "actions.json"
+        saved = path.read_bytes()
+        self.assertEqual([r["repo"] for r in json.loads(saved)["actions"]], ["b", "a"])
+        for plan in ({"id": "compute"}, [{}], [{"action": "Cache", "estimatedCutPct": -1}]):
+            a["cutPlan"] = plan
+            self.benchmark([a], "--out-actions", path, status=2)
+            self.assertEqual(path.read_bytes(), saved)
+
+    def test_action_arguments_are_data(self):
+        name = "team's repo | $(false)\nend"
+        action = "Check 'unit' & \"docs\"; echo $HOME"
+        sample = report(name)
+        sample["cutPlan"] = [{"action": action, "command": "do not dispatch this"}]
+        self.benchmark([sample], "--out-actions", "actions.json")
+        item, = json.loads((self.root / "actions.json").read_text())["actions"]
+        self.assertEqual(shlex.split(item["command"]),
+                         ["siso-prompt", "compose", "--mission", "siso-ci-bench-and-cut", "--repo", name, "--goal", action])
+
+    def test_actions_cannot_clobber_inputs_or_health(self):
+        self.benchmark([report("busy")])
+        alias = self.root / "alias"
+        alias.symlink_to(self.output)
+        for path in [alias, self.output, "fleet.json", "today.md", "result.json"]:
+            self.benchmark([report("busy")], "--baseline", self.output, "--out-json", "result.json",
+                           "--out-actions", path, status=2)
+            self.assertIn("separate file", self.stderr)
 
     def test_all_alerts_and_exit(self):
         self.benchmark([report("other", smells=9), report("busy")])

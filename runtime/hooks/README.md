@@ -57,6 +57,8 @@ node bin/siso-hooks.mjs uninstall [--profile baseline|fleet|all] [--home PATH]
 
 ## Develop
 
+Run the full suite locally. To reproduce one CI job, use `npm test -- --shard 1` with the shard number from 1 to 4.
+
 ```bash
 npm test
 npm run verify

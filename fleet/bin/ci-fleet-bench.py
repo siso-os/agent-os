@@ -2,7 +2,7 @@
 """Rank nightly CI benchmarks and compare them with the last health snapshot.
 
 ci-fleet-bench.py --repos project-a,project-b --with-actions --baseline yesterday.json --fail-on-drift
-ci-fleet-bench.py --input fleet.json --out-json today.json --out-md today.md
+ci-fleet-bench.py --input fleet.json --out-json today.json --out-md today.md --out-actions actions.json
 """
 import argparse
 import json
@@ -28,7 +28,7 @@ def measurements(data, schema):
     rows = {}
     for report in reports:
         name = report["repo"]
-        if not isinstance(name, str) or not name.strip() or name in rows:
+        if not isinstance(name, str) or not name.strip() or "\x00" in name or name in rows:
             raise ValueError("missing or duplicate repository name")
         row = {"repo": name}
         for key, section in METRICS.items():
@@ -83,9 +83,82 @@ def health(data, prior):
     ranked = sorted(rows.values(), key=priority)
     alerts = [{"repo": r["repo"], "code": code} for r in ranked for code in codes[r["repo"]]]
     first = ranked[0]
-    command = "siso-prompt compose --mission siso-ci-bench-and-cut --repo " + shlex.quote(first["repo"])
+    command = dispatch_command(first["repo"])
     dispatch = {"repo": first["repo"], "command": command, "topLever": first["topLever"]}
     return {"schema": HEALTH, "repos": ranked, "alerts": alerts, "nextDispatch": dispatch}
+
+
+def dispatch_command(repo, goal=None):
+    args = ["siso-prompt", "compose", "--mission", "siso-ci-bench-and-cut", "--repo", repo]
+    if goal:
+        args.extend(["--goal", goal])
+    return shlex.join(args)
+
+
+def action_queue(data, snapshot, prior):
+    """One claim per repo. Keep the producer's ordered plan and rank by measured time at stake."""
+    reports = {r["repo"]: r for r in data["reports"]}
+    actions = []
+    for row in snapshot["repos"]:
+        name = row["repo"]
+        report = reports[name]
+        telemetry = report["ec2"]
+        job = telemetry.get("slowestJob") or max(
+            telemetry.get("topJobs", []), key=lambda j: j.get("computeP50") or 0, default=None)
+        seconds = (job or {}).get("computeP50")
+        if seconds is not None and (type(seconds) not in (int, float) or not math.isfinite(seconds) or seconds < 0):
+            raise ValueError(f"invalid job computeP50 for {name}")
+        wait = row["queueWaitP50Sec"]
+        previous = prior.get(name, {})
+        regression = "COMPUTE_REGRESSION" in regressions(row, previous)
+        zeros = report.get("ec6", {}).get("zeroAssertions")
+        if zeros is not None and (not isinstance(zeros, list) or not all(isinstance(z, str) for z in zeros)):
+            raise ValueError(f"invalid zeroAssertions for {name}")
+        plan = report.get("cutPlan", [])
+        if not isinstance(plan, list) or any(not isinstance(c.get("action"), str) or not c["action"].strip() for c in plan):
+            raise ValueError(f"invalid cutPlan for {name}")
+        estimate = plan[0].get("estimatedCutPct") if plan else None
+        if estimate is not None and (type(estimate) not in (int, float) or not 0 <= estimate <= 100):
+            raise ValueError(f"invalid cut estimate for {name}")
+        if row["brokenProbe"]:
+            goal = "Repair the failing benchmark probe and collect a passing baseline before cutting CI."
+        elif plan:
+            goal = plan[0]["action"]
+            if plan[0].get("evidence"):
+                goal += " Evidence: " + plan[0]["evidence"]
+        elif (wait or 0) > (seconds or 0) or (row["waitSharePct"] or 0) > 50:
+            goal = "Reduce queue wait by checking runner capacity and cancellation of superseded builds."
+        elif seconds:
+            goal = f"Profile {job['name']} ({seconds}s compute p50) and split independent checks with coverage parity."
+        elif regression:
+            goal = f"Find why compute p50 rose from {previous['computeP50Sec']}s to {row['computeP50Sec']}s."
+        elif zeros:
+            goal = f"Verify assertion coverage in {zeros[0]} with a planted defect."
+        else:
+            goal = row["topLever"]
+        if "\x00" in goal:
+            raise ValueError(f"invalid dispatch goal for {name}")
+        actions.append({
+            "estimatedCutPct": estimate,
+            "repo": name, "action": goal, "command": dispatch_command(name, goal), "cutPlan": plan,
+            "queueWaitP50Sec": wait, "waitSharePct": row["waitSharePct"], "slowestJob": job,
+            "computeP50Sec": row["computeP50Sec"], "baselineComputeP50Sec": previous.get("computeP50Sec"),
+            "computeRegression": regression, "brokenProbe": row["brokenProbe"], "smellCount": row["smellCount"],
+            "zeroAssertionCount": len(zeros) if zeros is not None else None,
+        })
+
+    def priority(item):
+        # Repair broken probes first. Rank regressions ahead of steady-state tuning.
+        job = item["slowestJob"] or {}
+        seconds = max(item["queueWaitP50Sec"] or 0, job.get("computeP50") or item["computeP50Sec"] or 0)
+        return (not item["brokenProbe"], not item["computeRegression"], -seconds, -(item["estimatedCutPct"] or 0),
+                -(item["waitSharePct"] or 0), -(item["smellCount"] or 0),
+                -(item["zeroAssertionCount"] or 0), item["repo"])
+
+    actions.sort(key=priority)
+    for rank, item in enumerate(actions, 1):
+        item["rank"] = rank
+    return {"schema": "siso.ci-fleet-actions/1", "actions": actions}
 
 
 def cell(value):
@@ -116,6 +189,7 @@ def main():
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--out-json", type=Path, default=Path("FLEET-CI-HEALTH.json"))
     parser.add_argument("--out-md", type=Path, default=Path("FLEET-CI-HEALTH.md"))
+    parser.add_argument("--out-actions", type=Path, help="write ranked per-repo cuts and dispatch commands")
     parser.add_argument("--fail-on-drift", action="store_true")
     args = parser.parse_args()
     try:
@@ -133,7 +207,14 @@ def main():
             if args.with_actions:
                 cmd.append("--with-actions")
             raw = subprocess.check_output(cmd, text=True)
-        snapshot = health(json.loads(raw), prior)
+        data = json.loads(raw)
+        snapshot = health(data, prior)
+        if args.out_actions:
+            for other in (args.baseline, args.input, args.out_json, args.out_md):
+                if other and (other.resolve() == args.out_actions.resolve() or
+                              (other.exists() and args.out_actions.exists() and other.samefile(args.out_actions))):
+                    parser.error("--out-actions requires a separate file")
+            queue = json.dumps(action_queue(data, snapshot, prior), indent=2, allow_nan=False) + "\n"
         summary = markdown(snapshot)
         failed = args.fail_on_drift and bool(snapshot["alerts"])
         if args.baseline and args.out_md.exists() and args.baseline.samefile(args.out_md):
@@ -143,6 +224,8 @@ def main():
         else:
             args.out_json.write_text(json.dumps(snapshot, indent=2) + "\n")
         args.out_md.write_text(summary)
+        if args.out_actions:
+            args.out_actions.write_text(queue)
     except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))
     return int(failed)

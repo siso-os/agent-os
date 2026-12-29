@@ -1,0 +1,263 @@
+{
+  "schema": "siso.ci-bench/1",
+  "repo": "agent-os",
+  "ec1": {
+    "defaultTestFiles": 0,
+    "pureFastUnit": [],
+    "buckets": {
+      "pureFastUnit": 0,
+      "dbPooled": 0,
+      "dbUnpooled": 0,
+      "browserE2e": 0,
+      "compilerSpawn": 0,
+      "heavySim": 0,
+      "immutableHash": 0,
+      "otherIo": 0
+    },
+    "findings": [],
+    "workflows": [],
+    "smellCount": 0
+  },
+  "ec2": {
+    "computeP50Sec": null,
+    "queueWaitP50Sec": null,
+    "waitSharePct": null,
+    "status": "skipped"
+  },
+  "ec3": {
+    "status": "skipped",
+    "probes": []
+  },
+  "ec4": {
+    "status": "skipped",
+    "noisy": null,
+    "failCount": null,
+    "flakeRatePct": null
+  },
+  "ec5": {
+    "commitsSampled": 15,
+    "medianFilesTouched": 8,
+    "rootConfigTouchPct": 53.33,
+    "estimatedSkipCeilingPct": 20
+  },
+  "ec6": {
+    "testFiles": 288,
+    "focusedOrSkipped": 3,
+    "zeroAssertions": [
+      "bin/tests/test_siso_cli.py",
+      "fleet/bin/tests/test_context_diet_w4d.py",
+      "fleet/bin/tests/test_siso_gh_hub.py",
+      "work/task-os/test/scars.test.mjs"
+    ],
+    "tautologies": 0,
+    "sleeps": 14,
+    "protectedGoodTests": [
+      "bin/tests/test_bin.py",
+      "bin/tests/test_inspect.py",
+      "bin/tests/test_siso_cli.py",
+      "fleet/bin/tests/test_native_hooks_parity.py",
+      "fleet/bin/tests/test_overlay.py",
+      "fleet/bin/tests/test_quiet_pass_native.py",
+      "fleet/bin/tests/test_siso_native.py",
+      "fleet/bin/tests/test_siso_stalled.py",
+      "fleet/tools/policy-cages/policy-cages.test.ts",
+      "fleet/tools/weave-merge/weave-merge.test.ts",
+      "runtime/hooks/tests/ask-check.test.mjs",
+      "runtime/hooks/tests/end-check.test.mjs",
+      "runtime/hooks/tests/fleet-hooks.test.mjs",
+      "runtime/hooks/tests/hooks.test.mjs",
+      "runtime/hooks/tests/houses.test.mjs",
+      "runtime/hooks/tests/install.test.mjs",
+      "runtime/hooks/tests/lead-memory.test.mjs",
+      "runtime/hooks/tests/merge-verdict.test.mjs",
+      "runtime/hooks/tests/p0-locks.test.mjs",
+      "runtime/hooks/tests/privacy-guard.test.mjs",
+      "runtime/hooks/tests/read-dedupe.test.mjs",
+      "runtime/hooks/tests/safety.test.mjs",
+      "runtime/hooks/tests/session-cache-pin.test.mjs",
+      "runtime/hooks/tests/siso-warm.test.mjs",
+      "runtime/hooks/tests/test_siso_seats.py",
+      "runtime/hooks/tests/token-budget.test.mjs",
+      "runtime/hooks/tests/upstream-hooks.test.mjs",
+      "runtime/hooks/tests/verify.test.mjs",
+      "runtime/sessions/tests/test_privacy.py",
+      "runtime/skills/tests/test_skills.py",
+      "work/evals/tests/test_scar_compiler.py",
+      "work/evals/tests/test_score.py",
+      "work/task-os/test/triage.test.mjs"
+    ],
+    "deletionPolicy": "require-mutation-or-fault-parity"
+  },
+  "ec7": {
+    "observedWarmFloorMs": null,
+    "conservativeCutPct": 0,
+    "reachableCutPct": 0,
+    "topLevers": [
+      {
+        "category": "queue",
+        "id": "wait",
+        "evidence": "Actions skipped",
+        "estimatedCutPct": 0,
+        "risk": "medium",
+        "action": "Cancel superseded runs and schedule short checks ahead of batch work."
+      },
+      {
+        "category": "cache",
+        "id": "reuse",
+        "evidence": "0 successful cold/warm pairs",
+        "estimatedCutPct": 0,
+        "risk": "medium",
+        "action": "Key caches by toolchain and inputs. Check warm results against clean builds."
+      },
+      {
+        "category": "purge-and-partition",
+        "id": "selector",
+        "evidence": "20% isolated changes, 33 protected",
+        "estimatedCutPct": 0,
+        "risk": "high",
+        "action": "Replay selectors against full runs. Protect regression tests and require mutation or fault parity before removal."
+      },
+      {
+        "category": "native-rust-go",
+        "id": "toolchain",
+        "evidence": "0 toolchain flags",
+        "estimatedCutPct": 0,
+        "risk": "medium",
+        "action": "Profile compiler, lint and graph time before benchmarking native replacements."
+      },
+      {
+        "category": "proof-vs-experimental",
+        "id": "parity",
+        "evidence": "No paired replacement proof",
+        "estimatedCutPct": 0,
+        "risk": "high",
+        "action": "Keep experimental compilers off the required path until paired evidence passes."
+      }
+    ],
+    "model": "Unproven savings have a zero lower bound. Upper scenario uses the larger of job wait share and stable local cache savings, never their sum.",
+    "languageTruth": "Rust/Go drop-ins have proven speedups for compiler, lint and graph bottlenecks. Rattle verifies correctness, not wall speed. Experimental compilers require 100% parity and paired A/B proof before promotion."
+  },
+  "thresholds": {
+    "smellCount": 0,
+    "computeP50Sec": null,
+    "queueWaitP50Sec": null,
+    "coldP50Ms": null,
+    "warmP50Ms": null,
+    "flakeRatePct": null
+  },
+  "spans": [
+    {
+      "traceId": "56adf19c6a30a8312f22ffdd43ba5863",
+      "spanId": "dd028cd375fa3afa",
+      "name": "cicd.pipeline.ec1",
+      "kind": 1,
+      "startTimeUnixNano": "1798522980100040117",
+      "endTimeUnixNano": "1798522980112420762",
+      "attributes": [
+        {
+          "key": "ci_bench.repo",
+          "value": {
+            "stringValue": "agent-os"
+          }
+        }
+      ]
+    },
+    {
+      "traceId": "56adf19c6a30a8312f22ffdd43ba5863",
+      "spanId": "eb0fe9b17f2ab7fd",
+      "name": "cicd.pipeline.ec2",
+      "kind": 1,
+      "startTimeUnixNano": "1798522980112425262",
+      "endTimeUnixNano": "1798522980112494314",
+      "attributes": [
+        {
+          "key": "ci_bench.repo",
+          "value": {
+            "stringValue": "agent-os"
+          }
+        }
+      ]
+    },
+    {
+      "traceId": "56adf19c6a30a8312f22ffdd43ba5863",
+      "spanId": "1142adb924992512",
+      "name": "cicd.pipeline.ec3",
+      "kind": 1,
+      "startTimeUnixNano": "1798522980116179156",
+      "endTimeUnixNano": "1798522980116239066",
+      "attributes": [
+        {
+          "key": "ci_bench.repo",
+          "value": {
+            "stringValue": "agent-os"
+          }
+        }
+      ]
+    },
+    {
+      "traceId": "56adf19c6a30a8312f22ffdd43ba5863",
+      "spanId": "17b37d16f62d9ec2",
+      "name": "cicd.pipeline.ec4",
+      "kind": 1,
+      "startTimeUnixNano": "1798522980116245251",
+      "endTimeUnixNano": "1798522980116273876",
+      "attributes": [
+        {
+          "key": "ci_bench.repo",
+          "value": {
+            "stringValue": "agent-os"
+          }
+        }
+      ]
+    },
+    {
+      "traceId": "56adf19c6a30a8312f22ffdd43ba5863",
+      "spanId": "714a833cc55d0168",
+      "name": "cicd.pipeline.ec5",
+      "kind": 1,
+      "startTimeUnixNano": "1798522980116280727",
+      "endTimeUnixNano": "1798522980180495078",
+      "attributes": [
+        {
+          "key": "ci_bench.repo",
+          "value": {
+            "stringValue": "agent-os"
+          }
+        }
+      ]
+    },
+    {
+      "traceId": "56adf19c6a30a8312f22ffdd43ba5863",
+      "spanId": "ca969192db5bc922",
+      "name": "cicd.pipeline.ec6",
+      "kind": 1,
+      "startTimeUnixNano": "1798522980180499078",
+      "endTimeUnixNano": "1798522980325024611",
+      "attributes": [
+        {
+          "key": "ci_bench.repo",
+          "value": {
+            "stringValue": "agent-os"
+          }
+        }
+      ]
+    },
+    {
+      "traceId": "56adf19c6a30a8312f22ffdd43ba5863",
+      "spanId": "bca32fec664625a4",
+      "name": "cicd.pipeline.ec7",
+      "kind": 1,
+      "startTimeUnixNano": "1798522980325039903",
+      "endTimeUnixNano": "1798522980325216090",
+      "attributes": [
+        {
+          "key": "ci_bench.repo",
+          "value": {
+            "stringValue": "agent-os"
+          }
+        }
+      ]
+    }
+  ],
+  "diff": []
+}
