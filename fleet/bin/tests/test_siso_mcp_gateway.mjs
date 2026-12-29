@@ -706,8 +706,139 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     const resList = await b.send({ jsonrpc: '2.0', id: 5, method: 'resources/list' });
     const tplList = await b.send({ jsonrpc: '2.0', id: 6, method: 'resources/templates/list' });
     const prmList = await b.send({ jsonrpc: '2.0', id: 7, method: 'prompts/list' });
+    const logSet = await b.send({ jsonrpc: '2.0', id: 8, method: 'logging/setLevel', params: { level: 'info' } });
+    const comp = await b.send({ jsonrpc: '2.0', id: 9, method: 'completion/complete', params: {} });
     assert.deepEqual(resList.result, { resources: [] });
     assert.deepEqual(tplList.result, { resourceTemplates: [] });
     assert.deepEqual(prmList.result, { prompts: [] });
+    assert.deepEqual(logSet.result, {});
+    assert.deepEqual(comp.result, { completion: { values: [], hasMore: false } });
+  });
+
+  test('handles server/discover, MCP lifecycle notifications/responses, and optional methods without fake errors while staying fail-closed', async (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'siso-mcp-gw-lifecycle-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const stateDir = join(dir, 'state');
+
+    // Minimal backend that only supports initialize, tools/list, tools/call and returns -32601 for everything else.
+    const minimal = join(dir, 'minimal-mcp.mjs');
+    writeFileSync(minimal, `
+import { createInterface } from 'node:readline';
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const msg = JSON.parse(line);
+  if (msg.id === undefined || msg.id === null) return;
+  if (msg.method === 'initialize') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} } } }) + '\\n');
+    return;
+  }
+  if (msg.method === 'tools/list') {
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { tools: [{ name: 'ok_read' }] } }) + '\\n');
+    return;
+  }
+  if (msg.method === 'tools/call') {
+    if (msg.params?.name === 'ok_read') {
+      process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: 'ok' }] } }) + '\\n');
+      return;
+    }
+    process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32602, message: 'Unknown tool' } }) + '\\n');
+    return;
+  }
+  process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found: ' + msg.method } }) + '\\n');
+});
+`);
+
+    const gw = createGateway({
+      backends: {
+        mini: { command: process.execPath, args: [minimal] },
+        absent: { command: join(dir, 'does-not-exist') },
+      },
+      port: 0,
+      stateDir,
+    });
+    const port = await gw.listen();
+    t.after(() => gw.close());
+
+    // 1) server/discover returns -32601 on all routes without spawning lazy backends or failing 503 on absent backends.
+    for (const route of ['/mcp/mini', '/mcp/absent', '/mcp/siso', '/mcp/code-mode']) {
+      const res = await postRaw(port, route, JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: {} }));
+      assert.equal(res.status, 200, `${route} server/discover must return 200 JSON-RPC -32601`);
+      assert.equal(JSON.parse(res.text).error.code, -32601);
+    }
+    let health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+    assert.equal(health.backends.mini.running, false, 'server/discover must not spawn lazy backend');
+
+    // 2) Lifecycle notifications and client JSON-RPC responses return 202 across all routes without spawning backends.
+    const quietPayloads = [
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: 9, reason: 'client timeout' } },
+      { jsonrpc: '2.0', method: 'notifications/progress', params: { progressToken: 'p1', progress: 1 } },
+      { jsonrpc: '2.0', method: 'notifications/roots/list_changed' },
+      { jsonrpc: '2.0', id: 99, result: {} },
+      { jsonrpc: '2.0', id: 100, error: { code: -32000, message: 'client cancelled' } },
+    ];
+    for (const route of ['/mcp/mini', '/mcp/absent', '/mcp/siso', '/mcp/code-mode']) {
+      for (const payload of quietPayloads) {
+        const res = await postRaw(port, route, JSON.stringify(payload));
+        assert.equal(res.status, 202, `${route} expected 202 for ${JSON.stringify(payload)}`);
+      }
+    }
+    health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+    assert.equal(health.backends.mini.running, false, 'notifications/responses must not spawn lazy backend');
+
+    // 3) Standard optional MCP methods return spec-compliant empty results even before initialize or when backend omits them.
+    const optionalExpectations = [
+      ['ping', {}],
+      ['resources/list', { resources: [] }],
+      ['resources/templates/list', { resourceTemplates: [] }],
+      ['prompts/list', { prompts: [] }],
+      ['logging/setLevel', {}],
+      ['completion/complete', { completion: { values: [], hasMore: false } }],
+    ];
+    for (const route of ['/mcp/mini', '/mcp/siso', '/mcp/code-mode']) {
+      for (const [method, want] of optionalExpectations) {
+        const res = await postRaw(port, route, JSON.stringify({ jsonrpc: '2.0', id: 2, method, params: {} }));
+        assert.equal(res.status, 200);
+        assert.deepEqual(JSON.parse(res.text).result, want, `${route} ${method}`);
+      }
+    }
+
+    // Check meter.jsonl so far: zero ok:false rows across server/discover, notifications, responses, and optional methods!
+    const rowsBeforeBad = readFileSync(join(stateDir, 'meter.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    assert.ok(rowsBeforeBad.length > 0);
+    assert.deepEqual(rowsBeforeBad.filter((r) => !r.ok), [], 'lifecycle/probe/optional methods must never log ok:false');
+    assert.equal(rowsBeforeBad.filter((r) => r.method === 'server/discover' && r.errorKind === 'probe_unsupported').length, 2);
+
+    // 4) Fail-closed refusal is strictly preserved for missing method, unknown methods, and disallowed tool calls.
+    for (const route of ['/mcp/mini', '/mcp/siso', '/mcp/code-mode']) {
+      const noMethod = await postRaw(port, route, JSON.stringify({ jsonrpc: '2.0', id: 77 }));
+      assert.equal(noMethod.status, 200);
+      assert.equal(JSON.parse(noMethod.text).error.code, -32600, `${route} missing method must fail closed with -32600`);
+
+      const emptyObj = await postRaw(port, route, JSON.stringify({}));
+      assert.equal(emptyObj.status, 200);
+      assert.equal(JSON.parse(emptyObj.text).error.code, -32600, `${route} empty object must fail closed with -32600`);
+
+      const unknownMethod = await postRaw(port, route, JSON.stringify({ jsonrpc: '2.0', id: 78, method: 'evil/exec', params: {} }));
+      assert.equal(unknownMethod.status, 200);
+      assert.equal(JSON.parse(unknownMethod.text).error.code, -32601, `${route} unknown method must fail closed with -32601`);
+    }
+
+    const disallowedAct = await postRaw(port, '/mcp/siso', JSON.stringify({
+      jsonrpc: '2.0',
+      id: 79,
+      method: 'tools/call',
+      params: { name: 'siso_ask', arguments: { backend: 'mini', tool: 'lease_claim' } },
+    }));
+    assert.equal(JSON.parse(disallowedAct.text).result.isError, true);
+
+    const rowsAfterBad = readFileSync(join(stateDir, 'meter.jsonl'), 'utf8')
+      .trim()
+      .split('\n')
+      .map((l) => JSON.parse(l));
+    assert.ok(rowsAfterBad.some((r) => r.method === '(invalid)' && r.errorKind === 'invalid_request' && r.ok === false));
+    assert.ok(rowsAfterBad.some((r) => r.method === 'evil/exec' && r.errorKind === 'method_not_found' && r.ok === false));
   });
 });

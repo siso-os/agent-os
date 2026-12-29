@@ -50,6 +50,7 @@ export function releaseHead(entry) {
 
 // Rows written before the meter kept kinds are counted as `unrecorded`, except a refused probe, which its method gives away.
 function rowKind(row) {
+  if (row.errorKind === PROBE_KIND) return PROBE_KIND;
   if (row.ok) return null;
   if (row.errorKind) return row.errorKind;
   return row.method === PROBE_METHOD && row.outBytes > 0 ? PROBE_KIND : 'unrecorded';
