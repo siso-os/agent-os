@@ -37,7 +37,7 @@ We are not there. What we hold is counted below.
 ## What is inside
 
 <!-- BEGIN generated inventory -->
-**Tracked inventory** · 12 modules · 25 hooks · 9 skill packs · 296 test files · 40 frozen eval jobs
+**Tracked inventory** · 12 modules · 25 hooks · 9 skill packs · 297 test files · 40 frozen eval jobs
 
 **11 CLI verbs** · `bench` · `check` · `eval` · `have` · `inspect` · `map` · `ops` · `ship` · `site` · `ui` · `where`
 <!-- END generated inventory -->
@@ -73,6 +73,8 @@ bin/ship --help                                   # submit a change and leave
 ```
 
 ## Goal and benchmarks
+
+Run `fleet/bin/ci-fleet-bench.py --input fleet.json --baseline yesterday.json --fail-on-drift` to write JSON and Markdown health reports. Omit the baseline on the first run. Use `--repos project-a,project-b --with-actions` in place of `--input fleet.json` to collect fresh data with `siso-ci-bench`.
 
 **Goal:** the same job done with less spend and no lower quality than the stock tool, proved on frozen jobs.
 

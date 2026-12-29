@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """Replay a closed set of CI operations and plant one behavioral fault per task."""
 
+import argparse
 import json
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # Synthetic work units on matched inputs. A timeout is a bound, never a saving.
@@ -52,37 +57,148 @@ CATCHERS = {
 }
 
 
-def isolated_writes(broken):
-    source = {"value": 1}
-    target = source if broken else source.copy()
-    target["value"] = 2
-    return source["value"] == 1
+# Clean source, mutated source and a regression assertion. Only these trusted
+# snippets become code. Candidate operations from fixtures remain data.
+MUTATIONS = {
+    "reject bad digest": ("actual == pinned", "bool(actual)", "self.assertFalse(check('changed', 'pinned'))"),
+    "include final shard": ("range(1, 5)", "range(1, 4)", "self.assertIn(4, check())"),
+    "reject wrong type": ("type(value) is int", "str(value).isdigit()", "self.assertFalse(check('42'))"),
+    "accept exact limit": ("value <= limit", "value < limit", "self.assertTrue(check(10, 10))"),
+    "isolate writes": ("source.copy()", "source",
+                       "original = {'x': 1}\n        check(original)['x'] = 2\n        self.assertEqual(original['x'], 1)"),
+    "reject premature success": ("now >= event", "now >= event - 1", "self.assertFalse(check(3, 4))"),
+}
+PARAMETERS = {
+    "reject bad digest": "actual, pinned", "include final shard": "", "reject wrong type": "value",
+    "accept exact limit": "value, limit", "isolate writes": "source", "reject premature success": "now, event",
+}
+
+REDUNDANT = """
+    def test_true(self):
+        self.assertTrue(True)
+    def test_identity(self):
+        x = 1
+        self.assertEqual(x, x)
+    @unittest.skip("empty")
+    def test_empty(self):
+        pass
+    @unittest.skip("duplicate")
+    def test_duplicate(self):
+        pass
+    def test_delay(self):
+        import time
+        time.sleep(0.005)
+"""
 
 
-# Run the same assertions on correct and faulty implementations.
-def checks_pass(checks, broken):
-    def verify_digest(actual, pinned):
-        return bool(actual) if broken else actual == pinned
+def workflow(plan):
+    cancel = "cancel-in-progress: false" not in plan and "single-slot FIFO with stale runs" not in plan
+    steps = ""
+    strategy = ""
+    if "apt-get install" in plan:
+        steps = "      - run: sudo apt-get install -y jq\n"
+    if "tsc" in plan:
+        steps = "      - run: SISO_GATES_NO_CACHE=1 tsc && eslint .\n"
+    elif "tsc --incremental" in plan:
+        steps = "      - run: tsc --incremental && oxlint .\n"
+    if "max-parallel: 1" in plan or "max-parallel: 4" in plan:
+        cap = 1 if "max-parallel: 1" in plan else 4
+        strategy = f"    strategy:\n      max-parallel: {cap}\n      matrix:\n        shard: [1, 2, 3, 4]\n"
+    return f"""name: checks
+on: pull_request
+concurrency:
+  group: checks-${{{{ github.ref }}}}
+  cancel-in-progress: {str(cancel).lower()}
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: {60 if 'timeout-minutes: 60' in plan else 10}
+{strategy}    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: {0 if 'fetch-depth: 0' in plan else 1}
+{steps}      - run: python3 -B -m unittest
+"""
 
-    def is_integer(value):
-        return str(value).isdigit() if broken else type(value) is int
 
-    def within_limit(value, limit):
-        return value < limit if broken else value <= limit
+def run_tests(repo, killed=False):
+    result = subprocess.run([sys.executable, "-B", "-m", "unittest", "-v"], cwd=repo,
+                            capture_output=True, text=True, timeout=20)
+    log = result.stderr
+    if killed:
+        summaries = ("FAILED (failures=1)", "FAILED (failures=1, skipped=2)")
+        valid = result.returncode == 1 and "FAIL: test_regression " in log and log.strip().endswith(summaries)
+    else:
+        valid = result.returncode == 0 and "Ran 0 tests" not in log
+    if not valid:
+        raise ValueError(f"unexpected unittest outcome ({killed=}): {log}")
 
-    def ready(now, event):
-        return now >= event - int(broken)
 
-    shards = range(1, 4 if broken else 5)
-    tests = {
-        "reject bad digest": lambda: not verify_digest("changed", "pinned"),
-        "include final shard": lambda: 4 in shards,
-        "reject wrong type": lambda: not is_integer("42"),
-        "accept exact limit": lambda: within_limit(10, 10),
-        "isolate writes": lambda: isolated_writes(broken),
-        "reject premature success": lambda: not ready(3, 4),
-    }
-    return all(tests[name]() for name in checks)
+def exercise(repo, case, arm, bench):
+    plan = case[arm]
+    catcher = case["checks"][0]
+    clean, mutant, assertion = MUTATIONS[catcher]
+    source = repo / "subject.py"
+    signature = f"def check({PARAMETERS[catcher]}):\n    return "
+    source.write_text(signature + clean + "\n")
+    tests = repo / "test_subject.py"
+    suite = "import unittest\nfrom subject import check\n\nclass Checks(unittest.TestCase):\n"
+    purge = "assert True" in plan
+    if purge:
+        suite += REDUNDANT
+    tests.write_text(suite + "    def test_regression(self):\n        " + assertion + "\n")
+    workflows = repo / ".github/workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "ci.yml").write_text(workflow(plan))
+    # The suite scanner recognizes JavaScript test files for these two patterns.
+    if purge or "cpSync(tree, tmp, {recursive: true})" in plan:
+        (repo / "test").mkdir()
+        sample = ("import {setTimeout as sleep} from 'node:timers/promises';\nawait sleep(5000);\n" if purge else
+                  "import {cpSync} from 'node:fs';\ncpSync('fixtures', 'tmp', {recursive: true});\n")
+        (repo / "test/setup.test.ts").write_text(sample)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com",
+                    "commit", "--no-gpg-sign", "-qm", arm], cwd=repo, check=True)
+    run_tests(repo)
+    count = None
+    if bench:
+        raw = subprocess.check_output([*bench, "--repo", repo, "--mode", "fast", "--json"], timeout=60)
+        count = json.loads(raw)["ec1"]["smellCount"]
+    source.write_text(signature + mutant + "\n")
+    run_tests(repo, killed=True)
+    if purge:
+        tests.write_text(suite)
+        run_tests(repo)  # The five redundant tests alone let the mutant survive.
+    return count
+
+
+def scanner():
+    bench = shutil.which("siso-ci-bench")
+    if bench:
+        return [bench]
+    root = os.environ.get("SISO_ECOSYSTEM_DIR")
+    node = shutil.which("node")
+    if root and node:
+        script = Path(root) / "bin/siso-ci-bench.ts"
+        if script.is_file():
+            return [node, str(script)]
+    return None
+
+
+def compare_repos(case, bench):
+    with tempfile.TemporaryDirectory() as tmp:
+        counts = []
+        for arm in ("baseline", "fixed"):
+            repo = Path(tmp) / arm
+            repo.mkdir()
+            counts.append(exercise(repo, case, arm, bench))
+    if not bench:
+        return "scanner skipped (siso-ci-bench unavailable)"
+    before, after = counts
+    if not 0 <= after < before:
+        raise ValueError(f"benchmark smells did not decrease: {before} -> {after}")
+    return f"scanner {before} -> {after}"
 
 
 def replay(case, plan):
@@ -119,39 +235,42 @@ def replay(case, plan):
         if remaining:
             raise ValueError(f"unexpected operations {remaining}")
         checks = case["checks"]
-    if not checks_pass(checks, False):
-        raise ValueError("clean implementation failed")
-    killed = not checks_pass(checks, True)
-    return smells, ticks + len(checks), failures, killed
+    return smells, ticks + len(checks), failures, checks == case["checks"]
 
 
-def verify(case):
+def verify(case, bench):
     if case["checks"] != [CATCHERS[case["id"]]]:
         raise ValueError("missing or substituted regression check")
     expected = [row[0] for row in RULES[case["id"]]]
-    smells, before, flakes, killed = replay(case, case["baseline"])
-    if smells != expected or not killed:
+    smells, before, flakes, retained = replay(case, case["baseline"])
+    if smells != expected or not retained:
         raise ValueError("baseline escaped detection or lost its catcher")
     if flakes != (2 if case["id"] == "noisy-flake-and-queue-contention" else 0):
         raise ValueError("unexpected baseline failure count")
-    smells, after, failures, killed = replay(case, case["fixed"])
-    if smells or failures or not killed or not 0 < after < before:
-        raise ValueError(f"unsafe cut: {smells=}, {failures=}, {killed=}, {after=}")
-    if case["id"] == "test-purge-with-protected-catcher":
-        if case["fixed"] != ["accept exact limit"] or replay(case, [])[3]:
-            raise ValueError("deleting the protected catcher must let the bug survive")
-    print(f"PASS {case['id']} {len(expected)} smells -> 0, {before} -> {after} ticks, "
-          f"{flakes} -> 0 failures, mutant killed in both")
+    smells, after, failures, retained = replay(case, case["fixed"])
+    if smells or failures or not retained or not 0 < after < before:
+        raise ValueError(f"unsafe cut: {smells=}, {failures=}, {retained=}, {after=}")
+    scan = compare_repos(case, bench)
+    print(f"PASS {case['id']} {len(expected)} modeled smells -> 0, {before} -> {after} ticks, "
+          f"{flakes} -> 0 failures, mutant killed in both, {scan}")
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-scanner", action="store_true",
+                        help="fail if the CI benchmark scanner is unavailable")
+    args = parser.parse_args()
+    bench = scanner()
+    if args.require_scanner and not bench:
+        parser.error("required scanner unavailable: install siso-ci-bench on PATH or set "
+                     "SISO_ECOSYSTEM_DIR to a checkout with bin/siso-ci-bench.ts and install Node")
     cases = json.loads(Path(__file__).with_name("fixtures.json").read_text(encoding="utf-8"))
     if sorted(case["id"] for case in cases) != sorted(RULES):
         sys.exit("expected each of the six tasks exactly once")
     for case in cases:
         try:
-            verify(case)
-        except (KeyError, TypeError, ValueError) as error:
+            verify(case, bench)
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
             sys.exit(f"FAIL {case['id']}: {error}")
 
 
