@@ -17,7 +17,7 @@ import {
   checkStaysAccess,
   createCodeModeHandler,
 } from './siso-gateway-codemode.mjs';
-import { errorKind, releaseHead } from './siso-gateway-meter.mjs';
+import { PROBE_KIND, errorKind, releaseHead } from './siso-gateway-meter.mjs';
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 18440;
@@ -99,6 +99,33 @@ export const ACT_ONLY_TOOLS = new Set([
 
 function isPlainObject(v) {
   return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+}
+
+function isJsonRpcResponse(rpc) {
+  return isPlainObject(rpc)
+    && rpc.method === undefined
+    && (rpc.result !== undefined || rpc.error !== undefined);
+}
+
+// Standard MCP optional/lifecycle methods whose spec-compliant fallback avoids fake -32601 errors when a backend
+// omits optional capabilities. Never covers tools/call or unknown methods (which remain fail-closed).
+export function optionalMethodFallbackResult(method) {
+  switch (method) {
+    case 'ping':
+      return {};
+    case 'resources/list':
+      return { resources: [] };
+    case 'resources/templates/list':
+      return { resourceTemplates: [] };
+    case 'prompts/list':
+      return { prompts: [] };
+    case 'logging/setLevel':
+      return {};
+    case 'completion/complete':
+      return { completion: { values: [], hasMore: false } };
+    default:
+      return null;
+  }
 }
 
 function defaultStateDir(home = homedir()) {
@@ -512,12 +539,32 @@ export class StdioBackend {
         this.cachedHits++;
         return { jsonrpc: '2.0', id: rpc.id, result: { prompts: [] } };
       }
+      if (rpc.method === 'logging/setLevel' && !caps.logging) {
+        this.requests++;
+        this.handshakeRequests++;
+        this.cachedHits++;
+        return { jsonrpc: '2.0', id: rpc.id, result: {} };
+      }
+      if (rpc.method === 'completion/complete' && !caps.completions) {
+        this.requests++;
+        this.discoveryRequests++;
+        this.cachedHits++;
+        return { jsonrpc: '2.0', id: rpc.id, result: { completion: { values: [], hasMore: false } } };
+      }
     }
-    if (rpc.method === 'notifications/initialized' && this.initializedSent && childAlive) {
-      this.requests++;
-      this.handshakeRequests++;
-      this.cachedHits++;
-      return null;
+    if (rpc.id === undefined || rpc.id === null) {
+      if (rpc.method === 'notifications/initialized' && this.initializedSent && childAlive) {
+        this.requests++;
+        this.handshakeRequests++;
+        this.cachedHits++;
+        return null;
+      }
+      if (!childAlive) {
+        // Never spawn an idle/absent backend just to deliver a fire-and-forget JSON-RPC notification.
+        this.requests++;
+        if (rpc.method === 'notifications/initialized') this.handshakeRequests++;
+        return null;
+      }
     }
     this.ensureStarted();
     this.requests++;
@@ -567,6 +614,12 @@ export class StdioBackend {
       }
     });
     this.lastActivityAt = Date.now();
+    if (reply?.error?.code === -32601) {
+      const fallback = optionalMethodFallbackResult(rpc.method);
+      if (fallback !== null) {
+        return { jsonrpc: '2.0', id: origId, result: fallback };
+      }
+    }
     if (rpc.method === 'tools/call' && (reply?.error || reply?.result?.isError)) {
       this.toolErrors++;
     }
@@ -826,16 +879,71 @@ export function createGateway({
       savedBytes,
       spilled: Boolean(spilled),
       durationMs,
-      ok: !kind,
+      ok: !kind || kind === PROBE_KIND,
       ...(kind ? { errorKind: kind } : {}),
     });
   };
 
   async function handleDirectRpc(backendName, backend, rpc) {
     const t0 = Date.now();
-    const inBytes = Buffer.byteLength(JSON.stringify(rpc), 'utf8');
-    const rpcMethod = typeof rpc?.method === 'string' ? rpc.method : null;
-    const rpcTool = rpcMethod === 'tools/call' && typeof rpc?.params?.name === 'string' ? rpc.params.name : null;
+    const inBytes = Buffer.byteLength(JSON.stringify(rpc ?? null), 'utf8');
+    if (!isPlainObject(rpc)) {
+      const reply = { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
+      const outBytes = Buffer.byteLength(JSON.stringify(reply), 'utf8');
+      recordMeter({
+        route: 'backend',
+        backend: backendName,
+        method: '(invalid)',
+        tool: null,
+        inBytes,
+        outBytes,
+        returnedBytes: outBytes,
+        spilled: false,
+        durationMs: Date.now() - t0,
+        kind: 'invalid_request',
+      });
+      return reply;
+    }
+    if (isJsonRpcResponse(rpc)) {
+      return null;
+    }
+    const rpcMethod = typeof rpc.method === 'string' && rpc.method.trim() ? rpc.method.trim() : null;
+    if (!rpcMethod) {
+      const reply = { jsonrpc: '2.0', id: rpc.id ?? null, error: { code: -32600, message: 'Invalid Request: missing method' } };
+      const outBytes = Buffer.byteLength(JSON.stringify(reply), 'utf8');
+      recordMeter({
+        route: 'backend',
+        backend: backendName,
+        method: '(invalid)',
+        tool: null,
+        inBytes,
+        outBytes,
+        returnedBytes: outBytes,
+        spilled: false,
+        durationMs: Date.now() - t0,
+        kind: 'invalid_request',
+      });
+      return reply;
+    }
+    if (rpcMethod === 'server/discover') {
+      if (rpc.id === undefined || rpc.id === null) return null;
+      const reply = { jsonrpc: '2.0', id: rpc.id, error: { code: -32601, message: 'Method not found: server/discover' } };
+      const outBytes = Buffer.byteLength(JSON.stringify(reply), 'utf8');
+      recordMeter({
+        route: 'backend',
+        backend: backendName,
+        method: rpcMethod,
+        tool: null,
+        inBytes,
+        outBytes,
+        returnedBytes: outBytes,
+        spilled: false,
+        durationMs: Date.now() - t0,
+        kind: PROBE_KIND,
+      });
+      return reply;
+    }
+    const rpcTool = rpcMethod === 'tools/call' && typeof rpc.params?.name === 'string' ? rpc.params.name : null;
     let rawReply;
     try {
       rawReply = await backend.send(rpc, timeoutMs);
@@ -1073,12 +1181,18 @@ export function createGateway({
     if (!isPlainObject(rpc)) {
       return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
     }
+    if (isJsonRpcResponse(rpc)) {
+      return null;
+    }
     const isNotification = rpc.id === undefined || rpc.id === null;
     const id = rpc.id ?? null;
-    const method = rpc.method;
+    const method = typeof rpc.method === 'string' && rpc.method.trim() ? rpc.method.trim() : null;
+    if (!method) {
+      return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request: missing method' } };
+    }
     const params = isPlainObject(rpc.params) ? rpc.params : {};
 
-    if (isNotification && typeof method === 'string' && method.startsWith('notifications/')) {
+    if (isNotification && method.startsWith('notifications/')) {
       return null;
     }
     if (method === 'initialize') {
@@ -1092,26 +1206,21 @@ export function createGateway({
         },
       };
     }
-    if (method === 'ping') {
-      return { jsonrpc: '2.0', id, result: {} };
-    }
     if (method === 'tools/list') {
       return { jsonrpc: '2.0', id, result: { tools: facadeTools } };
-    }
-    if (method === 'resources/list') {
-      return { jsonrpc: '2.0', id, result: { resources: [] } };
-    }
-    if (method === 'prompts/list') {
-      return { jsonrpc: '2.0', id, result: { prompts: [] } };
     }
     if (method === 'tools/call') {
       const inBytes = Buffer.byteLength(JSON.stringify(rpc), 'utf8');
       return handleFacadeCall(id, params.name, params.arguments, inBytes);
     }
+    const optionalResult = optionalMethodFallbackResult(method);
+    if (optionalResult !== null) {
+      return isNotification ? null : { jsonrpc: '2.0', id, result: optionalResult };
+    }
     if (isNotification) {
       return null;
     }
-    return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${String(method)}` } };
+    return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } };
   }
 
   const {

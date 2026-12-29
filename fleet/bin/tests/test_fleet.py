@@ -735,3 +735,156 @@ class PortableRosterAndIdentity(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             missing = os.path.join(d, 'no-such-roster.json')
             self.assertEqual(fleet.main(['--roster', missing]), 2)
+
+
+class ServiceProbe(unittest.TestCase):
+    """OS-aware service probe (SERVICES_SCRIPT): Linux hosts use systemctl --user, macOS hosts use launchctl."""
+
+    def test_linux_probe_queries_systemd_user_and_never_calls_launchctl(self):
+        calls = []
+
+        def fake_run(argv, **kw):
+            calls.append((argv, kw.get('env') or {}))
+            self.assertEqual(argv[:2], ['systemctl', '--user'], f'unexpected command on Linux: {argv}')
+            args = argv[2:]
+            if args[:1] == ['list-unit-files']:
+                out = (
+                    'siso-track.service enabled enabled\n'
+                    'siso-review.timer enabled enabled\n'
+                    'codex-cliproxyapi.service enabled enabled\n'
+                    'worker@.service enabled enabled\n'
+                )
+            elif args == ['show', '-p', 'Unit', '--value', 'siso-review.timer']:
+                out = 'siso-review.service\n'
+            elif args == ['show', '-p', 'ExecStart', '--value', 'siso-track.service']:
+                out = '{ path=/usr/bin/python3 ; argv[]=/usr/bin/python3 -I /opt/track.py --claude-only ; ignore_errors=no }\n'
+            elif args == ['show', '-p', 'ExecStart', '--value', 'siso-review.service']:
+                out = '{ path=/usr/local/bin/claude ; argv[]=/usr/local/bin/claude -p review ; ignore_errors=no }\n'
+            elif args == ['show', '-p', 'ExecStart', '--value', 'codex-cliproxyapi.service']:
+                out = '{ path=/usr/local/bin/codex-cliproxyapi ; argv[]=/usr/local/bin/codex-cliproxyapi --port 8317 ; ignore_errors=no }\n'
+            elif args == ['is-active', 'siso-track.service']:
+                out = 'active\n'
+            elif args == ['is-active', 'siso-review.timer']:
+                out = 'inactive\n'
+            else:
+                out = ''
+            return subprocess.CompletedProcess(argv, 0, out, '')
+
+        svcs = fleet.probe_services(system='Linux', run=fake_run, env={'PATH': '/usr/bin'})
+        self.assertEqual(svcs, [
+            {'label': 'siso-track.service', 'program': 'python3 track.py', 'loaded': True},
+            {'label': 'siso-review.timer', 'program': 'claude', 'loaded': False},
+        ])
+        self.assertTrue(all(argv[0] == 'systemctl' for argv, _ in calls))
+
+    def test_linux_probe_handles_missing_systemctl_cleanly(self):
+        def missing_systemctl(argv, **kw):
+            raise FileNotFoundError(2, 'No such file or directory', argv[0])
+
+        self.assertEqual(fleet.probe_services(system='Linux', run=missing_systemctl, env={}), [])
+
+    def test_macos_probe_reads_launch_agents_and_launchctl_never_systemctl(self):
+        import plistlib
+
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, 'com.siso.herdr.plist'), 'wb') as fh:
+                plistlib.dump({
+                    'Label': 'com.siso.herdr',
+                    'ProgramArguments': ['/opt/homebrew/bin/herdr', '--session', 'main'],
+                }, fh)
+            with open(os.path.join(d, 'com.siso.track.plist'), 'wb') as fh:
+                plistlib.dump({
+                    'Label': 'com.siso.track',
+                    'Program': '/usr/bin/python3',
+                    'ProgramArguments': ['-I', '/opt/track.py', '--claude-only'],
+                }, fh)
+            with open(os.path.join(d, 'com.siso.proxy.plist'), 'wb') as fh:
+                plistlib.dump({
+                    'Label': 'com.siso.proxy',
+                    'ProgramArguments': ['/usr/local/bin/codex-cliproxyapi', '--port', '8317'],
+                }, fh)
+            with open(os.path.join(d, 'broken.plist'), 'wb') as fh:
+                fh.write(b'not-a-plist')
+
+            calls = []
+
+            def fake_run(argv, **kw):
+                calls.append(argv)
+                self.assertEqual(argv, ['launchctl', 'list'])
+                return subprocess.CompletedProcess(
+                    argv, 0, 'PID\tStatus\tLabel\n123\t0\tcom.siso.herdr\n', '',
+                )
+
+            svcs = fleet.probe_services(
+                system='Darwin', run=fake_run, plist_glob=os.path.join(d, '*.plist'),
+            )
+            self.assertEqual(svcs, [
+                {'label': 'com.siso.herdr', 'program': 'herdr', 'loaded': True},
+                {'label': 'com.siso.track', 'program': 'python3 track.py', 'loaded': False},
+            ])
+            self.assertEqual(calls, [['launchctl', 'list']])
+
+    def test_remote_services_pipes_os_aware_script_over_ssh_and_runs_isolated_on_both_os(self):
+        import plistlib
+
+        sent = []
+
+        def fake_ssh(machine, cmd, stdin=''):
+            sent.append((machine['name'], cmd, stdin))
+            return '[{"label": "siso-agent.service", "program": "claude", "loaded": true}]'
+
+        with mock.patch.object(fleet, 'ssh', fake_ssh):
+            got = fleet.services({'name': 'linux-box', 'ssh': 'linux-box'})
+        self.assertEqual(got, [{'label': 'siso-agent.service', 'program': 'claude', 'loaded': True}])
+        self.assertEqual(sent[0][:2], ('linux-box', 'python3 -I -'))
+        self.assertEqual(sent[0][2], fleet.SERVICES_SCRIPT)
+
+        # Execute SERVICES_SCRIPT directly under `python3 -I -` for BOTH simulated Linux and macOS hosts.
+        with tempfile.TemporaryDirectory() as d:
+            bin_dir = os.path.join(d, 'bin')
+            os.makedirs(bin_dir)
+            fake_systemctl = os.path.join(bin_dir, 'systemctl')
+            with open(fake_systemctl, 'w', encoding='utf-8') as fh:
+                fh.write(
+                    '#!/bin/sh\n'
+                    'case "$*" in\n'
+                    '  *"list-unit-files"*) echo "agent-worker.service enabled enabled" ;;\n'
+                    '  *"ExecStart"*) echo "{ path=/usr/bin/claude ; argv[]=/usr/bin/claude -p run ; ignore_errors=no }" ;;\n'
+                    '  *"is-active"*) echo "active" ;;\n'
+                    'esac\n'
+                )
+            os.chmod(fake_systemctl, 0o755)
+            fake_launchctl = os.path.join(bin_dir, 'launchctl')
+            with open(fake_launchctl, 'w', encoding='utf-8') as fh:
+                fh.write('#!/bin/sh\necho "PID\tStatus\tLabel"\necho "42\t0\tcom.example.codex"\n')
+            os.chmod(fake_launchctl, 0o755)
+            agents_dir = os.path.join(d, 'Library', 'LaunchAgents')
+            os.makedirs(agents_dir)
+            with open(os.path.join(agents_dir, 'com.example.codex.plist'), 'wb') as fh:
+                plistlib.dump({
+                    'Label': 'com.example.codex',
+                    'ProgramArguments': ['/usr/local/bin/codex', 'exec'],
+                }, fh)
+
+            env = {'PATH': f'{bin_dir}:/usr/bin:/bin', 'HOME': d}
+            linux_driver = (
+                fleet.SERVICES_SCRIPT.replace("if __name__ == '__main__':", "if False:")
+                + "\nimport json, platform\nplatform.system = lambda: 'Linux'\nprint(json.dumps(probe_services()))\n"
+            )
+            r_linux = subprocess.run([sys.executable, '-I', '-'], input=linux_driver,
+                                     capture_output=True, text=True, timeout=15, env=env)
+            self.assertEqual(r_linux.returncode, 0, r_linux.stderr)
+            self.assertEqual(json.loads(r_linux.stdout), [
+                {'label': 'agent-worker.service', 'program': 'claude', 'loaded': True},
+            ])
+
+            mac_driver = (
+                fleet.SERVICES_SCRIPT.replace("if __name__ == '__main__':", "if False:")
+                + "\nimport json, platform\nplatform.system = lambda: 'Darwin'\nprint(json.dumps(probe_services()))\n"
+            )
+            r_mac = subprocess.run([sys.executable, '-I', '-'], input=mac_driver,
+                                   capture_output=True, text=True, timeout=15, env=env)
+            self.assertEqual(r_mac.returncode, 0, r_mac.stderr)
+            self.assertEqual(json.loads(r_mac.stdout), [
+                {'label': 'com.example.codex', 'program': 'codex', 'loaded': True},
+            ])
