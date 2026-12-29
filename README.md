@@ -76,6 +76,8 @@ bin/ship --help                                   # submit a change and leave
 
 Run `fleet/bin/ci-fleet-bench.py --input fleet.json --baseline yesterday.json --fail-on-drift` to write JSON and Markdown health reports. Omit the baseline on the first run. Use `--repos project-a,project-b --with-actions` in place of `--input fleet.json` to collect fresh data with `siso-ci-bench`.
 
+Add `--out-actions actions.json` to write a `siso.ci-fleet-actions/1` queue. Each repository gets one entry with its cut plan, measurements and a shell-quoted `siso-prompt compose` command. The queue puts broken probes first, then compute regressions, then the longest measured waits or jobs. Review `actions[0]` before dispatch.
+
 **Goal:** the same job done with less spend and no lower quality than the stock tool, proved on frozen jobs.
 
 | Benchmark | Where it stands | Measure it |

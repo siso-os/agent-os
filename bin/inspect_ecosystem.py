@@ -371,11 +371,17 @@ def skill_signatures(tree, skills):
             "signed_packs": 0 if all_unsigned else None, "unsigned_packs": sorted(unsigned)}
 
 
+def project_folders(files):
+    """Only the CI ratchet receipt is metadata. Other .siso files count as a new layer."""
+    return {name.split("/")[0] for name in files
+            if "/" in name and name != ".siso/ci-bench.baseline.json"} - {".github"}
+
+
 def native_facts(tree, layers, sources, manifest, skills, verbs, parts):
     """Keep the original site-facts/1 detail for consumers of site --native."""
     # A deleted output can be repaired in one pass. Its index entry still counts.
     files = sorted(set(tree.files).union(OUTPUTS))
-    top_folders = sorted({name.split("/")[0] for name in files if "/" in name} - {".github"})
+    top_folders = sorted(project_folders(files))
     test_files = [rel for rel in files if is_test_file(rel)]
     ext_counts = Counter(Path(rel).suffix or "none" for rel in test_files)
 

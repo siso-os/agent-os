@@ -198,6 +198,8 @@ baseline, `unit` and `better: lower|higher`), optional `ranked`, `trend`, `phone
 
 ## Test
 
+Use `npm run verify` for all checks, or `npm run verify -- --shard 1` to reproduce one of four CI jobs.
+
 ```sh
 node --test
 ```

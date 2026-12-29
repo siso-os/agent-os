@@ -27,8 +27,9 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          fetch-depth: 1
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
       - name: Layout, sources, import edges, single copies, private data
@@ -88,50 +89,74 @@ jobs:
           (cd "$RUNNER_TEMP" && sha256sum --check SHA256SUMS)
   parts:   # each part's own tests, side by side
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { part: runtime/hooks, run: npm test && npm run verify }
+          - { part: runtime/hooks, run: npm test -- --shard 1 && npm run verify }
+          - { part: runtime/hooks, run: npm test -- --shard 2 }
+          - { part: runtime/hooks, run: npm test -- --shard 3 }
+          - { part: runtime/hooks, run: npm test -- --shard 4 }
           - { part: runtime/sessions, run: sh script/test }
           - { part: runtime/integrations, run: npm test }
           - { part: work/task-os, run: npm test }
           - { part: work/token-meter, run: npm test }
-          - { part: work/kit, run: npm run verify }
+          - { part: work/kit, run: npm run verify -- --shard 1 }
+          - { part: work/kit, run: npm run verify -- --shard 2 }
+          - { part: work/kit, run: npm run verify -- --shard 3 }
+          - { part: work/kit, run: npm run verify -- --shard 4 }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          fetch-depth: 1
           persist-credentials: false
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
+          package-manager-cache: false
       - name: ${{ matrix.part }}
         working-directory: ${{ matrix.part }}
         env:
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/node-compile
           SISO_OVERLAY: '0'
         run: ${{ matrix.run }}
   fleet:   # every fleet suite; its runner fails on a test file nothing runs
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          fetch-depth: 1
           persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
-      - run: command -v rg || { sudo apt-get update -qq && sudo apt-get install -yqq ripgrep; }
+          package-manager-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/rg.tgz
+          key: ripgrep-${{ runner.os }}-${{ runner.arch }}-54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0
+      - name: Verify and install ripgrep
+        run: |
+          cd "$RUNNER_TEMP"
+          if [[ ! -f rg.tgz ]]; then
+            curl -fsSL --retry 3 -o rg.tgz https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz
+          fi
+          echo "54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0  rg.tgz" | sha256sum -c -
+          mkdir -p bin
+          tar xzf rg.tgz -C bin --strip-components=1 ripgrep-16.0.0-x86_64-unknown-linux-musl/rg
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: bin/ci-run
         working-directory: fleet
         env:
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/node-compile
           SISO_OVERLAY: '0'
           TMPDIR: /dev/shm   # some file checks need tmpfs
         run: bin/ci-run
@@ -143,6 +168,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          fetch-depth: 1
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -152,9 +178,30 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: ${{ runner.os }}-${{ runner.arch }}-fleet-rust-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('fleet/rust/**/Cargo.lock') }}
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/cargo-nextest.tgz
+          key: cargo-nextest-${{ runner.os }}-${{ runner.arch }}-4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31
+      - name: Verify and install cargo-nextest
+        run: |
+          cd "$RUNNER_TEMP"
+          if [[ ! -f cargo-nextest.tgz ]]; then
+            curl -fsSL --retry 3 -o cargo-nextest.tgz https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-gnu.tar.gz
+          fi
+          echo "4168dffaa1d41dd9490c7027e4f59fe654d0a139cebcc96bf418d42c7c4b0e31  cargo-nextest.tgz" | sha256sum -c -
+          mkdir -p bin
+          tar xzf cargo-nextest.tgz -C bin cargo-nextest
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Every crate under fleet/rust
         run: |
-          for crate in fleet/rust/*/Cargo.toml; do cargo test --locked --manifest-path "$crate"; done
+          # shellcheck disable=SC2016  # Each child expands its own manifest argument.
+          printf '%s\0' fleet/rust/*/Cargo.toml | xargs -0 -n1 -P2 bash -euo pipefail -c '
+            cargo nextest run --locked --manifest-path "$1"
+            # Nextest omits doctests. Cargo only accepts --doc for library targets.
+            libs=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path "$1" |
+              jq "[.packages[].targets[] | select(.doctest)] | length")
+            if (( libs )); then cargo test --locked --doc --manifest-path "$1"; fi
+          ' bash
   voice-touched:   # GitHub's Macs are scarce: four main runs on 28 Dec 2026 failed because none came
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -163,13 +210,15 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          fetch-depth: 0
+          fetch-depth: 1
           persist-credentials: false
       - id: look
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |   # a base git cannot find (a new branch) counts as a change
-          if git diff --quiet "$BASE...HEAD" -- runtime/voice .github/workflows/ci.yml; then voice=no; else voice=yes; fi
+          # The PR checkout is the merge commit. Compare trees using just its base and tip.
+          if git fetch --no-tags --depth=1 origin "$BASE" &&
+             git diff --quiet "$BASE" HEAD -- runtime/voice .github/workflows/ci.yml; then voice=no; else voice=yes; fi
           echo "voice=$voice" >> "$GITHUB_OUTPUT"
   voice:   # macOS only: types, tests, plists and shell scripts
     needs: voice-touched
@@ -179,5 +228,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          fetch-depth: 1
           persist-credentials: false
       - run: make -C runtime/voice check

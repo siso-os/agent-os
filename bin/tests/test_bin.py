@@ -62,6 +62,11 @@ class CheckRepo(unittest.TestCase):
         for name in ('site-facts.json', 'ECOSYSTEM.json', 'bedrock-ci.json', 'wiring-gate.config.json'):
             self.assertCaught({name: None}, 'layout')
 
+    def test_only_ci_benchmark_metadata_is_outside_the_six_layers(self):
+        baseline = {'.siso/ci-bench.baseline.json': '{}'}
+        self.assertEqual(self.found(files=baseline), [])
+        self.assertCaught({**baseline, '.siso/other.json': '{}'}, 'layout')
+
     def test_layout(self):
         for files in ({'extra/a.md': ''}, {'NOTES.md': ''}, {'README.md': None}, {'docs/a.md': None}):
             self.assertCaught(files, 'layout')

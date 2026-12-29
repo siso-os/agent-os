@@ -22,21 +22,36 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          fetch-depth: 1
           persist-credentials: true
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
-      - name: Install FFmpeg
-        run: sudo apt-get update -qq && sudo apt-get install -yqq ffmpeg
+          package-manager-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ffmpeg.gz
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa
+      - name: Verify and install ffmpeg
+        run: |
+          cd "$RUNNER_TEMP"
+          if [[ ! -f ffmpeg.gz ]]; then
+            curl -fsSL --retry 3 -o ffmpeg.gz https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-linux-x64.gz
+          fi
+          echo "bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa  ffmpeg.gz" | sha256sum -c -
+          mkdir -p bin
+          gzip -dc ffmpeg.gz > bin/ffmpeg
+          chmod +x bin/ffmpeg
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Render dark hero tape (VHS v2)
-        uses: charmbracelet/vhs-action@v3
+        uses: charmbracelet/vhs-action@0aaf74bab0f8f2acdeb31659800925cce8923073 # v3
         with:
           path: .github/tapes/hero-dark.tape
       - name: Render light hero tape (VHS v2)
-        uses: charmbracelet/vhs-action@v3
+        uses: charmbracelet/vhs-action@0aaf74bab0f8f2acdeb31659800925cce8923073 # v3
         with:
           path: .github/tapes/hero-light.tape
       - name: Transcode animated WebP (<1.5 MB) and normalize H.264 MP4
@@ -67,7 +82,7 @@ jobs:
             fi
           done
       - name: Upload H.264 MP4 artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: readme-hero-mp4
           path: .out/media/*.mp4
