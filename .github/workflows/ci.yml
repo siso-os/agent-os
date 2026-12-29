@@ -62,9 +62,15 @@ jobs:
           python3 -m unittest runtime/skills/tests/test_skills.py 2>&1 | tee "$RUNNER_TEMP/skills.log"
           grep -Eq '^Ran [1-9][0-9]* tests' "$RUNNER_TEMP/skills.log"
           grep -qx 'OK' "$RUNNER_TEMP/skills.log"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gitleaks.tgz
+          key: gitleaks-${{ runner.os }}-${{ runner.arch }}-8.30.1-551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
       - name: Install gitleaks
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          if [[ ! -f "$RUNNER_TEMP/gitleaks.tgz" ]]; then
+            curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          fi
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
           mkdir "$RUNNER_TEMP/bin" && tar xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP/bin" gitleaks
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
@@ -139,6 +145,13 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ runner.os }}-${{ runner.arch }}-fleet-rust-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('fleet/rust/**/Cargo.lock') }}
       - name: Every crate under fleet/rust
         run: |
           for crate in fleet/rust/*/Cargo.toml; do cargo test --locked --manifest-path "$crate"; done
