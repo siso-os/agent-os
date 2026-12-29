@@ -3,16 +3,16 @@
   "22707236c1c6a365d940803a9e66d8a3cae9014130ae2e894418c7bc81b0f0ec": "hooks/lib/common.mjs",
   "bddd6c1df3067587547e28114298e7f4df29703195859ecb552b1bda4ad5fc1d": "hooks/lib/houses.mjs",
   "06e52c4d879d8428628801011d8773daa5de5765b1aa8ff1219b1832aa3c1280": "hooks/lib/overlay.mjs",
-  "8056726bbdae96f8f65f467d57706c0c32485bd641897b6e32eea5b9c7627f24": "hooks/lib/privacy.mjs",
+  "3b131b44cb8433ad3d6dedeff5fc1a5ab034b2413caa9b58cc17beff1fc63ab2": "hooks/lib/privacy.mjs",
   "01e6af5f301defa2080fe5a2b2456c903427bd1d8c549b371809d2f15036d5b3": "hooks/lib/verification.mjs",
-  "26b5d6fd2a230c0c30ff9c1874911c12ff1e5019a8f77a39341e0c47cf8fdf47": "hooks/safety-guard.mjs"
+  "12dfc1129e25cb25bf1c9727b9bebeeec95a35c54f6a20f82e26b84e689045e1": "hooks/safety-guard.mjs"
  },
  "merge-guard": {
   "bddd6c1df3067587547e28114298e7f4df29703195859ecb552b1bda4ad5fc1d": "hooks/lib/houses.mjs",
   "c3100e059453e70812ba81ec878f627999412861884d4b009767964b63c8d40f": "hooks/lib/merge-verdict.mjs",
   "8a66705d59d24b59ae81a1a9b87540070d5c8f5630113ad67892f3427c3d0f83": "hooks/lib/outcome-receipt.mjs",
   "06e52c4d879d8428628801011d8773daa5de5765b1aa8ff1219b1832aa3c1280": "hooks/lib/overlay.mjs",
-  "8056726bbdae96f8f65f467d57706c0c32485bd641897b6e32eea5b9c7627f24": "hooks/lib/privacy.mjs",
+  "3b131b44cb8433ad3d6dedeff5fc1a5ab034b2413caa9b58cc17beff1fc63ab2": "hooks/lib/privacy.mjs",
   "478cab4aba5c0fd2b4dc7dfb36a81c5661586130e02fa9fe11b8f84eff7d0c02": "hooks/lib/safety.mjs",
   "55898901541751221662d9035c20fcc3becb87e2d01f0c3fff060f28c3574cf5": "hooks/lib/shell-normalize.mjs",
   "51510c8c4d9b0cb6dc4ae998a276c1e9acf314f4a1f349ce5e851eb1daf21c06": "hooks/merge-guard.mjs"
@@ -23,7 +23,7 @@
   "c3100e059453e70812ba81ec878f627999412861884d4b009767964b63c8d40f": "hooks/lib/merge-verdict.mjs",
   "8a66705d59d24b59ae81a1a9b87540070d5c8f5630113ad67892f3427c3d0f83": "hooks/lib/outcome-receipt.mjs",
   "06e52c4d879d8428628801011d8773daa5de5765b1aa8ff1219b1832aa3c1280": "hooks/lib/overlay.mjs",
-  "8056726bbdae96f8f65f467d57706c0c32485bd641897b6e32eea5b9c7627f24": "hooks/lib/privacy.mjs",
+  "3b131b44cb8433ad3d6dedeff5fc1a5ab034b2413caa9b58cc17beff1fc63ab2": "hooks/lib/privacy.mjs",
   "478cab4aba5c0fd2b4dc7dfb36a81c5661586130e02fa9fe11b8f84eff7d0c02": "hooks/lib/safety.mjs",
   "55898901541751221662d9035c20fcc3becb87e2d01f0c3fff060f28c3574cf5": "hooks/lib/shell-normalize.mjs",
   "51510c8c4d9b0cb6dc4ae998a276c1e9acf314f4a1f349ce5e851eb1daf21c06": "hooks/merge-guard.mjs"

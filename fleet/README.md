@@ -100,8 +100,8 @@ failures. Other rejections are binding defects. Duplicate delivery and confirmat
 python3 thread_health.py snapshot.json             # exit 1: a thread or lease needs somebody
 ```
 
-The registry is one JSON file: `--org FILE` or `SISO_FLEET_ORG`. Without either you get the made-up [org.example.json](org.example.json).
-[org.schema.json](org.schema.json) is its shape. Each domain has one owner, and every path in every listed repo has exactly one:
+The registry is one JSON file: `--org FILE` or `SISO_FLEET_ORG`. Without either you get the made-up [org.example.json](tools/fleet_watchdog/org.example.json).
+[org.schema.json](tools/fleet_watchdog/org.schema.json) is its shape. Each domain has one owner, and every path in every listed repo has exactly one:
 a claim takes a whole repo (`**`), a folder or a file, and `except` cuts out what another owner holds. A registry that fails
 `check` answers nothing. Keep your real one out of a public repo.
 
