@@ -31,22 +31,30 @@ class CannotCompare(RuntimeError):
 
 
 def walk(top):
-    """{path under top: file}. An unreadable folder stops the run: a file nobody saw must not look like no file."""
+    """{path under top: file}. An unreadable folder or symlink stops the run."""
     def stop(error):
         raise CannotCompare(f'cannot read {error.filename}: {error.strerror}')
+    top_path = Path(top)
+    if top_path.is_symlink():
+        raise CannotCompare(f'{top_path} links to a folder; compare what it points to')
     found = {}
     for folder, names, files in os.walk(top, onerror=stop):
+        names[:] = sorted(set(names) - SKIP)
         for name in [n for n in names if (Path(folder) / n).is_symlink()]:
             raise CannotCompare(f'{Path(folder) / name} links to a folder; compare what it points to')
-        names[:] = sorted(set(names) - SKIP)
-        found.update({(Path(folder) / name).relative_to(top).as_posix(): Path(folder) / name for name in files})
+        for name in sorted(files):
+            path = Path(folder) / name
+            if path.is_symlink():
+                raise CannotCompare(f'{path} is a symlink; compare real files, not installed links')
+            found[path.relative_to(top).as_posix()] = path
     return found
 
 
 def seal(path):
     """What makes two files the same: the bytes and whether they run."""
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest(), os.access(path, os.X_OK)
+        st = path.stat()
+        return hashlib.sha256(path.read_bytes()).hexdigest(), bool(st.st_mode & 0o111)
     except OSError as error:
         raise CannotCompare(f'cannot read {path}: {error.strerror}') from error
 
@@ -58,26 +66,42 @@ def commit_of(root):
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
 
     def git(*args):
-        done = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True, env=env)
+        try:
+            done = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True, env=env, timeout=60)
+        except subprocess.TimeoutExpired as error:
+            raise CannotCompare(f'git {args[0]} timed out') from error
         if done.returncode:
             raise CannotCompare(f'git {args[0]}: {done.stderr.strip()[:200]}')
         return done.stdout.strip()
     homes = [home for each in HOMES.values() for home in each if (root / home).is_dir()]
-    if git('status', '--porcelain', '--untracked-files=all', '--', *homes):
+    if homes and git('status', '--porcelain', '--untracked-files=all', '--', *homes):
         raise CannotCompare(f'{root} has uncommitted changes in {", ".join(homes)}')
     return git('rev-parse', 'HEAD')
 
 
 def names(text, path):
-    """Does this text name that file? By its file name or, for an import without an ending, its stem in quotes."""
+    """Does this text name that file? By its file name or, for an import without an ending, its stem."""
     name, stem = re.escape(path.name), re.escape(path.stem)
-    return bool(re.search(rf'(?<![\w.-]){name}(?![\w-])|[/"\']{stem}["\']|\bimport\s+{stem}\b|\bfrom\s+{stem}\b', text))
+    return bool(re.search(
+        rf'(?<![\w.-]){name}(?![\w-])|[/"\']{stem}["\']|\bimport\s+(?:[\w.]+,\s*)*(?:[\w.]+\.)?{stem}\b|\bfrom\s+(?:[\w.]+\.)?{stem}\b',
+        text,
+    ))
 
 
 def compare(host, canonical):
-    host, canonical = Path(host).resolve(), Path(canonical).resolve()
-    if host == canonical or canonical in host.parents and any(host.is_relative_to(canonical / h) for each in HOMES.values() for h in each):
+    host_raw = Path(host)
+    host, canonical = host_raw.resolve(), Path(canonical).resolve()
+    canon_homes = [(canonical / h).resolve() for each in HOMES.values() for h in each]
+    if host == canonical or any(host == ch or host.is_relative_to(ch) or ch.is_relative_to(host) for ch in canon_homes):
         raise CannotCompare('the host kit is the canonical copy itself')
+    for kind in HOMES:
+        sub = host_raw / kind
+        if sub.is_symlink():
+            raise CannotCompare(f'{sub} links to a folder; compare what it points to')
+        if sub.is_dir():
+            sub_res = sub.resolve()
+            if any(sub_res == ch or sub_res.is_relative_to(ch) or ch.is_relative_to(sub_res) for ch in canon_homes):
+                raise CannotCompare('the host kit is the canonical copy itself')
     commit = commit_of(canonical)
     if not walk(canonical / HOMES['hooks'][0]):
         raise CannotCompare(f'{canonical} has no hooks, so it is not an Agent OS checkout')
@@ -86,7 +110,8 @@ def compare(host, canonical):
         for name, path in sorted(walk(host / kind).items() if (host / kind).is_dir() else ()):
             key, mine = f'{kind}/{name}', seal(path)
             files[key] = path
-            theirs = {f'{home}/{name}': seal(canonical / home / name) for home in homes if (canonical / home / name).is_file()}
+            theirs = {f'{home}/{name}': seal(canonical / home / name) for home in homes
+                      if (canonical / home / name).is_file() and not (canonical / home / name).is_symlink()}
             if not theirs:
                 only.append({'path': key, 'sha256': mine[0]})
             elif mine not in theirs.values():
@@ -99,7 +124,13 @@ def compare(host, canonical):
     needed, look = {}, [row['path'] for row in only + diverged]
     while look:   # a file that stays keeps what it names, and that keeps what it names
         by = look.pop()
-        text = files[by].read_text(errors='replace')
+        try:
+            raw = files[by].read_bytes()
+        except OSError as error:
+            raise CannotCompare(f'cannot read {files[by]}: {error.strerror}') from error
+        if b'\x00' in raw[:8192]:
+            continue
+        text = raw.decode('utf-8', errors='replace')
         for key in same:
             if key not in needed and names(text, files[key]):
                 needed[key] = by

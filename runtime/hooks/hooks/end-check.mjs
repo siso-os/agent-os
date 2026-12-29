@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import { checkStop } from './ask-check.mjs';
 import { recordOutcomeReceipt } from './lib/outcome-receipt.mjs';
 import { overlay, OverlayError } from './lib/overlay.mjs';
+import { verificationStatePath } from './lib/verification.mjs';
 
 const startedAt = Date.now();
 const agy = process.argv.includes('--agy');
@@ -43,6 +44,14 @@ function problem(payload) {
   if (!existsSync(script) || !ours(remote)) return '';
   const changed = git(root, 'status', '--porcelain', '-z', '--untracked-files=all').split('\0');
   if (!changed.some((path) => CODE.test(path))) return '';
+  // If this session already verified after its latest code edit, skip re-running stop-verify.sh (up to 240s).
+  try {
+    const sp = verificationStatePath(payload);
+    if (existsSync(sp)) {
+      const st = JSON.parse(readFileSync(sp, 'utf8'));
+      if (st?.mutation_observed && st?.verified_after_mutation === true && !st?.blocked_once_at) return '';
+    }
+  } catch { /* fall through to repo verify */ }
   ranRepoCheck = true;
   const r = spawnSync('sh', [script], {
     cwd: root, encoding: 'utf8', timeout: budget + 10_000, maxBuffer: 16 * 1024 * 1024,

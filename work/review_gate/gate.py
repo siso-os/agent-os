@@ -16,6 +16,7 @@ The receipt is not signed. The gate stops mistakes and rubber stamps, not somebo
 """
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
@@ -25,24 +26,38 @@ from pathlib import Path
 
 SCHEMA = 'siso.review-receipt/1'
 FIELDS = {'schema', 'head_sha', 'builder_model', 'reviewer_model', 'verdict', 'open_findings', 'reviewed_at'}
-FAMILIES = {   # whole words of a model's name -> who made it
+FAMILIES = {   # whole alphanumeric tokens of a model's name -> who made it
     'anthropic': {'anthropic', 'claude', 'opus', 'sonnet', 'haiku', 'fable'},
-    'openai': {'openai', 'gpt', 'codex', 'astra', 'luna', 'sol', 'terra'},
-    'google': {'google', 'gemini', 'neon', 'gemma'},
+    'openai': {'openai', 'gpt', 'codex', 'chatgpt', 'o1', 'o3', 'o4', 'astra', 'luna', 'sol', 'terra'},
+    'google': {'google', 'gemini', 'neon', 'gemma', 'carbon', 'helium', 'hydrogen', 'argon', 'antigravity'},
+}
+AUTHOR_MARKERS = {
+    'anthropic': {'anthropic', 'claude', 'opus', 'sonnet', 'haiku'},
+    'openai': {'openai', 'gpt', 'codex', 'chatgpt'},
+    'google': {'google', 'gemini', 'gemma', 'antigravity'},
 }
 VENDOR_DOORS = {'claude', 'codex'}   # also names of programs that can run another maker's model
 SKEW = timedelta(minutes=5)          # how far ahead a reviewer's clock may be
-COAUTHOR = re.compile(r'^co-authored-by:\s*([^<\n]+)', re.I | re.M)
+MAX_RECEIPT_BYTES = 65536
+COAUTHOR = re.compile(r'^co-authored-by:\s*([^\n]+)', re.I | re.M)
 
 
 def family(model):
     """Who made this model, or None when the name does not say. `claude-gpt-5-6` is OpenAI's model behind Claude's door."""
-    words = set(re.findall(r'[a-z]+', model.lower())) if isinstance(model, str) else set()
+    words = set(re.findall(r'[a-z0-9]+', model.lower())) if isinstance(model, str) else set()
     for named in (words - VENDOR_DOORS, words):
         makers = {maker for maker, names in FAMILIES.items() if names & named}
         if makers:
             return makers.pop() if len(makers) == 1 else None
     return None
+
+
+def author_families(text):
+    """Every model maker named in a commit author/committer/Co-Authored-By line (multi-family lines return all)."""
+    if not isinstance(text, str):
+        return set()
+    words = set(re.findall(r'[a-z0-9]+', text.lower()))
+    return {maker for maker, names in AUTHOR_MARKERS.items() if names & words}
 
 
 def git(repo, *args):
@@ -61,9 +76,21 @@ def worktree(repo, base):
             head = line.split()[-1]
         elif not line.startswith('#'):
             dirty.append(line)
-    commits = git(repo, 'log', '--format=%B%x00', f'{base}..{head}', '--')
-    return {'head': head, 'dirty': len(dirty), 'commits': commits.count('\0'),
-            'coauthors': sorted({name.strip() for name in COAUTHOR.findall(commits)})}
+    if not head or not re.fullmatch(r'[0-9a-f]{40}', head):
+        raise ValueError(f'HEAD is not a commit: {head!r}')
+    resolved_base = git(repo, 'rev-parse', '--verify', '--end-of-options', f'{base}^{{commit}}').strip()
+    commits = git(repo, 'log', '--format=%an <%ae>%n%cn <%ce>%n%B%x00', f'{resolved_base}..{head}', '--')
+    authors = set()
+    for block in commits.split('\0'):
+        if not block.strip():
+            continue
+        lines = block.splitlines()
+        for header in lines[:2]:
+            if header.strip():
+                authors.add(header.strip())
+        for name in COAUTHOR.findall(block):
+            authors.add(name.strip())
+    return {'head': head, 'dirty': len(dirty), 'commits': commits.count('\0'), 'coauthors': sorted(authors)}
 
 
 def problems(receipt, tree, now, max_age=timedelta(hours=24)):
@@ -80,13 +107,13 @@ def problems(receipt, tree, now, max_age=timedelta(hours=24)):
             found.append(f"cannot tell who made the {role}'s model, {receipt[f'{role}_model']!r}")
     if builder and builder == reviewer:
         found.append(f'{builder} reviewed its own work: the reviewer must come from another family')
-    if reviewer and any(family(name) == reviewer for name in tree['coauthors']):
+    if reviewer and any(reviewer in author_families(name) for name in tree['coauthors']):
         found.append(f'the commits name {reviewer} as an author, so {reviewer} may not review them')
     if receipt['verdict'] != 'accept':
         found.append(f"the verdict is {receipt['verdict']!r}, not 'accept'")
     if type(receipt['open_findings']) is not int or receipt['open_findings'] != 0:
         found.append(f"open_findings is {receipt['open_findings']!r}, not 0")
-    if not re.fullmatch(r'[0-9a-f]{40}', str(receipt['head_sha'])):
+    if not isinstance(receipt['head_sha'], str) or not re.fullmatch(r'[0-9a-f]{40}', receipt['head_sha']):
         found.append('head_sha is not a full lowercase commit id')
     elif receipt['head_sha'] != tree['head']:
         found.append(f"the review is of {receipt['head_sha'][:12]}, and HEAD is {str(tree['head'])[:12]}")
@@ -95,7 +122,13 @@ def problems(receipt, tree, now, max_age=timedelta(hours=24)):
     if not tree['commits']:
         found.append('HEAD adds no commit to the base, so there is nothing to accept')
     try:
-        age = now - datetime.strptime(receipt['reviewed_at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+        raw_time = receipt['reviewed_at']
+        if not isinstance(raw_time, str):
+            raise ValueError('not string')
+        reviewed = datetime.fromisoformat(re.sub(r'Z$', '+00:00', raw_time))
+        if reviewed.tzinfo is None:
+            raise ValueError('missing timezone')
+        age = now - reviewed
         if age > max_age:
             found.append(f'the review is {age.total_seconds() / 3600:.1f} hours old')
         elif age < -SKEW:
@@ -114,9 +147,14 @@ def main(argv=None, now=None):
     args = parser.parse_args(argv)
     head = None
     try:
+        if not math.isfinite(args.max_age_hours) or not 0 < args.max_age_hours <= 168:
+            raise ValueError('--max-age-hours must be between 0 and 168')
+        st = args.receipt.stat()
+        if st.st_size > MAX_RECEIPT_BYTES:
+            raise ValueError(f'receipt exceeds {MAX_RECEIPT_BYTES} bytes')
         tree = worktree(args.repo, args.base)
         head = tree['head']
-        found = problems(json.loads(args.receipt.read_text()), tree, now or datetime.now(timezone.utc),
+        found = problems(json.loads(args.receipt.read_text(encoding='utf-8')), tree, now or datetime.now(timezone.utc),
                          timedelta(hours=args.max_age_hours))
     except (OSError, ValueError, OverflowError, subprocess.SubprocessError) as error:
         found = [f'could not check: {error}']

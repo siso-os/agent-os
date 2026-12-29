@@ -91,6 +91,21 @@ class Refusals(unittest.TestCase):
                 with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                     self.assertEqual(th.main([str(path)]), want)
 
+    def test_repo_alias_overlap_idle_duplicate_owner_and_null_used_tokens(self):
+        snap = {
+            'now': '2026-12-29T12:00:00Z',
+            'threads': [
+                {'threadId': 'o1', 'status': 'idle', 'usedTokens': None, 'tokenUsage': {'usedTokens': 400000}, 'itemCount': 10, 'standingOwnerOf': ['bedrock']},
+                {'threadId': 'o2', 'status': 'idle', 'usedTokens': 100, 'itemCount': 10, 'standingOwnerOf': ['bedrock']},
+            ],
+            'leases': [
+                {'id': 'l1', 'owner': 'a', 'repo': 'agent-os', 'paths': ['fleet/**'], 'expires_at_iso': '2026-12-29T13:00:00Z'},
+                {'id': 'l2', 'owner': 'b', 'repo': 'siso-os/agent-os', 'paths': ['fleet/org.py'], 'expires_at_iso': '2026-12-29T13:00:00Z'},
+            ],
+        }
+        kinds = {f['kind'] for f in th.analyze(snap)['findings']}
+        self.assertEqual(kinds, {'uncompacted', 'duplicate_owner', 'lease_overlap'})
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 import { existsSync, readFileSync } from 'node:fs';
-import { readJsonLinesReverse, readPayload } from './lib/common.mjs';
+import { readJsonLinesReverse, readPayload, writeJsonAtomic } from './lib/common.mjs';
 import { recordOutcomeReceipt } from './lib/outcome-receipt.mjs';
-import { commandFrom, isMutationCommand, isMutationTool, isShellTool, isVerificationCommand, responseSucceeded, verificationStatePath } from './lib/verification.mjs';
+import { commandFrom, isCodeMutationPayload, isMutationCommand, isMutationTool, isShellTool, isVerificationCommand, responseSucceeded, verificationStatePath } from './lib/verification.mjs';
 
 const startedAt = Date.now();
 const payload = await readPayload();
 if (!payload || payload.stop_hook_active || typeof payload.transcript_path !== 'string') process.exit(0);
 
 let persisted = null;
+const statePath = verificationStatePath(payload);
 try {
-  const statePath = verificationStatePath(payload);
   if (existsSync(statePath)) persisted = JSON.parse(readFileSync(statePath, 'utf8'));
 } catch {
   // Fall back to transcript inspection when state is unavailable.
@@ -37,7 +37,7 @@ for (const event of boundary ? [] : readJsonLinesReverse(payload.transcript_path
         boundary = 'verified';
         break;
       }
-      if (isMutationTool(name) || (isShellTool(name) && isMutationCommand(command))) {
+      if ((isMutationTool(name) && isCodeMutationPayload({ input: block.input })) || (isShellTool(name) && isMutationCommand(command))) {
         boundary = 'mutation';
         break;
       }
@@ -50,7 +50,10 @@ for (const event of boundary ? [] : readJsonLinesReverse(payload.transcript_path
 const completionText = typeof payload.last_assistant_message === 'string'
   ? payload.last_assistant_message
   : finalText;
-const claimsCompletion = /\b(done|complete|completed|fixed|implemented|shipped|all set)\b/i.test(completionText);
+const COMPLETION = /\b(done|complete|completed|fixed|implemented|shipped|all set)\b/gi;
+const NEGATED = /\b(?:not|no|never|nothing|haven't|hasn't|isn't|aren't|still|to be|remains?)\s+(?:\w+\s+){0,2}$/i;
+const claimsCompletion = [...completionText.matchAll(COMPLETION)]
+  .some((m) => !NEGATED.test(completionText.slice(Math.max(0, m.index - 28), m.index)));
 if (boundary !== 'mutation' || !claimsCompletion) {
   recordOutcomeReceipt({
     hook: 'verify-stop',
@@ -61,6 +64,12 @@ if (boundary !== 'mutation' || !claimsCompletion) {
   });
   process.exit(0);
 }
+// Clear the sticky state after blocking once so a later unrelated turn cannot re-block on stale edits.
+try {
+  if (persisted?.mutation_observed) {
+    writeJsonAtomic(statePath, { ...persisted, verified_after_mutation: true, blocked_once_at: new Date().toISOString() });
+  }
+} catch { /* advisory */ }
 const reason = 'SISO verify gate: code was changed and completion was claimed without a later test, build, lint, typecheck, doctor, verify, or smoke command.';
 recordOutcomeReceipt({
   hook: 'verify-stop',

@@ -856,6 +856,9 @@ def seat_checked(home: Path, kit_root: Path) -> int:
     for rel in bare_seats(home, kit_root, read_manifest(kit_root / "current/hooks/hooks.manifest.json")):
         print(f"FAIL: ~/{rel}: {bare_word(rel)}")
         failed = 1
+    for leak in leaked_forbidden_seats(home, kit_root):
+        print(f"FAIL: LEAKED FORBIDDEN SEAT: ~/{leak}")
+        failed = 1
     return failed
 
 
@@ -1243,6 +1246,38 @@ def add_seat_hooks(events: dict, home: Path) -> dict:
 def bare_word(rel: str) -> str:
     codex = rel.endswith("hooks.json") and "codex" in rel
     return "a managed Codex seat without the force-push wall" if codex else "a managed seat with no hooks"
+
+
+def leaked_forbidden_seats(home: Path, kit_root: Path) -> list[str]:
+    """Read-only check: another house's forbidden seat must never symlink into SISO skill/config roots."""
+    roots = [
+        (home / rel).resolve()
+        for rel in (".claude", ".codex", ".agents", ".gemini")
+    ] + [kit_root.resolve()]
+    leaks: list[str] = []
+    seen_dirs: set[Path] = set()
+    for pattern in SEAT_GLOBS:
+        for seat_dir in sorted(home.glob(pattern)):
+            if seat_dir in seen_dirs or not seat_dir.is_dir() or not is_forbidden(seat_dir):
+                continue
+            seen_dirs.add(seat_dir)
+            try:
+                entries = sorted(seat_dir.iterdir())
+            except OSError:
+                continue
+            for entry in entries:
+                if not entry.is_symlink():
+                    continue
+                try:
+                    raw = os.readlink(entry)
+                    raw_path = Path(raw) if os.path.isabs(raw) else (entry.parent / raw)
+                    resolved = entry.resolve()
+                except OSError:
+                    continue
+                targets = (raw_path, resolved)
+                if any(t == r or t.is_relative_to(r) for t in targets for r in roots):
+                    leaks.append(f"{entry.relative_to(home).as_posix()} -> {raw}")
+    return leaks
 
 
 def bare_seats(home: Path, kit_root: Path, manifest: dict) -> list[str]:
@@ -1657,6 +1692,9 @@ def cmd_status(args: argparse.Namespace, home: Path, kit_root: Path, _source: st
                 bad += 1
         for rel in bare_seats(home, kit_root, read_manifest(cur / "hooks/hooks.manifest.json")):
             print(f"FAIL: ~/{rel}: {bare_word(rel)}")
+            bad += 1
+        for leak in leaked_forbidden_seats(home, kit_root):
+            print(f"FAIL: LEAKED FORBIDDEN SEAT: ~/{leak}")
             bad += 1
         for rel in switch_on_hooks(home, kit_root, read_manifest(cur / "hooks/hooks.manifest.json"), write=False):
             print(f"DRIFT: ~/{rel} (hooks differ from the kit's; the next `siso-seats update` puts them right)")

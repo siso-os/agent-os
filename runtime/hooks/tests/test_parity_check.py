@@ -76,6 +76,16 @@ class Parity(unittest.TestCase):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(pc.main([str(self.host), '--canonical', str(self.ours)]), 2)
 
+    def test_canonical_parent_and_file_symlinks_are_refused(self):
+        with self.assertRaises(pc.CannotCompare):
+            pc.compare(self.ours / 'runtime' / 'hooks', self.ours)
+        (self.host / 'hooks').mkdir(parents=True, exist_ok=True)
+        target = next((self.ours / 'runtime' / 'hooks' / 'hooks').iterdir())
+        link = self.host / 'hooks' / 'link.mjs'
+        link.symlink_to(target)
+        with self.assertRaises(pc.CannotCompare):
+            pc.compare(self.host, self.ours)
+
 
 if __name__ == '__main__':
     unittest.main()
