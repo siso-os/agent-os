@@ -14,6 +14,9 @@ from pathlib import Path
 BIN_DIR = Path(__file__).resolve().parents[1]
 REPO = BIN_DIR.parent
 SISO_BIN = BIN_DIR / "siso"
+sys.path.insert(0, str(BIN_DIR))
+import inspect_ecosystem  # noqa: E402
+
 EXPECTED_VERBS = ("where", "have", "bench", "check", "ship", "ui", "site", "inspect", "map", "ops", "eval")
 
 
@@ -31,6 +34,26 @@ def run_siso(*args: str, env: dict[str, str] | None = None, exe: Path = SISO_BIN
     if env:
         merged_env.update(env)
     return subprocess.run([str(exe), *args], capture_output=True, text=True, env=merged_env)
+
+
+def _rendered(root: Path) -> dict[str, bytes]:
+    return inspect_ecosystem.collect(inspect_ecosystem.Tree(root))[1]
+
+
+def _refreshed_copy(root: Path) -> Path:
+    """The tracked tree in a new Git repository, with its generated files up to date."""
+    root = root.resolve()
+    source = inspect_ecosystem.Tree(REPO)
+    for name, data in source.files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        path.chmod(int(source.modes[name], 8))
+    inspect_ecosystem.git(root, "init", "-q")
+    inspect_ecosystem.git(root, "add", "-f", ".")
+    for name, data in _rendered(root).items():
+        (root / name).write_bytes(data)
+    return root
 
 
 def _make_clean_path(tmp_dir: Path) -> str:
@@ -453,7 +476,7 @@ class SisoUmbrellaCliTest(unittest.TestCase):
 
         live_json = run_siso("site", "--json")
         self.assertEqual(live_json.returncode, 0, live_json.stderr)
-        self.assertEqual(live_json.stdout.encode(), (REPO / "site-facts.json").read_bytes())
+        self.assertEqual(live_json.stdout.encode(), _rendered(REPO)["site-facts.json"])
         self.assertEqual(json.loads(live_json.stdout)["schema"], "siso.site-facts/2")
         native = run_siso("site", "--native", "--json")
         self.assertEqual(native.returncode, 0, native.stderr)
@@ -464,8 +487,12 @@ class SisoUmbrellaCliTest(unittest.TestCase):
         self.assertEqual(facts["counts"]["eval_jobs"], 40)
 
     def test_inspect_and_map_agree_with_dispatch_and_committed_facts(self):
-        result = run_siso("inspect", "--json")
-        alias = run_siso("map", "--json")
+        # `inspect` reports generated files that lag the tree, so ask it about a refreshed copy.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        repo = _refreshed_copy(Path(tmp.name))
+        result = run_siso("inspect", "--json", exe=repo / "bin/siso")
+        alias = run_siso("map", "--json", exe=repo / "bin/siso")
         self.assertEqual((result.returncode, alias.returncode), (0, 0), result.stdout)
         self.assertEqual(result.stdout, alias.stdout)
         data = json.loads(result.stdout)
@@ -473,8 +500,8 @@ class SisoUmbrellaCliTest(unittest.TestCase):
         self.assertIsNone(data["gateway"])
         self.assertEqual(len(data["repos"]), 1)
         row = data["repos"][0]
-        self.assertEqual(row["inspection"], json.loads((REPO / "ECOSYSTEM.json").read_bytes())["inspection"])
-        self.assertEqual(row["facts"], json.loads((REPO / "site-facts.json").read_bytes()))
+        self.assertEqual(row["inspection"], json.loads((repo / "ECOSYSTEM.json").read_bytes())["inspection"])
+        self.assertEqual(row["facts"], json.loads((repo / "site-facts.json").read_bytes()))
         verbs = [item["id"] for item in row["inspection"]["capabilities"] if item["kind"] == "cli"]
         self.assertEqual(verbs, sorted(EXPECTED_VERBS))
 

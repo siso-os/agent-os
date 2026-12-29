@@ -39,12 +39,12 @@ test('--check refuses --dry-run and --force', () => {
 })
 
 // ---- copy install ----
-test('copy install writes the boot file, all twenty-one skills, and all ten packets, byte for byte', () => {
+test('copy install writes the boot file, all twenty-two skills, and all ten packets, byte for byte', () => {
   const t = mkTmp()
   const r = run('--target', t)
   assert.equal(r.status, 0, r.stderr)
   const files = sourceFiles(ROOT)
-  assert.equal(files.length, 32)
+  assert.equal(files.length, 33)
   for (const f of files) {
     const dest = join(t, ...f.rel.split('/'))
     assert.ok(lstatSync(dest).isFile() && !lstatSync(dest).isSymbolicLink(), f.rel)

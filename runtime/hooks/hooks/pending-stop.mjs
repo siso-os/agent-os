@@ -23,6 +23,7 @@
 import { existsSync, openSync, readFileSync, readSync, closeSync, fstatSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { readJsonLinesReverse, readPayload, safeId, stateRoot, t3Thread, writeJsonAtomic } from './lib/common.mjs';
+import { PLUMBER, watchRefusal } from './lib/exec-signal.mjs';
 import { LONG_WORDS, isAgentWake, reportGuard, wordCount } from './lib/report-guard.mjs';
 
 export const LOOP_LIMIT = 3;
@@ -159,6 +160,14 @@ function mark(input) {
     const number = prNumber(url) || (result?.number ? String(result.number) : null);
     if (result?.watching !== false && number) clear((key, item) => item.kind === 'pr' && String(item.id).endsWith(`/pull/${number}`));
   }
+  if (/^mcp__t3-code__(?:delegate_task|t3_thread_launch|t3_thread_send)$/.test(tool)) {
+    // Handed to the background lane by URL: the PR is that thread's to finish.
+    const brief = [toolInput.title, toolInput.task, toolInput.message].filter((part) => typeof part === 'string').join('\n');
+    if (brief.toLowerCase().includes(PLUMBER)) {
+      const urls = new Set(brief.match(/https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+/g));
+      clear((key, item) => item.kind === 'pr' && urls.has(item.id));
+    }
+  }
   if (state) save(sessionId, state);
 }
 
@@ -222,9 +231,10 @@ function lastAssistantText(input) {
   return text;
 }
 
-function waitHint(item) {
+function waitHint(item, plumber) {
   // Never a foreground wait: while one runs, the owner's messages sit in T3 as "waiting to be read" (17 Nov 2026).
   if (item.kind === 'bash') return `background command ${item.id} ("${item.label}"): call t3_background_wait with taskIds ["${item.id}"] and end your turn; T3 wakes this thread when it exits. Never wait for it in the foreground: The owner's messages cannot reach you until a foreground command returns`;
+  if (plumber) return `PR ${item.id}: a person reads this chat, so hand the URL to the silent background ${PLUMBER} lane (t3_thread_send to the open thread titled "${PLUMBER}", or t3_thread_launch one with notifyOnCompletion: false; start the message with "Act as ${PLUMBER}") and end your turn on the outcome, not on the PR`;
   return `PR ${item.id}: merge it if its checks are already green (gh pr merge), otherwise hand it to T3 with watch_pull_request and end your turn`;
 }
 
@@ -255,10 +265,11 @@ function stop(input) {
   state.blocks = (state.blocks || 0) + 1;
   save(sessionId, state);
   const [firstKey, first] = open[0];
-  const others = open.slice(1).map(([, item]) => waitHint(item));
+  const plumber = open.some(([, item]) => item.kind === 'pr') && watchRefusal('watch_pull_request', {}, { ...input, transcript_path: transcript }) !== null;
+  const others = open.slice(1).map(([, item]) => waitHint(item, plumber));
   const reason = [
-    `Your job ${first.label} is still running: hand it off as below so you are woken when it ends, then report.`,
-    `Open: ${waitHint(first)}.`,
+    `Your job ${first.label} is still running: hand it off as below${plumber ? '' : ' so you are woken when it ends'}, then report.`,
+    `Open: ${waitHint(first, plumber)}.`,
     ...(others.length ? [`Also open: ${others.join('; ')}.`] : []),
     `If it is truly handed off to someone else, run \`${RELEASE_COMMAND.replace('<id|all>', firstKey)}\` and say so in your report.`,
     `(SISO pending-stop, block ${state.blocks} of ${LOOP_LIMIT}.)`
