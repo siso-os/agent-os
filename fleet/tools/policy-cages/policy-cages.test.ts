@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import {
+  commandGuard,
   jsonDepthGuard,
   limits,
   parseBoundedJson,
   rateWindowGuard,
+  runSelfcheck,
   spendCapGuard,
   toolCallGuard,
 } from './index.ts';
@@ -14,6 +16,7 @@ import {
 const repo = resolve(import.meta.dirname, '../../..');
 const cli = join(import.meta.dirname, 'cli.ts');
 const agentOsCli = join(repo, 'bin/agent-os');
+const fleetCli = join(repo, 'fleet/bin/siso-policy-cages');
 
 function runCli(args: string[], input?: string | Buffer) {
   return spawnSync(process.execPath, [cli, ...args], {
@@ -235,4 +238,82 @@ test('parseBoundedJson and CLI help / invalid invocation contracts', () => {
   const unknown = runCli(['noSuchGuard', '{}']);
   assert.equal(unknown.status, 1);
   assert.equal(JSON.parse(unknown.stdout).malformed, true);
+});
+
+test('planted-escape regression: commandGuard and toolCallGuard deny unauthorized path and command escapes fail-closed', () => {
+  const baseCmd = {
+    command: 'pytest tests/unit.py',
+    allow: ['pytest', 'node'],
+    deny: ['sudo'],
+    paths: ['tests', 'src'],
+  };
+  assert.deepEqual(commandGuard(baseCmd), { allow: true, executable: 'pytest', argv: ['pytest', 'tests/unit.py'] });
+  assert.equal(spawnSync(fleetCli, ['commandGuard', JSON.stringify(baseCmd)], { encoding: 'utf8' }).status, 0);
+
+  // Planted command escapes: chaining, pipes, subshells, redirects, newlines, shell binaries, denied binaries
+  for (const escapedCmd of [
+    'pytest tests/unit.py && rm -rf /',
+    'pytest tests/unit.py; id',
+    'pytest tests/unit.py | sh',
+    'pytest $(cat /etc/passwd)',
+    'pytest `id`',
+    'pytest tests/unit.py > /tmp/pwn',
+    'pytest tests/unit.py\nrm -rf /',
+    '/bin/sh -c id',
+    'sh -c "cat /etc/passwd"',
+    'sudo pytest tests/unit.py',
+    'curl https://evil.example.org',
+  ]) {
+    const res = commandGuard({ ...baseCmd, command: escapedCmd });
+    assert.equal(res.allow, false, `expected command escape refusal for ${escapedCmd}`);
+    assert.equal(res.reason, 'command', `expected reason=command for ${escapedCmd}`);
+  }
+
+  // Planted path escapes inside allowed command arguments
+  for (const escapedPathCmd of [
+    'pytest ../../etc/passwd',
+    'pytest tests/%2e%2e/secrets.txt',
+    'pytest /etc/passwd',
+    'pytest ~/.ssh/id_rsa',
+    'pytest .git/config',
+    'pytest .env',
+    'pytest other/outside.py',
+  ]) {
+    const res = commandGuard({ ...baseCmd, command: escapedPathCmd });
+    assert.equal(res.allow, false, `expected path escape refusal for ${escapedPathCmd}`);
+    assert.equal(res.reason, 'path', `expected reason=path for ${escapedPathCmd}`);
+    const cliRes = spawnSync(agentOsCli, ['policy-cages', 'commandGuard', JSON.stringify({ ...baseCmd, command: escapedPathCmd })], {
+      encoding: 'utf8',
+    });
+    assert.equal(cliRes.status, 2, `CLI must fail closed (exit 2) on ${escapedPathCmd}`);
+    assert.equal(JSON.parse(cliRes.stdout).reason, 'path');
+  }
+
+  // Planted escape through toolCallGuard command arg
+  const toolEscape = toolCallGuard({
+    tool: 'run_command',
+    args: { command: 'pytest tests/unit.py && cat ../secret.txt' },
+    allow: ['run_command'],
+    commands: ['pytest'],
+    paths: ['tests'],
+  });
+  assert.deepEqual(toolEscape, { allow: false, reason: 'command' });
+
+  // Built-in selfcheck passes both in-process and via both CLI entrypoints
+  const selfRes = runSelfcheck();
+  assert.equal(selfRes.allow, true);
+  if (selfRes.allow) {
+    assert.equal(selfRes.ok, true);
+    assert.ok(selfRes.passed >= 10 && selfRes.passed === selfRes.total);
+  }
+  for (const [bin, args] of [
+    [agentOsCli, ['policy-cages', 'selfcheck']],
+    [fleetCli, ['selfcheck']],
+  ] as const) {
+    const run = spawnSync(bin, args, { encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    const body = JSON.parse(run.stdout);
+    assert.equal(body.allow, true);
+    assert.equal(body.ok, true);
+  }
 });

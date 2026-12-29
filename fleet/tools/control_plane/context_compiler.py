@@ -367,9 +367,70 @@ def find_callees(repo, idx, name, d):
     return out[:MAX_CALLEES]
 
 
-def find_tests(repo, idx, terms, files):
-    """Test files that mention any symbol, or the stem of any target file."""
-    stems = {os.path.splitext(os.path.basename(f))[0].replace("-", "_") for f in files}
+def find_sibling_tests(repo, files):
+    """Discover sibling *.test.ts / test_*.py (and variants) for targeted source modules, on disk (tracked or untracked)."""
+    found, seen = [], set()
+    for f in files:
+        if is_test_path(f):
+            continue
+        base = os.path.basename(f)
+        raw_stem, _ = os.path.splitext(base)
+        if not raw_stem or raw_stem.startswith("__"):
+            continue
+        norm_stem = raw_stem.replace("-", "_")
+        stems = list(dict.fromkeys([raw_stem, norm_stem]))
+        cur_dir = os.path.dirname(f)
+        parent_dir = os.path.dirname(cur_dir)
+        search_dirs = [cur_dir, os.path.join(cur_dir, "tests"), os.path.join(cur_dir, "__tests__")]
+        if parent_dir != cur_dir:
+            search_dirs.append(os.path.join(parent_dir, "tests"))
+        search_dirs.append("tests")
+        candidate_names = []
+        for s in stems:
+            candidate_names.extend([
+                f"{s}.test.ts", f"{s}.test.tsx", f"{s}.test.mts", f"{s}.test.mjs", f"{s}.test.js",
+                f"{s}.spec.ts", f"{s}.spec.tsx", f"{s}.spec.mjs", f"{s}.spec.js",
+                f"test_{s}.py", f"{s}_test.py",
+            ])
+        for d in dict.fromkeys(search_dirs):
+            for name in dict.fromkeys(candidate_names):
+                rel = os.path.normpath(os.path.join(d, name)).replace(os.sep, "/")
+                if rel.startswith("..") or rel in seen or not path_allowed(rel):
+                    continue
+                if os.path.isfile(os.path.join(repo, rel)):
+                    seen.add(rel)
+                    found.append(rel)
+    return found[:MAX_TESTS]
+
+
+def _test_outline(repo, rel, limit=12):
+    """Compact list of test case/function names inside a sibling test file for Turn-0 orientation."""
+    out = []
+    ext = os.path.splitext(rel)[1].lower()
+    lines = _lines(repo, rel)
+    if ext == ".py":
+        rx = re.compile(r"^\s*(?:async\s+)?def\s+(test_[\w]+)\s*\(|^\s*class\s+([\w]+)\s*\(")
+        for i, ln in enumerate(lines, 1):
+            m = rx.match(ln)
+            if m:
+                out.append(f"{m.group(1) or m.group(2)} :{i}")
+                if len(out) >= limit:
+                    break
+    elif ext in (".ts", ".tsx", ".mts", ".js", ".mjs", ".cjs", ".jsx"):
+        rx = re.compile(r"""^\s*(?:test|it|describe)\s*\(\s*(['"`])([^'"`\n]{1,64})\1""")
+        for i, ln in enumerate(lines, 1):
+            m = rx.match(ln)
+            if m:
+                out.append(f"{m.group(2)} :{i}")
+                if len(out) >= limit:
+                    break
+    return out
+
+
+def find_tests(repo, idx, terms, files, sibling_tests=None):
+    """Test files that are siblings of targeted modules, or mention any symbol / file stem."""
+    raw_stems = {os.path.splitext(os.path.basename(f))[0] for f in files}
+    stems = raw_stems | {s.replace("-", "_") for s in raw_stems}
     stems |= {os.path.basename(f) for f in files if "." not in os.path.basename(f)}
     needles = sorted({t.split(".")[-1] for t in terms} | {s for s in stems if len(s) > 2})
     hits = {}
@@ -379,11 +440,14 @@ def find_tests(repo, idx, terms, files):
             args += ["-e", n]
         for rel in _git(repo, *args).splitlines():
             if is_test_path(rel) and path_allowed(rel) and _lang(rel):
-                hits[rel] = 0
+                hits[rel] = 1
     for rel in list(hits) + [f for f in files if is_test_path(f)]:
         base = os.path.splitext(os.path.basename(rel))[0].lower()
         score = 0 if any(s.lower() in base for s in stems) else 1   # name match first
         hits[rel] = score
+    for rel in (sibling_tests if sibling_tests is not None else find_sibling_tests(repo, files)):
+        if path_allowed(rel):
+            hits[rel] = min(hits.get(rel, 0), -0.5)
     for f in files:
         if is_test_path(f):
             hits[f] = -1
@@ -619,9 +683,14 @@ def _fit(sections, budget):
 
 
 def compile_bundle(repo_spec, targets, budget_bytes=DEFAULT_BUDGET, codegraph_db=None, now=None,
-                   lease_db=None, goal=None, auto=False, recent_hours=DEFAULT_RECENT_HOURS):
+                   lease_db=None, goal=None, auto=False, recent_hours=DEFAULT_RECENT_HOURS,
+                   budget_tokens=None):
     t0 = time.perf_counter()
     _FILE_CACHE.clear()
+    if budget_tokens is not None:
+        if int(budget_tokens) <= 0:
+            raise ValueError("budget_tokens must be > 0")
+        budget_bytes = min(int(budget_bytes), int(budget_tokens) * 4)
     repo = resolve_repo(repo_spec)
     slug = repo_slug(repo)
     raw_targets = list(targets or [])
@@ -659,7 +728,8 @@ def compile_bundle(repo_spec, targets, budget_bytes=DEFAULT_BUDGET, codegraph_db
             file_syms[f] = [f"{m.group(1)} {m.group(2)} :{i + 1}" for i, ln in enumerate(_lines(repo, f))
                             for m in [rx.match(ln)] if m][:40]
     touched = list(dict.fromkeys(files + [d["path"] for s in sym_data for d in s["definitions"]]))
-    tests = find_tests(repo, idx, symbols, touched)
+    sibling_tests = find_sibling_tests(repo, touched)
+    tests = find_tests(repo, idx, symbols, touched, sibling_tests=sibling_tests)
     scars = []
     if touched:
         log = _git(repo, "log", f"-{SCARS}", "--format=%h %ad %s", "--date=short", "--", *touched)
@@ -704,6 +774,12 @@ def compile_bundle(repo_spec, targets, budget_bytes=DEFAULT_BUDGET, codegraph_db
         f"{f}: " + ", ".join(file_syms[f][:25]) if file_syms.get(f) else f
         for f in files
     ]))
+    if sibling_tests:
+        sib_items = []
+        for t in sibling_tests:
+            outline = _test_outline(repo, t)
+            sib_items.append(f"{t}: " + ", ".join(outline) if outline else t)
+        sections.append(("sibling tests", sib_items))
     sections.append(("tests", tests))
     sections.append(("scars (last commits on these paths)", scars))
     for s in sym_data:
@@ -720,6 +796,7 @@ def compile_bundle(repo_spec, targets, budget_bytes=DEFAULT_BUDGET, codegraph_db
     return {"schema": SCHEMA, "repo": slug, "targets": raw_targets, "index": idx.name or "git-grep",
             "symbols": [{"symbol": s["symbol"], "definitions": s["definitions"],
                          "callers": s["callers"][:MAX_CALLERS], "callees": s["callees"]} for s in sym_data],
-            "files": files, "tests": tests, "invocations": invocations, "checks": checks, "scars": scars,
+            "files": files, "sibling_tests": sibling_tests, "tests": tests, "invocations": invocations,
+            "checks": checks, "scars": scars,
             "leases": leases, "recent": recent_commits, "refused": refused, "budget_bytes": budget_bytes,
             "dropped": dropped, "bundle": text, "bundle_bytes": len(text.encode()), "ms": ms}

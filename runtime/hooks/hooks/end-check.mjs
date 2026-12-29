@@ -6,8 +6,10 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkStop } from './ask-check.mjs';
+import { recordOutcomeReceipt } from './lib/outcome-receipt.mjs';
 import { overlay, OverlayError } from './lib/overlay.mjs';
 
+const startedAt = Date.now();
 const agy = process.argv.includes('--agy');
 const CODE = /\.(?:[cm]?[jt]sx?|py|json)$/i;
 // The check is the repo's own code, so it runs only for a clone of ours: our organisations, and "orgs" in the private overlay's
@@ -21,18 +23,27 @@ const git = (cwd, ...args) => {
   return r.status === 0 ? r.stdout : '';
 };
 
+let evaluatedRepo = '';
+let evaluatedCwd = '';
+let ranRepoCheck = false;
+
 /** The failure text to hand back to the agent, or '' to let the turn end. */
 function problem(payload) {
   if (payload.stop_hook_active || payload.continuationActive || payload.executionNum > 0) return '';
   if (agy && (payload.fullyIdle === false || !['NO_TOOL_CALL', undefined].includes(payload.terminationReason))) return '';
   const cwd = payload.cwd || payload.workspacePaths?.[0];
   if (!cwd) return '';
+  evaluatedCwd = cwd;
   const root = git(cwd, 'rev-parse', '--show-toplevel').trim();
   if (!root) return '';
+  evaluatedCwd = root;
+  const remote = git(root, 'remote', 'get-url', 'origin').trim();
+  evaluatedRepo = remote;
   const script = join(root, '.agents/hooks/stop-verify.sh');
-  if (!existsSync(script) || !ours(git(root, 'remote', 'get-url', 'origin').trim())) return '';
+  if (!existsSync(script) || !ours(remote)) return '';
   const changed = git(root, 'status', '--porcelain', '-z', '--untracked-files=all').split('\0');
   if (!changed.some((path) => CODE.test(path))) return '';
+  ranRepoCheck = true;
   const r = spawnSync('sh', [script], {
     cwd: root, encoding: 'utf8', timeout: budget + 10_000, maxBuffer: 16 * 1024 * 1024,
     input: JSON.stringify({ hook_event_name: 'Stop', stop_hook_active: false, cwd: root }),
@@ -42,15 +53,37 @@ function problem(payload) {
 }
 
 let reason = '';
+let parsedPayload = null;
 try {
-  const payload = JSON.parse(readFileSync(0, 'utf8')) ?? {};
-  reason = problem(payload);
+  parsedPayload = JSON.parse(readFileSync(0, 'utf8')) ?? {};
+  reason = problem(parsedPayload);
   // Codex Stop runs end-check only (already trusted in config.toml); enforce ask-check here when repo verify is clean.
-  if (!reason && !agy && typeof payload.last_assistant_message === 'string') {
-    reason = checkStop(payload, { agy: false, host: 'codex' })?.reason ?? '';
+  if (!reason && !agy && typeof parsedPayload.last_assistant_message === 'string') {
+    reason = checkStop(parsedPayload, { agy: false, host: 'codex' })?.reason ?? '';
   }
 } catch (e) {
   if (e instanceof OverlayError) reason = `The repo's own check did not run: ${e.message}.`; // unreadable input ends the turn as usual
 }
-if (reason) console.log(JSON.stringify({ decision: agy ? 'continue' : 'block', reason }));
-else if (agy) console.log('{}');
+if (reason) {
+  recordOutcomeReceipt({
+    hook: 'end-check',
+    repo: evaluatedRepo,
+    cwd: evaluatedCwd || parsedPayload?.cwd || parsedPayload?.workspacePaths?.[0],
+    verdict: 'block',
+    reason,
+    durationMs: Date.now() - startedAt
+  });
+  console.log(JSON.stringify({ decision: agy ? 'continue' : 'block', reason }));
+} else {
+  if (parsedPayload && (ranRepoCheck || evaluatedCwd)) {
+    recordOutcomeReceipt({
+      hook: 'end-check',
+      repo: evaluatedRepo,
+      cwd: evaluatedCwd,
+      verdict: 'pass',
+      reason: ranRepoCheck ? 'stop_verify_pass' : 'clean_turn',
+      durationMs: Date.now() - startedAt
+    });
+  }
+  if (agy) console.log('{}');
+}

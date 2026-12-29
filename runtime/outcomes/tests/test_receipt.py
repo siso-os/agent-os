@@ -84,3 +84,53 @@ class Router(unittest.TestCase):
                 run("record", row=sample(3), ok=False)
                 run("summarize", *args, ok=False)
                 self.assertEqual(ledger.read_bytes(), first + damage)
+
+    def test_hook_receipt_format_validates_verifies_and_summarizes(self):
+        hook_pass = {
+            "schema": "siso.outcome-receipt/1",
+            "ts": "2026-01-01T00:00:00.123Z",
+            "hook": "verify-stop",
+            "repo": "siso-os/agent-os",
+            "verdict": "pass",
+            "reason": "verified",
+            "duration_ms": 14,
+        }
+        hook_block = {
+            **hook_pass,
+            "ts": "2026-01-01T00:00:02.000Z",
+            "hook": "merge-guard",
+            "verdict": "block",
+            "reason": "failed_checks",
+            "duration_ms": 82,
+        }
+        self.assertEqual(receipt.validate(hook_pass), hook_pass)
+        self.assertEqual(receipt.validate(hook_block), hook_block)
+        for bad in (
+            {**hook_pass, "verdict": "maybe"},
+            {**hook_pass, "duration_ms": -1},
+            {**hook_pass, "duration_ms": True},
+            {**hook_pass, "ts": "not-utc"},
+            {**hook_pass, "hook": "BAD HOOK!"},
+            {**hook_pass, "extra": "nope"},
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                receipt.validate(bad)
+
+        with tempfile.TemporaryDirectory() as folder:
+            ledger = Path(folder) / "receipts.jsonl"
+            ledger.write_text(json.dumps(hook_pass) + "\n" + json.dumps(hook_block) + "\n", encoding="utf-8")
+            verified = subprocess.run([sys.executable, str(CLI), "verify", str(ledger)], capture_output=True, text=True)
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+            self.assertEqual(json.loads(verified.stdout), {"receipts": 2, "valid": True})
+            summarized = subprocess.run(
+                [sys.executable, str(CLI), "summarize", str(ledger), "--declared-attribution-class", "1"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(summarized.returncode, 0, summarized.stderr)
+            out = json.loads(summarized.stdout)
+            self.assertEqual(out["events"], 2)
+            self.assertEqual(
+                [(t["target_id"], t["passes"], t["failures"]) for t in out["targets"]],
+                [("hook:merge-guard", 0, 1), ("hook:verify-stop", 1, 0)],
+            )
