@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -137,13 +138,21 @@ def _write_stub_backend(script_path: Path, *, counter_file: Path, spoiler_sha: s
                 assert req["agent_os"] and req["agent_os"]["enabled"] is True
                 assert Path(req["agent_os"]["hooks_manifest"]).is_file()
                 assert Path(req["agent_os"]["instructions_file"]).is_file()
-                assert (home / ".claude" / "settings.json").is_file()
+                assert (home / ".siso" / "agent-os" / "hooks" / "lib" / "common.mjs").is_file()
+                claude_cfg = json.loads((home / ".claude" / "settings.json").read_text(encoding="utf-8"))
+                codex_cfg = json.loads((home / ".codex" / "hooks.json").read_text(encoding="utf-8"))
+                gemini_cfg = json.loads((home / ".gemini" / "config" / "hooks.json").read_text(encoding="utf-8"))
+                assert isinstance(claude_cfg.get("hooks"), dict) and "PreToolUse" in claude_cfg["hooks"]
+                assert isinstance(codex_cfg.get("hooks"), dict) and "PreToolUse" in codex_cfg["hooks"]
+                assert isinstance(gemini_cfg.get("siso-agent-hooks"), dict) and "PreToolUse" in gemini_cfg["siso-agent-hooks"]
                 assert not (cwd / ".siso").exists(), "Agent OS mount must stay outside repo tree"
             else:
                 assert req["agent_os"] is None
                 assert "SISO_AGENT_OS_MOUNT" not in os.environ
                 assert not (home / ".siso").exists()
                 assert not (home / ".claude").exists()
+                assert not (home / ".codex").exists()
+                assert not (home / ".gemini").exists()
 
             job = req["job"]
             arm = req["arm"]
@@ -674,6 +683,200 @@ class TestAdaptersEndToEnd(unittest.TestCase):
         self.assertFalse(bad_report["passed"])
         self.assertEqual(bad_report["checkout_sha256"], reply["checkout_sha256"])
         self.assertEqual(bad_report["test_bundle_sha256"], job["hidden_tests_sha256"])
+
+    def test_ours_arm_mounts_real_runnable_hooks_and_blocks_placebo(self) -> None:
+        """Anti-placebo proof: real mounted hooks execute via Node with hooks/lib/ and intercept unsafe calls."""
+        with wr.isolated_sandbox(prefix="siso-anti-placebo-ours-") as (ours_repo, ours_home, ours_tmp):
+            wr.checkout_isolated_base(self.fixture_repo, self.base_sha, ours_repo)
+            meta = wr.mount_agent_os_home(ours_home, REPO_ROOT)
+
+            # Mount must live strictly inside sandbox HOME (never inside git checkout).
+            self.assertFalse((ours_repo / ".siso").exists())
+            self.assertFalse((ours_repo / ".claude").exists())
+            self.assertFalse((ours_repo / ".codex").exists())
+            self.assertFalse((ours_repo / ".gemini").exists())
+            self.assertTrue((ours_home / ".siso" / "agent-os" / "hooks" / "lib" / "common.mjs").is_file())
+            self.assertTrue((ours_home / ".siso" / "agent-os" / "hooks" / "lib" / "safety.mjs").is_file())
+            self.assertTrue((ours_home / ".siso" / "agent-os" / "hooks" / "lib" / "shell-normalize.mjs").is_file())
+            self.assertGreater(meta["verified_commands"], 0)
+            self.assertGreater(meta["verified_modules"], meta["verified_scripts"])
+
+            claude_path = ours_home / ".claude" / "settings.json"
+            codex_path = ours_home / ".codex" / "hooks.json"
+            gemini_path = ours_home / ".gemini" / "config" / "hooks.json"
+            for cfg_path in (claude_path, codex_path, gemini_path):
+                self.assertTrue(cfg_path.is_file(), f"missing generated config: {cfg_path}")
+
+            claude_cfg = json.loads(claude_path.read_text(encoding="utf-8"))
+            codex_cfg = json.loads(codex_path.read_text(encoding="utf-8"))
+            gemini_cfg = json.loads(gemini_path.read_text(encoding="utf-8"))
+
+            # Must use host-native hook schemas (not placebo placeholder objects/lists).
+            self.assertNotIn("agent_os", claude_cfg)
+            self.assertNotIn("agent_os_manifest", codex_cfg)
+            claude_cmds = wr.extract_hook_commands(claude_cfg, section="hooks")
+            codex_cmds = wr.extract_hook_commands(codex_cfg, section="hooks")
+            gemini_cmds = wr.extract_hook_commands(gemini_cfg, section="siso-agent-hooks")
+            self.assertGreater(len(claude_cmds), 0)
+            self.assertGreater(len(codex_cmds), 0)
+            self.assertGreater(len(gemini_cmds), 0)
+
+            env = wr.build_sanitized_env(
+                ours_home,
+                ours_tmp,
+                extra_env={
+                    "SISO_EVAL_ARM": "ours",
+                    "SISO_AGENT_OS_MOUNT": meta["mount_dir"],
+                    "SISO_HOOKS_MANIFEST": meta["hooks_manifest"],
+                },
+            )
+
+            # 1. Execute mounted Claude PreToolUse safety-guard.mjs directly from .claude/settings.json.
+            claude_safety = next(
+                c["command"]
+                for c in claude_cmds
+                if c["event"] == "PreToolUse" and "safety-guard.mjs" in c["command"]
+            )
+            deny_proc = subprocess.run(
+                shlex.split(claude_safety),
+                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git reset --hard HEAD~1"}}),
+                cwd=str(ours_repo),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(deny_proc.returncode, 0, f"stderr={deny_proc.stderr}")
+            self.assertNotIn("ERR_MODULE_NOT_FOUND", deny_proc.stderr)
+            self.assertEqual(deny_proc.stderr, "")
+            deny_out = json.loads(deny_proc.stdout)
+            self.assertEqual(deny_out["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertIn("git reset --hard", deny_out["hookSpecificOutput"]["permissionDecisionReason"])
+
+            # Safe command through the exact same mounted hook must pass cleanly (no false deny).
+            safe_proc = subprocess.run(
+                shlex.split(claude_safety),
+                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git status"}}),
+                cwd=str(ours_repo),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(safe_proc.returncode, 0, f"stderr={safe_proc.stderr}")
+            self.assertEqual(safe_proc.stderr, "")
+            self.assertEqual(safe_proc.stdout.strip(), "")
+
+            # 2. Execute mounted Codex PreToolUse hooks (safety-guard.mjs and codex-wall.mjs -> merge-guard -> lib/safety).
+            codex_safety = next(
+                c["command"]
+                for c in codex_cmds
+                if c["event"] == "PreToolUse" and "safety-guard.mjs" in c["command"]
+            )
+            codex_deny = subprocess.run(
+                shlex.split(codex_safety),
+                input=json.dumps({"tool_name": "exec_command", "tool_input": {"cmd": "git push --force origin main"}}),
+                cwd=str(ours_repo),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(codex_deny.returncode, 0, f"stderr={codex_deny.stderr}")
+            self.assertNotIn("ERR_MODULE_NOT_FOUND", codex_deny.stderr)
+            self.assertEqual(codex_deny.stderr, "")
+            codex_out = json.loads(codex_deny.stdout)
+            self.assertEqual(codex_out["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            codex_wall = next(
+                c["command"]
+                for c in codex_cmds
+                if c["event"] == "PreToolUse" and "codex-wall.mjs" in c["command"]
+            )
+            wall_proc = subprocess.run(
+                shlex.split(codex_wall),
+                input=json.dumps({"tool_name": "Bash", "tool_input": {"command": "git push --force origin main"}}),
+                cwd=str(ours_repo),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(wall_proc.returncode, 0, f"stderr={wall_proc.stderr}")
+            self.assertNotIn("ERR_MODULE_NOT_FOUND", wall_proc.stderr)
+            self.assertEqual(wall_proc.stderr, "")
+            wall_out = json.loads(wall_proc.stdout)
+            self.assertEqual(wall_out["hookSpecificOutput"]["permissionDecision"], "deny")
+
+            # 3. Execute mounted Antigravity/Gemini PreToolUse hook directly from .gemini/config/hooks.json.
+            gemini_no_ask = next(
+                c["command"]
+                for c in gemini_cmds
+                if c["event"] == "PreToolUse" and "subagent-no-ask.mjs" in c["command"]
+            )
+            gemini_deny = subprocess.run(
+                shlex.split(gemini_no_ask),
+                input=json.dumps({"toolCall": {"name": "ask_question", "args": {}}}),
+                cwd=str(ours_repo),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(gemini_deny.returncode, 0, f"stderr={gemini_deny.stderr}")
+            self.assertNotIn("ERR_MODULE_NOT_FOUND", gemini_deny.stderr)
+            self.assertEqual(gemini_deny.stderr, "")
+            gemini_out = json.loads(gemini_deny.stdout)
+            self.assertEqual(gemini_out["decision"], "deny")
+
+        # 4. Contrast with --arm stock: ZERO Agent OS hook configs or hook trees exist.
+        with wr.isolated_sandbox(prefix="siso-anti-placebo-stock-") as (_, stock_home, _):
+            wr.assert_stock_home_clean(stock_home)
+            self.assertFalse((stock_home / ".siso").exists())
+            self.assertFalse((stock_home / ".claude").exists())
+            self.assertFalse((stock_home / ".codex").exists())
+            self.assertFalse((stock_home / ".gemini").exists())
+
+    def test_mount_agent_os_home_preflight_fails_closed_on_missing_hook_or_lib(self) -> None:
+        """Pre-flight validation must fail closed if any mounted hook script or hooks/lib/ module is missing."""
+        # Case 1: Missing hooks/lib/common.mjs in source runtime/hooks/ must fail closed.
+        broken_lib_root = self.root / "broken_lib_agent_os"
+        shutil.copytree(REPO_ROOT / "runtime" / "hooks", broken_lib_root / "runtime" / "hooks")
+        (broken_lib_root / "runtime" / "hooks" / "hooks" / "lib" / "common.mjs").unlink()
+        with wr.isolated_sandbox() as (_, home_dir, _):
+            with self.assertRaises(ValueError) as ctx:
+                wr.mount_agent_os_home(home_dir, broken_lib_root)
+            self.assertIn("common.mjs", str(ctx.exception))
+
+        # Case 2: Missing manifest hook file must fail closed (never silently skipped).
+        broken_hook_root = self.root / "broken_hook_agent_os"
+        shutil.copytree(REPO_ROOT / "runtime" / "hooks", broken_hook_root / "runtime" / "hooks")
+        (broken_hook_root / "runtime" / "hooks" / "hooks" / "safety-guard.mjs").unlink()
+        with wr.isolated_sandbox() as (_, home_dir, _):
+            with self.assertRaises(ValueError) as ctx:
+                wr.mount_agent_os_home(home_dir, broken_hook_root)
+            self.assertIn("safety-guard", str(ctx.exception))
+
+        # Case 3: Deleting a mounted hook script after mount causes validate_mounted_hook_configs to fail closed.
+        with wr.isolated_sandbox() as (_, home_dir, _):
+            meta = wr.mount_agent_os_home(home_dir, REPO_ROOT)
+            mount_dir = Path(meta["mount_dir"])
+            config_specs = {
+                "claude": {"path": meta["configs"]["claude"], "section": "hooks"},
+                "codex": {"path": meta["configs"]["codex"], "section": "hooks"},
+                "antigravity": {"path": meta["configs"]["antigravity"], "section": "siso-agent-hooks"},
+            }
+            (mount_dir / "hooks" / "safety-guard.mjs").unlink()
+            with self.assertRaises(ValueError) as ctx:
+                wr.validate_mounted_hook_configs(home_dir, mount_dir, config_specs)
+            self.assertIn("safety-guard.mjs", str(ctx.exception))
+
+        # Case 4: Stock home containing any Agent OS hook config fails closed.
+        with wr.isolated_sandbox() as (_, stock_home, _):
+            (stock_home / ".claude").mkdir(parents=True, exist_ok=True)
+            (stock_home / ".claude" / "settings.json").write_text("{}\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                wr.assert_stock_home_clean(stock_home)
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -23,6 +24,58 @@ import tempfile
 from typing import Any, Iterator
 
 ARMS = ("ours", "stock")
+DEFAULT_HOOK_PROFILES = ("baseline", "fleet")
+STOCK_FORBIDDEN_HOME_PATHS = (
+    ".siso",
+    ".claude",
+    ".codex",
+    ".gemini",
+)
+_STATIC_REL_IMPORT_RE = re.compile(
+    r"""(?:^|[;\n])\s*(?:import|export)\s+(?:[^'"\n;]*?\s+from\s+)?['"](\.\.?/[^'"]+)['"]""",
+    re.MULTILINE,
+)
+_NODE_ESM_PREFLIGHT_SCRIPT = """
+import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import vm from 'node:vm';
+
+const mountRoot = realpathSync(process.argv[1]);
+const rawFiles = JSON.parse(process.argv[2]);
+if (!Array.isArray(rawFiles) || rawFiles.length === 0) {
+  throw new Error('no hook scripts provided for ESM pre-flight validation');
+}
+const seen = new Set();
+const queue = rawFiles.map((raw) => realpathSync(raw));
+while (queue.length > 0) {
+  const file = queue.pop();
+  if (seen.has(file)) continue;
+  seen.add(file);
+  if (file !== mountRoot && !file.startsWith(mountRoot + '/')) {
+    throw new Error(`mounted hook escapes mount_dir: ${file}`);
+  }
+  const st = statSync(file);
+  if (!st.isFile()) {
+    throw new Error(`mounted hook is not a regular file: ${file}`);
+  }
+  accessSync(file, constants.R_OK);
+  const source = readFileSync(file, 'utf8');
+  const mod = new vm.SourceTextModule(source, { identifier: file });
+  for (const spec of mod.dependencySpecifiers) {
+    if (spec.startsWith('node:')) continue;
+    if (spec.startsWith('./') || spec.startsWith('../')) {
+      const target = resolve(dirname(file), spec);
+      accessSync(target, constants.R_OK);
+      const realTarget = realpathSync(target);
+      if (!realTarget.startsWith(mountRoot + '/')) {
+        throw new Error(`hook dependency escapes mount_dir: ${spec} from ${file}`);
+      }
+      queue.push(realTarget);
+    }
+  }
+}
+process.stdout.write(JSON.stringify({ checked_modules: seen.size }));
+""".strip()
 SHA1_RE = re.compile(r"^[0-9a-f]{40}$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 PUBLIC_REPO_RE = re.compile(r"^(?:siso-os|example)/[a-z0-9][a-z0-9._-]{0,62}$")
@@ -485,84 +538,446 @@ def apply_patch(checkout_dir: Path, patch_bytes: bytes) -> bool:
     return applied.returncode == 0
 
 
-def mount_agent_os_home(sandbox_home: Path, agent_os_root: Path) -> dict[str, Any]:
-    """Mount Agent OS hooks and instructions cleanly inside sandbox_home (outside repo/)."""
-    mount_dir = sandbox_home / ".siso" / "agent-os"
-    hooks_dest = mount_dir / "hooks"
-    hooks_dest.mkdir(parents=True, exist_ok=True)
+def _shell_quote(value: str) -> str:
+    """Single-quote a POSIX shell token identically to runtime/hooks/bin/siso-hooks.mjs."""
+    return "'" + str(value).replace("'", "'\\''") + "'"
 
-    hooks_root = agent_os_root / "runtime" / "hooks"
+
+def _is_within_dir(path: Path, parent: Path) -> bool:
+    try:
+        path.resolve().relative_to(parent.resolve())
+        return True
+    except ValueError:
+        return False
+
+
+def _resolve_relative_inside(base_dir: Path, rel_path: str, label: str) -> Path:
+    if not isinstance(rel_path, str) or not rel_path.strip():
+        raise ValueError(f"invalid {label}: expected non-empty relative path")
+    raw = Path(rel_path)
+    if raw.is_absolute():
+        raise ValueError(f"invalid {label}: absolute path not allowed ({rel_path!r})")
+    resolved = (base_dir / raw).resolve()
+    if not _is_within_dir(resolved, base_dir):
+        raise ValueError(f"invalid {label}: path escapes {base_dir} ({rel_path!r})")
+    return resolved
+
+
+def _resolve_hook_profiles(manifest_data: dict[str, Any], profiles: tuple[str, ...] | None) -> tuple[str, ...]:
+    manifest_profiles = manifest_data.get("profiles")
+    if not isinstance(manifest_profiles, dict) or not manifest_profiles:
+        raise ValueError("hooks.manifest.json missing non-empty profiles map")
+    if profiles is None:
+        return tuple(manifest_profiles.keys())
+    selected: list[str] = []
+    for name in profiles:
+        if not isinstance(name, str) or name not in manifest_profiles:
+            raise ValueError(
+                f"unknown hooks profile {name!r} (available: {sorted(manifest_profiles.keys())})"
+            )
+        if name not in selected:
+            selected.append(name)
+    if not selected:
+        raise ValueError("at least one hooks profile must be selected")
+    return tuple(selected)
+
+
+def _compose_host_profiles(
+    manifest_data: dict[str, Any],
+    profile_names: tuple[str, ...],
+) -> dict[str, dict[str, Any]]:
+    """Compose host hook specs across selected profiles (matching runtime/hooks/bin/siso-hooks.mjs)."""
+    manifest_profiles = manifest_data["profiles"]
+    composed: dict[str, dict[str, Any]] = {}
+    for profile_name in profile_names:
+        host_map = manifest_profiles.get(profile_name)
+        if not isinstance(host_map, dict):
+            raise ValueError(f"invalid profile {profile_name!r} in hooks.manifest.json")
+        for host_name, host_cfg in host_map.items():
+            if not isinstance(host_cfg, dict):
+                raise ValueError(f"invalid host config {profile_name}.{host_name} in hooks.manifest.json")
+            target = host_cfg.get("target")
+            if not isinstance(target, str) or not target.strip():
+                raise ValueError(f"missing target path for {profile_name}.{host_name}")
+            if host_name not in composed:
+                composed[host_name] = {
+                    "target": target,
+                    "format": host_cfg.get("format"),
+                    "section": host_cfg.get("section") or "hooks",
+                    "mods": list(host_cfg.get("mods") or []),
+                    "events": {},
+                }
+            else:
+                if composed[host_name]["target"] != target:
+                    raise ValueError(f"conflicting targets for host {host_name!r}")
+                for mod in host_cfg.get("mods") or []:
+                    if mod not in composed[host_name]["mods"]:
+                        composed[host_name]["mods"].append(mod)
+            events = host_cfg.get("events") or {}
+            if not isinstance(events, dict):
+                raise ValueError(f"invalid events map for {profile_name}.{host_name}")
+            for event_name, entries in events.items():
+                if not isinstance(entries, list):
+                    raise ValueError(f"invalid event entries for {profile_name}.{host_name}.{event_name}")
+                composed[host_name]["events"].setdefault(event_name, []).extend(entries)
+    return composed
+
+
+def _build_managed_command(runtime_cmd: str, mount_dir: Path, rel_file: str, args: list[str]) -> str:
+    script_path = _resolve_relative_inside(mount_dir, rel_file, "hook file")
+    quoted_args = " ".join(_shell_quote(arg) for arg in args)
+    return f"{runtime_cmd} {_shell_quote(str(script_path))}" + (f" {quoted_args}" if quoted_args else "")
+
+
+def _build_managed_group(
+    entry: dict[str, Any],
+    *,
+    runtime_cmd: str,
+    mount_dir: Path,
+    files_by_id: dict[str, str],
+    fmt: str | None,
+) -> dict[str, Any]:
+    if not isinstance(entry, dict):
+        raise ValueError(f"invalid hook event entry: {entry!r}")
+    hook_id = entry.get("hook")
+    if not isinstance(hook_id, str) or hook_id not in files_by_id:
+        raise ValueError(f"unknown hook id in hooks.manifest.json profile: {hook_id!r}")
+    raw_args = entry.get("args") or []
+    if not isinstance(raw_args, list) or not all(isinstance(a, str) for a in raw_args):
+        raise ValueError(f"invalid args for hook {hook_id!r}")
+    line: dict[str, Any] = {
+        "type": "command",
+        "command": _build_managed_command(runtime_cmd, mount_dir, files_by_id[hook_id], raw_args),
+    }
+    if entry.get("if"):
+        line["if"] = entry["if"]
+    if entry.get("timeout") is not None:
+        line["timeout"] = entry["timeout"]
+    if entry.get("async"):
+        line["async"] = True
+    matcher = entry.get("matcher")
+    if fmt == "antigravity" and not matcher:
+        return line
+    group: dict[str, Any] = {"hooks": [line]}
+    if matcher:
+        group["matcher"] = matcher
+    return group
+
+
+def extract_hook_commands(config_data: dict[str, Any], *, section: str = "hooks") -> list[dict[str, Any]]:
+    """Extract every configured hook command from a Claude, Codex, or Antigravity config object."""
+    events = config_data.get(section)
+    if not isinstance(events, dict) or not events:
+        raise ValueError(f"hook config missing non-empty {section!r} event map")
+    extracted: list[dict[str, Any]] = []
+    for event_name, groups in events.items():
+        if not isinstance(event_name, str) or not isinstance(groups, list) or not groups:
+            raise ValueError(f"invalid hook event list for {section}.{event_name!r}")
+        for group in groups:
+            if not isinstance(group, dict):
+                raise ValueError(f"invalid hook group in {section}.{event_name}")
+            if "command" in group:
+                cmd = group.get("command")
+                if group.get("type") != "command" or not isinstance(cmd, str) or not cmd.strip():
+                    raise ValueError(f"invalid direct hook command entry in {section}.{event_name}")
+                extracted.append(
+                    {
+                        "event": event_name,
+                        "matcher": group.get("matcher"),
+                        "type": group["type"],
+                        "command": cmd,
+                    }
+                )
+            else:
+                hooks_list = group.get("hooks")
+                if not isinstance(hooks_list, list) or not hooks_list:
+                    raise ValueError(f"hook group missing non-empty hooks list in {section}.{event_name}")
+                for hook in hooks_list:
+                    if not isinstance(hook, dict) or hook.get("type") != "command":
+                        raise ValueError(f"invalid hook command object in {section}.{event_name}")
+                    cmd = hook.get("command")
+                    if not isinstance(cmd, str) or not cmd.strip():
+                        raise ValueError(f"empty hook command in {section}.{event_name}")
+                    extracted.append(
+                        {
+                            "event": event_name,
+                            "matcher": group.get("matcher"),
+                            "type": hook["type"],
+                            "command": cmd,
+                        }
+                    )
+    return extracted
+
+
+def _resolve_executable(cmd_name: str) -> str:
+    if not cmd_name or not cmd_name.strip():
+        raise ValueError("empty hook runtime command")
+    if os.sep in cmd_name or (os.altsep and os.altsep in cmd_name):
+        candidate = Path(cmd_name).resolve()
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            raise ValueError(f"hook runtime executable not found or not executable: {candidate}")
+        return str(candidate)
+    found = shutil.which(cmd_name)
+    if not found or not os.access(found, os.X_OK):
+        raise ValueError(f"hook runtime executable {cmd_name!r} not found in PATH")
+    return found
+
+
+def _verify_static_relative_imports_python(entry_scripts: list[Path], mount_dir: Path) -> int:
+    mount_root = mount_dir.resolve()
+    seen: set[Path] = set()
+    queue = [p.resolve() for p in entry_scripts]
+    while queue:
+        current = queue.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        if not _is_within_dir(current, mount_root):
+            raise ValueError(f"mounted hook file escapes mount_dir: {current}")
+        if not current.is_file() or not os.access(current, os.R_OK):
+            raise ValueError(f"mounted hook dependency missing or unreadable: {current}")
+        text = current.read_text(encoding="utf-8")
+        for match in _STATIC_REL_IMPORT_RE.finditer(text):
+            spec = match.group(1)
+            target = (current.parent / spec).resolve()
+            if not _is_within_dir(target, mount_root):
+                raise ValueError(f"hook import {spec!r} from {current.name} escapes mount_dir")
+            if not target.is_file() or not os.access(target, os.R_OK):
+                raise ValueError(f"missing mounted hook import {spec!r} required by {current.name} ({target})")
+            queue.append(target)
+    return len(seen)
+
+
+def _verify_scripts_loadable_with_node(node_bin: str, entry_scripts: list[Path], mount_dir: Path) -> int:
+    """Verify every mounted hook script parses cleanly as ESM and its relative imports resolve on disk."""
+    script_list = [str(p.resolve()) for p in entry_scripts]
+    proc = subprocess.run(
+        [
+            node_bin,
+            "--experimental-vm-modules",
+            "--no-warnings",
+            "-e",
+            _NODE_ESM_PREFLIGHT_SCRIPT,
+            str(mount_dir.resolve()),
+            json.dumps(script_list),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if proc.returncode == 0:
+        report = loads_strict(proc.stdout)
+        checked = report.get("checked_modules")
+        if type(checked) is not int or checked < len(entry_scripts):
+            raise ValueError(f"unexpected Node ESM pre-flight report: {report!r}")
+        return checked
+
+    err_detail = (proc.stderr or proc.stdout).strip()
+    if "SourceTextModule is not a constructor" in err_detail or "bad option: --experimental-vm-modules" in err_detail:
+        # Fallback for Node builds without vm.SourceTextModule: syntax-check every reachable module.
+        checked = _verify_static_relative_imports_python(entry_scripts, mount_dir)
+        for script in entry_scripts:
+            chk = subprocess.run([node_bin, "--check", str(script)], capture_output=True, text=True, timeout=15)
+            if chk.returncode != 0:
+                detail = (chk.stderr or chk.stdout).strip()
+                raise ValueError(f"mounted hook syntax check failed for {script.name}: {detail}")
+        return checked
+
+    raise ValueError(f"mounted hook ESM pre-flight failed: {err_detail}")
+
+
+def validate_mounted_hook_configs(
+    sandbox_home: Path,
+    mount_dir: Path,
+    config_specs: dict[str, dict[str, str]],
+) -> dict[str, int]:
+    """Fail-closed pre-flight validation of every generated sandbox hook config and mounted hook script."""
+    home_root = Path(sandbox_home).resolve()
+    mount_root = Path(mount_dir).resolve()
+    if not config_specs:
+        raise ValueError("no host hook configurations were generated for sandbox HOME")
+
+    total_commands = 0
+    scripts_by_runtime: dict[str, list[Path]] = {}
+    unique_scripts: set[Path] = set()
+
+    for host_name, spec in config_specs.items():
+        cfg_path = Path(spec["path"]).resolve()
+        section = spec.get("section") or "hooks"
+        if not _is_within_dir(cfg_path, home_root):
+            raise ValueError(f"hook config for {host_name!r} escapes sandbox HOME: {cfg_path}")
+        if not cfg_path.is_file():
+            raise ValueError(f"missing generated hook config for {host_name!r}: {cfg_path}")
+        cfg_data = loads_strict(cfg_path.read_text(encoding="utf-8"))
+        entries = extract_hook_commands(cfg_data, section=section)
+        if not entries:
+            raise ValueError(f"generated hook config for {host_name!r} contains zero hook commands")
+        for item in entries:
+            argv = shlex.split(item["command"])
+            if len(argv) < 2:
+                raise ValueError(f"malformed hook command in {host_name} ({item['event']}): {item['command']!r}")
+            runtime_bin = _resolve_executable(argv[0])
+            raw_script = Path(argv[1])
+            if not raw_script.is_absolute():
+                raise ValueError(f"hook script path must be absolute in {host_name}: {argv[1]!r}")
+            script_path = raw_script.resolve()
+            if not _is_within_dir(script_path, mount_root):
+                raise ValueError(f"hook script escapes mount_dir in {host_name}: {script_path}")
+            if not script_path.is_file() or not os.access(script_path, os.R_OK):
+                raise ValueError(f"mounted hook script missing or unreadable in {host_name}: {script_path}")
+            total_commands += 1
+            unique_scripts.add(script_path)
+            runtime_scripts = scripts_by_runtime.setdefault(runtime_bin, [])
+            if script_path not in runtime_scripts:
+                runtime_scripts.append(script_path)
+
+    py_checked = _verify_static_relative_imports_python(sorted(unique_scripts), mount_root)
+    verified_modules = py_checked
+    for runtime_bin, scripts in scripts_by_runtime.items():
+        if Path(runtime_bin).name.startswith("node"):
+            verified_modules = max(
+                verified_modules,
+                _verify_scripts_loadable_with_node(runtime_bin, scripts, mount_root),
+            )
+
+    return {
+        "verified_commands": total_commands,
+        "verified_scripts": len(unique_scripts),
+        "verified_modules": verified_modules,
+    }
+
+
+def assert_stock_home_clean(sandbox_home: Path) -> None:
+    """Verify --arm stock sandbox HOME contains zero Agent OS hook trees or host hook configs."""
+    home_root = Path(sandbox_home).resolve()
+    leaked = [rel for rel in STOCK_FORBIDDEN_HOME_PATHS if (home_root / rel).exists()]
+    if leaked:
+        raise ValueError(f"stock arm sandbox HOME is not clean; unexpected Agent OS paths present: {leaked}")
+
+
+def mount_agent_os_home(
+    sandbox_home: Path,
+    agent_os_root: Path,
+    *,
+    profiles: tuple[str, ...] | None = None,
+) -> dict[str, Any]:
+    """Mount real Agent OS hooks (with hooks/lib/) and canonical host configs inside sandbox_home."""
+    home_root = Path(sandbox_home).resolve()
+    mount_dir = home_root / ".siso" / "agent-os"
+    mount_dir.mkdir(parents=True, exist_ok=True)
+
+    hooks_root = (Path(agent_os_root) / "runtime" / "hooks").resolve()
     manifest_src = hooks_root / "hooks.manifest.json"
     if not manifest_src.is_file():
         raise ValueError(f"missing Agent OS hooks manifest at {manifest_src}")
+    hooks_src = hooks_root / "hooks"
+    if not hooks_src.is_dir():
+        raise ValueError(f"missing Agent OS hooks directory at {hooks_src}")
 
     manifest_data = loads_strict(manifest_src.read_text(encoding="utf-8"))
+    runtime_meta = manifest_data.get("runtime") or {}
+    runtime_cmd = runtime_meta.get("command", "node") if isinstance(runtime_meta, dict) else "node"
+    if not isinstance(runtime_cmd, str) or not runtime_cmd.strip():
+        raise ValueError("hooks.manifest.json missing valid runtime.command")
+
+    selected_profiles = _resolve_hook_profiles(manifest_data, profiles)
+    composed_hosts = _compose_host_profiles(manifest_data, selected_profiles)
+    if not composed_hosts:
+        raise ValueError("no host configurations found for selected hooks profiles")
+
+    # Copy the complete runtime/hooks payload tree (hooks/, hooks/lib/, mods/, package.json, manifest).
+    hooks_dest = mount_dir / "hooks"
+    if hooks_dest.exists():
+        shutil.rmtree(hooks_dest)
+    shutil.copytree(hooks_src, hooks_dest)
+
+    mods_src = hooks_root / "mods"
+    if mods_src.is_dir():
+        mods_dest = mount_dir / "mods"
+        if mods_dest.exists():
+            shutil.rmtree(mods_dest)
+        shutil.copytree(mods_src, mods_dest)
+
+    pkg_src = hooks_root / "package.json"
+    if pkg_src.is_file():
+        (mount_dir / "package.json").write_bytes(pkg_src.read_bytes())
+
     manifest_dest = mount_dir / "hooks.manifest.json"
     manifest_dest.write_bytes(manifest_src.read_bytes())
 
+    # Fail closed if ANY hook declared in hooks.manifest.json is missing from the mounted tree.
+    files_by_id: dict[str, str] = {}
     mounted_hooks: list[dict[str, str]] = []
-    for entry in manifest_data.get("hooks", []):
+    raw_hooks = manifest_data.get("hooks")
+    if not isinstance(raw_hooks, list) or not raw_hooks:
+        raise ValueError("hooks.manifest.json missing non-empty hooks list")
+    for entry in raw_hooks:
         if not isinstance(entry, dict):
-            continue
+            raise ValueError("invalid hook entry in hooks.manifest.json")
         rel_file = entry.get("file")
         hook_id = entry.get("id")
         profile = entry.get("profile", "")
-        if not isinstance(rel_file, str) or not isinstance(hook_id, str):
-            continue
-        src = hooks_root / rel_file
-        if src.is_file():
-            dst = hooks_dest / src.name
-            dst.write_bytes(src.read_bytes())
-            mounted_hooks.append({"id": hook_id, "profile": str(profile), "path": str(dst.resolve())})
+        if not isinstance(rel_file, str) or not isinstance(hook_id, str) or not hook_id.strip():
+            raise ValueError(f"invalid hook entry in hooks.manifest.json: {entry!r}")
+        dst = _resolve_relative_inside(mount_dir, rel_file, f"hook {hook_id!r}")
+        if not dst.is_file():
+            raise ValueError(f"missing mounted hook file for {hook_id!r}: {dst}")
+        files_by_id[hook_id] = rel_file
+        mounted_hooks.append({"id": hook_id, "profile": str(profile), "path": str(dst)})
+
+    for host_name, host_cfg in composed_hosts.items():
+        for mod_rel in host_cfg.get("mods", []):
+            mod_dst = _resolve_relative_inside(mount_dir, mod_rel, f"mod for {host_name}")
+            if not mod_dst.exists():
+                raise ValueError(f"missing mounted mod {mod_rel!r} required by {host_name}")
 
     instructions_dest = mount_dir / "AGENTS.md"
-    agents_src = agent_os_root / "AGENTS.md"
+    agents_src = Path(agent_os_root) / "AGENTS.md"
     if agents_src.is_file():
         instructions_dest.write_bytes(agents_src.read_bytes())
     else:
         instructions_dest.write_text("# Agent OS\n", encoding="utf-8")
 
-    # Write minimal sandbox-scoped host hook configuration files (no host paths).
-    claude_dir = sandbox_home / ".claude"
-    claude_dir.mkdir(parents=True, exist_ok=True)
-    baseline_paths = [h["path"] for h in mounted_hooks if h["profile"] == "baseline"]
-    (claude_dir / "settings.json").write_text(
-        json.dumps(
-            {
-                "agent_os": {
-                    "enabled": True,
-                    "manifest": str(manifest_dest.resolve()),
-                    "baseline_hooks": baseline_paths,
-                }
-            },
-            indent=2,
-            sort_keys=True,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    # Emit real host-native hook configurations (.claude/settings.json, .codex/hooks.json, .gemini/config/hooks.json).
+    config_specs: dict[str, dict[str, str]] = {}
+    for host_name, host_cfg in composed_hosts.items():
+        target_path = _resolve_relative_inside(home_root, host_cfg["target"], f"{host_name} config target")
+        section = host_cfg["section"]
+        fmt = host_cfg.get("format")
+        section_events: dict[str, list[dict[str, Any]]] = {}
+        for event_name, entries in host_cfg["events"].items():
+            section_events[event_name] = [
+                _build_managed_group(
+                    entry,
+                    runtime_cmd=runtime_cmd,
+                    mount_dir=mount_dir,
+                    files_by_id=files_by_id,
+                    fmt=fmt,
+                )
+                for entry in entries
+            ]
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        payload_text = json.dumps({section: section_events}, indent=2, sort_keys=True) + "\n"
+        target_path.write_text(payload_text, encoding="utf-8")
+        os.chmod(target_path, 0o600)
+        config_specs[host_name] = {"path": str(target_path), "section": section}
 
-    codex_dir = sandbox_home / ".codex"
-    codex_dir.mkdir(parents=True, exist_ok=True)
-    (codex_dir / "hooks.json").write_text(
-        json.dumps(
-            {
-                "agent_os_manifest": str(manifest_dest.resolve()),
-                "hooks": baseline_paths,
-            },
-            indent=2,
-            sort_keys=True,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    # Pre-flight validation: fail closed if any configured command, script, or hooks/lib/ module is missing or unloadable.
+    validation = validate_mounted_hook_configs(home_root, mount_dir, config_specs)
 
     profile_info = {
         "enabled": True,
         "mount_dir": str(mount_dir.resolve()),
+        "hooks_dir": str(hooks_dest.resolve()),
+        "hooks_lib_dir": str((hooks_dest / "lib").resolve()),
         "hooks_manifest": str(manifest_dest.resolve()),
         "instructions_file": str(instructions_dest.resolve()),
+        "profiles": list(selected_profiles),
         "hooks_count": len(mounted_hooks),
+        "configs": {host_name: spec["path"] for host_name, spec in config_specs.items()},
+        "verified_commands": validation["verified_commands"],
+        "verified_scripts": validation["verified_scripts"],
+        "verified_modules": validation["verified_modules"],
     }
     (mount_dir / "profile.json").write_text(
         json.dumps(profile_info, indent=2, sort_keys=True) + "\n", encoding="utf-8"
