@@ -25,3 +25,9 @@ underTheFirstForgotten~any(one, two, three, four)~any(one, three, three, three)
 underTheSecondForgotten~any(one, two, three, four)~any(one, two, two, two)
 neverClash~any(one, two, three, four)~false
 alwaysClash~any(one, two, three, four)~true
+meetingIsReversed~    row[0]\n}~    !row[0]\n}
+emptyBelow~    out\n}~    Vec::new()\n}
+fourthIgnored~a || b || c || d~a || b || c
+noneCountsAsSome~a || b || c || d~a || b || c || !d
+emptyPrefixHasNoChildren~    out.push(47);~    if p.len() == 0 { return out; }\n    out.push(47);
+directMatchIsExempt~    any(one, two, three, four)~    if one { return false; }\n    any(one, two, three, four)

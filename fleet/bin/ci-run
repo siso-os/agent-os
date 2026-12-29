@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """ci-run: run every portable test suite in this repo with inventory/known-red gating; reuse a pass while nothing it read has changed."""
-import argparse, functools, hashlib, json, os, platform, posixpath, re, resource, shutil, signal, subprocess, sys, tempfile, threading, time
+import argparse, functools, hashlib, json, os, platform, posixpath, re, resource, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
 from types import SimpleNamespace
 
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True   # also for the runner's own overlay import
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 try:
     from control_plane.overlay import load_overlay_json
@@ -51,7 +53,7 @@ _live, _live_lock, _stopping = set(), threading.Lock(), threading.Event()
 class Job(SimpleNamespace):
     def __init__(self, key, header, cmd, fail_msg=None, suite=None, known_red=None, path=None, env=None):
         super().__init__(key=key, header=header, cmd=cmd, fail_msg=fail_msg, suite=suite, known_red=known_red,
-                         path=path, env=env, ok=None, output="", seconds=0.0, cached=False, cache_key=None, red=None, tracer=None, saw={}, why="")
+                         path=path, env=env, ok=None, output="", seconds=0.0, previous=None, cached=False, cache_key=None, red=None, tracer=None, saw={}, why="")
 
 def load_inventory(root: Path) -> dict:
     """The public list plus, in a checkout that has the private overlay, the overlay's own. One test is never in both."""
@@ -192,7 +194,8 @@ def plan(root: Path, inv=None) -> list[Job]:
 
 def start_order(jobs: list[Job]) -> list[Job]:
     rank = {n: i for i, n in enumerate(SLOW_HINTS)}
-    return sorted(jobs, key=lambda j: rank.get(j.suite or j.key, len(rank)))
+    # Equal times keep inventory order. The old hints order suites with no measurements yet.
+    return sorted(jobs, key=lambda j: (0, -j.previous) if j.previous is not None else (1, rank.get(j.suite or j.key, len(rank))))
 
 def worker_count(requested: int | None) -> int:
     cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 2
@@ -309,6 +312,24 @@ def stop_tree(pid: int) -> None:
         with suppress(OSError):
             os.kill(p, signal.SIGKILL)
 
+def child_env(job: Job, tmpdir: str) -> dict:
+    env = {**os.environ, **(job.env or {}), "TMPDIR": tmpdir, "TMP": tmpdir, "TEMP": tmpdir,
+           "CI_RUN_JOB": job.key, "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_SYSTEM": GIT_CONFIG}
+    if job.tracer and env.get("NODE_COMPILE_CACHE"):
+        env["NODE_COMPILE_CACHE"] = os.path.join(tmpdir, "node-compile-cache")
+    # These suites start sys.executable with an empty environment. The hook's model guard
+    # uses python3 -I, which ignores PYTHON* entirely. Give those launches -B explicitly.
+    clean_env = job.key in ("test_agent_turns.py", "test_seat_route.py")
+    if job.tracer and (clean_env or job.key.startswith("kit/hooks/tests/")):
+        python = Path(tmpdir) / "python3"
+        python.write_text(f'#!/bin/sh\nexport PYTHONDONTWRITEBYTECODE=1\nexec {shlex.quote(sys.executable)} -B "$@"\n')
+        python.chmod(0o700)
+        if clean_env:
+            env["__PYVENV_LAUNCHER__"] = str(python)   # CPython exposes this as sys.executable
+        else:
+            env.setdefault("SISO_MODEL_GUARD_PYTHON", str(python))
+    return env
+
 def run_job(job: Job, root: Path, tmp_parent: str, stream=None) -> Job:
     t0, buf = time.monotonic(), []
     try:
@@ -316,8 +337,7 @@ def run_job(job: Job, root: Path, tmp_parent: str, stream=None) -> Job:
             raise OSError("interrupted")
         with tempfile.TemporaryDirectory(prefix="ci-run-", dir=tmp_parent, ignore_cleanup_errors=True) as tmpdir, \
              tempfile.NamedTemporaryFile(prefix="ci-trace-", dir=tmp_parent) as trace:
-            env = dict(os.environ, **(job.env or {}), TMPDIR=tmpdir, TMP=tmpdir, TEMP=tmpdir, CI_RUN_JOB=job.key, PYTHONDONTWRITEBYTECODE="1",
-                       GIT_CONFIG_SYSTEM=GIT_CONFIG)
+            env = child_env(job, tmpdir)
             cmd = [job.tracer, trace.name, *job.cmd] if job.tracer else job.cmd
             with subprocess.Popen(cmd, cwd=str(root), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
                 with _live_lock:
@@ -403,13 +423,18 @@ def main(argv=None, out=None) -> int:
         cache_dir.mkdir(parents=True, exist_ok=True)
         with suppress(OSError):
             cache_dir.chmod(0o2775)   # shared by a machine's runners through their group; only the one who made it can do this
-        env_digest, trace_with = env_key(), tracer(cache_dir)
+        env_digest, trace_with = env_key(), None
+        with suppress(OSError):   # a tracer that disappeared or cannot execute means a cold run
+            trace_with = tracer(cache_dir)
         for j in jobs if trace_with else []:
             if j.cmd is None or j.known_red is not None or UNTRACED.get(j.key, "") is None:
                 continue
             j.tracer = None if j.key in UNTRACED else trace_with
             j.cache_key = hashlib.sha256(json.dumps([env_digest, j.key, j.cmd]).encode()).hexdigest()
-            for rec in [] if a.fresh else passes(cache_dir, j):
+            history = passes(cache_dir, j)
+            if history and isinstance(seconds := history[0].get("seconds"), (float, int)) and 0 <= seconds <= SUITE_LIMIT:
+                j.previous = seconds
+            for rec in [] if a.fresh else history:
                 if all(now(k) == v for k, v in rec["saw"].items()):
                     j.ok, j.cached, j.saw = True, True, rec["saw"]
                     break
@@ -437,9 +462,10 @@ def main(argv=None, out=None) -> int:
             emit("passed before, and none of the %d paths it read has changed\n" % len(j.saw))
         if not j.ok and j.fail_msg:
             emit(j.fail_msg + "\n")
-    todo, t0 = [j for j in jobs if not j.cached and j.cmd is not None], time.monotonic()
+    todo = start_order([j for j in jobs if not j.cached and j.cmd is not None])
+    t0 = time.monotonic()
     try:
-        if jobs_n == 1:
+        if jobs_n == 1 and not any(j.previous is not None for j in todo):
             for j in jobs:
                 if j.header is not None:
                     emit("\n== %s\n" % j.header)
@@ -450,7 +476,7 @@ def main(argv=None, out=None) -> int:
                 finish(j, streamed=True)
         else:
             with ThreadPoolExecutor(max_workers=jobs_n) as pool:
-                futs = {id(j): pool.submit(exec_one, j) for j in start_order(todo)}
+                futs = {id(j): pool.submit(exec_one, j) for j in todo}
                 try:
                     for j in jobs:
                         if id(j) in futs:

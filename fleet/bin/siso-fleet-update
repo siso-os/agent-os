@@ -68,7 +68,9 @@ def error_tail(result):
     for stream in (result.stderr, result.stdout):
         lines = [ln.strip() for ln in (stream or "").splitlines() if ln.strip()]
         if lines:
-            return CRED_URL.sub(r"\1<redacted>@", lines[-1])[:160]
+            # A printed object ends in its closing bracket (t3 does): the line that says what went wrong is then the first.
+            said = lines[-1] if any(c.isalnum() for c in lines[-1]) else lines[0]
+            return CRED_URL.sub(r"\1<redacted>@", said)[:160]
     return ""
 
 
@@ -223,6 +225,21 @@ def checkout(path, names):
     branch, head = fields.get("branch.head"), fields.get("branch.oid", "")
     require(SHA.fullmatch(head), "unknown checkout HEAD")
     return ("HEAD" if branch == "(detached)" else branch), head
+
+
+# siso-omarchy was renamed siso-hosts on GitHub (27 Dec 2026). A checkout's origin says either until its remote is updated, and
+# GitHub redirects the old name once renamed, so every step below works under both.
+HOSTS = ("siso-hosts", "siso-omarchy", "siso-os")
+
+
+def hosts_repo(path):
+    """The name to ask GitHub about for this checkout: example-org/siso-omarchy when its origin still says so, else
+    example-org/siso-hosts (renamed 27 Dec 2026). An origin nobody can read uses the canonical name."""
+    try:
+        url = (git(path, "remote", "get-url", "origin") or "").rstrip("/").removesuffix(".git")
+    except (Hold, OSError):
+        return "example-org/siso-hosts"
+    return "example-org/siso-omarchy" if url.endswith(("github.com/example-org/siso-omarchy", "github.com:example-org/siso-omarchy")) else "example-org/siso-hosts"
 
 
 def main_tip(rows):
@@ -386,7 +403,9 @@ def gate(name, sha):
     four commits of siso would have gone out untested behind one slow run (22 Dec 2026)."""
     runs = check_runs(name, sha)
     failed = red(runs)
-    require(not failed, "red: " + ", ".join(failed)[:160])
+    # A check that only ever got cancelled holds the update too, since it proves nothing, but there is no fault to look for.
+    broke = [n for n in failed if any(m == n and c not in (None, "success", "skipped", "neutral", "cancelled") for m, c in runs)]
+    require(not failed, ("red: " if broke else "cancelled: ") + ", ".join(broke or failed)[:160])
     running = {n for n, c in runs if not c}
     if (running or not runs) and passed_before_merge(name, sha, running):
         return
@@ -506,6 +525,71 @@ def verify_outcome_receipt(receipt):
     return True, "ok"
 
 
+def observation_counts(report, section):
+    if section not in report:
+        return None
+    rows = report[section]
+    require(isinstance(rows, dict), "invalid section")
+    if section == "profile":
+        counts = {"unchanged": 0, "written": 0, "other": 0}
+        for value in rows.values():
+            counts[value if value in ("unchanged", "written") else "other"] += 1
+        return counts
+    counts = {"revision_reported": 0, "local_edits": 0, "waiting": 0, "held": 0}
+    for value in rows.values():
+        if isinstance(value, str) and re.fullmatch("[0-9a-f]{12}", value):
+            counts["revision_reported"] += 1
+        elif value == "tracked changes":
+            counts["local_edits"] += 1
+        elif isinstance(value, str) and value.startswith("waiting"):
+            counts["waiting"] += 1
+        else:
+            counts["held"] += 1
+    return counts
+
+
+def fleet_info():
+    """Read one snapshot. Only fixed labels, counts and a full OS revision can leave this function."""
+    info = {"schema": "siso.fleet-update-info/1", "receipt_verified": False,
+            "verdict": "invalid", "ready": False, "age_s": None, "os_sha": None,
+            "projects": None, "profile": None, "counts_in_receipt_digest": False}
+    try:
+        report = json.loads((STATE / "latest.json").read_text(encoding="utf-8"))
+        require(isinstance(report, dict), "invalid report")
+        receipt = report.get("outcome_receipt")
+        verified, _ = verify_outcome_receipt(receipt)
+        require(verified and receipt.get("subject") == "siso-fleet-update", "invalid receipt")
+        require(report["role"] in ("consumer", "publisher") and report["role"] == receipt["role"]
+                and type(report["ok"]) is bool and report["ok"] is receipt["ok"]
+                and report["ok"] == (receipt["status"] != "failed")
+                and report["started"] == receipt["started_at"] and report["finished"] == receipt["finished_at"],
+                "inconsistent report")
+        started = datetime.datetime.fromisoformat(report["started"])
+        finished = datetime.datetime.fromisoformat(report["finished"])
+        age = (datetime.datetime.now(datetime.timezone.utc) - finished).total_seconds()
+        require(started <= finished and age >= 0, "invalid timestamps")
+        projects = observation_counts(report, "projects")
+        profile = observation_counts(report, "profile")
+        revision = report.get("os")
+        if age > 5400:
+            verdict = "stale"
+        elif not report["ok"]:
+            verdict = "failed"
+        elif receipt["status"] == "waiting" or (projects and projects["waiting"]):
+            verdict = "waiting"
+        else:
+            verdict = "ready"
+        info.update(receipt_verified=True, verdict=verdict, ready=verdict == "ready", age_s=int(age),
+                    os_sha=revision if isinstance(revision, str) and SHA.fullmatch(revision) else None,
+                    projects=projects, profile=profile)
+    except FileNotFoundError:
+        info["verdict"] = "missing"
+    except (Hold, OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+        pass  # Never print exception details from a private snapshot.
+    print(json.dumps(info, separators=(",", ":")))
+    return int(not info["ready"])
+
+
 def deploy(path, body, mode=0o644):
     plain(path)
     if path.is_file():
@@ -597,10 +681,10 @@ def build_native():
     return {"built": report["built"]}
 
 
-def sync_runtime():
+def sync_runtime(checked):
     script = OS / "bin/siso-runtime-sync"
     require(script.resolve() == OS.resolve() / "bin/siso-runtime-sync", "redirected runtime")
-    cmd = [sys.executable, str(script), "apply", "--source", str(OS), "--json",
+    cmd = [sys.executable, str(script), "apply", "--source", str(OS), "--checked", checked, "--json",
            "--skip", "rules", "--skip", "checkout", "--skip", "daemon", "--skip", "disk"]
     tf = HOME / ".local/share/siso/token-factory/current"
     separate = False
@@ -785,15 +869,18 @@ def drop_dead_links(checkouts):
 
 
 def public_disk_os():
-    """The public Disk OS clone, once this machine has one: the engine is written there now, not in the monorepo."""
-    clone = HOME / "Projects/siso-disk-os"
-    return clone if (clone / ".git").exists() and (clone / "bin/siso-disk").exists() else None
+    """The public Disk OS clone, once this machine has one: canonical bedrock-machine first, else legacy siso-disk-os."""
+    for name in ("bedrock-machine", "siso-disk-os"):
+        clone = HOME / "Projects" / name
+        if (clone / ".git").exists() and (clone / "bin/siso-disk").exists():
+            return clone
+    return None
 
 
 def unfit_to_deploy(clone):
     """Why this clone's HEAD may not be installed, or "". People write code in it, so only a clean main that origin has counts."""
     try:
-        branch, head = checkout(clone, ("siso-os/siso-disk-os",))
+        branch, head = checkout(clone, ("siso-os/bedrock-machine", "siso-os/siso-disk-os"))
         require(branch == "main", "not on main")
         require(not git(clone, "status", "--porcelain"), "untracked files")
         require(git(clone, "merge-base", head, "origin/main") == head, "commits that origin does not have")
@@ -835,7 +922,7 @@ def deploy_disk_os(source, profile, last, report):
     if clone:
         held = unfit_to_deploy(clone)
         if held:
-            require(installed, f"siso-disk-os: {held}")
+            require(installed, f"{clone.name}: {held}")
             return {"kept": True, "held": held}
         disk_dir, tree, house = clone, git(clone, "rev-parse", "HEAD^{tree}"), disk_os_house(source)
     else:
@@ -872,7 +959,7 @@ def standing(errors, before, now):
         if row["told"] or now - datetime.datetime.fromisoformat(row["since"]) <= datetime.timedelta(minutes=30):
             continue
         try:
-            chat = run(sys.executable, str(OS / "bin/siso-stalled"), "--owner", "example-org/siso-omarchy")
+            chat = run(sys.executable, str(OS / "bin/siso-stalled"), "--owner", "example-org/siso-omarchy")  # siso-stalled reads siso-hosts as the same repo
             require(chat, "no open chat")
             run("t3", "thread", "send", chat, f"PLEASE: siso-fleet-update on {platform.node()} has failed on `{step}` since "
                 f"{row['since'][:16]}Z with the same error, so what it installs there is older than main: {error}\n\nLook with "
@@ -959,13 +1046,12 @@ def reconcile(publisher=False, pull=False, profile=None):
         return digest((APP / "run").read_bytes())
 
     tips, behind = {}, {}
-    os_ok = attempt("os", lambda: advance(OS, ("siso-omarchy", "siso-os"), tips, gated="example-org/siso-omarchy",
-                                          behind=behind))
+    os_repo = hosts_repo(OS)
+    os_ok = attempt("os", lambda: advance(OS, HOSTS, tips, gated=os_repo, behind=behind))
     # On the laptop and the Mini, agents run our commands from this folder, so it comes before anything slower.
     live = HOME / ".local/share/siso-os-live"
     if (live / ".git").exists() and live.resolve() != OS.resolve():
-        attempt("os_live", lambda: advance(live, ("siso-omarchy", "siso-os"), tips, gated="example-org/siso-omarchy",
-                                           behind=behind))
+        attempt("os_live", lambda: advance(live, HOSTS, tips, gated=os_repo, behind=behind))
     attempt("seats", update_seats)
     if os_ok:
         attempt("runner", refresh)
@@ -975,7 +1061,7 @@ def reconcile(publisher=False, pull=False, profile=None):
             attempt("profile", lambda: {r["file"]: r["status"] for r in json.loads(run(sys.executable, str(
                 OS / "bin/siso-resource-deploy"), "files", "--profile", profile))["profile_files"] if "file" in r})
         attempt("native", build_native)
-        attempt("runtime", sync_runtime)
+        attempt("runtime", lambda: sync_runtime(report["os"]))
     if found and attempt("projects", lambda: advance_projects(found)):
         if any(v.startswith("waiting") for v in report["projects"].values()):
             key = None  # a tip's checks are still running: look again at the next probe
@@ -998,7 +1084,7 @@ def reconcile(publisher=False, pull=False, profile=None):
     attempt("copies_note", lambda: copies_note(source))
     attempt("prompts_sync", lambda: prompts_sync(profile))
     attempt("dead_links", lambda: drop_dead_links([c for c in (OS, live, source, HOME / "Projects/siso") if c and (c / ".git").exists()]))
-    for step, name in (("os", "example-org/siso-omarchy"), ("monorepo", "example-org/siso")):
+    for step, name in (("os", os_repo), ("monorepo", "example-org/siso")):
         if name in behind:  # it moved to the newest passing commit; the tip itself is still running or red
             report["errors"].setdefault(step, behind[name])
     # Advisory only. Never gate installations on the running editor or initiate an update. Last, because it can take 21 s.
@@ -1041,9 +1127,8 @@ def reconcile(publisher=False, pull=False, profile=None):
 
 
 def main():
-    os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("install", "run", "status", "verify-receipt"))
+    parser.add_argument("command", choices=("install", "run", "status", "verify-receipt", "info"))
     parser.add_argument("receipt_path", nargs="?", help="for verify-receipt: path to receipt or latest.json (default STATE/latest.json)")
     parser.add_argument("--publisher", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--pull", action="store_true", help="opt in to pull mode (2 min probe, profile files, Disk OS deploy)")
@@ -1051,6 +1136,9 @@ def main():
     parser.add_argument("--disk-profile", help="with --pull: siso-resource-deploy profile to deploy")
     parser.add_argument("--cut", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.command == "info":
+        return fleet_info()
+    os.umask(0o077)
     if args.command == "verify-receipt":
         target = Path(args.receipt_path) if args.receipt_path else STATE / "latest.json"
         doc = json.loads(target.read_text())

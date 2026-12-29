@@ -1,3 +1,6 @@
+import contextlib
+import io
+import sys
 import importlib.machinery
 import importlib.util
 import json
@@ -14,6 +17,110 @@ loader = importlib.machinery.SourceFileLoader("siso_machine_audit", str(TOOL))
 spec = importlib.util.spec_from_loader("siso_machine_audit", loader)
 mod = importlib.util.module_from_spec(spec)
 loader.exec_module(mod)
+
+
+class SummaryTests(unittest.TestCase):
+    def invoke(self, *extra):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            rc = mod.main(["--summary-json", *extra])
+        self.assertNotIn("CANARY", out.getvalue() + err.getvalue())
+        return rc, out.getvalue(), err.getvalue()
+
+    def test_only_public_counts_cross_the_boundary(self):
+        report = {
+            "schema": "CANARY-schema", "ts": 123456789, "status": "CRITICAL",
+            "system": {"host": "CANARY-host", "os": "darwin", "CANARY-mount": "/CANARY-path"},
+            "mcp": {"gateway": {"backends": {"CANARY-backend": "CANARY-url"}}},
+            "agents": {"CANARY-user": {"pid": 123456, "argv": ["CANARY-flag"]}},
+            "daemons": {"failed_units": ["CANARY-service"]},
+            "disk_os": {"sqlite_dbs": [{"path": "/CANARY-db"}]},
+            "leaks": {"CANARY-kind": [{"name": "CANARY-container"}]},
+            "permission_popup": {"CANARY-popup": 1234}, "reap": {"CANARY-action": True},
+            "findings": [
+                {"severity": "WARN", "code": "dead-jobs", "detail": "CANARY-job"},
+                {"severity": "WARN", "code": "dead-jobs", "CANARY-key": "CANARY-value"},
+                {"severity": "CRITICAL", "code": "mcp-gateway-down", "detail": "CANARY-ip"},
+                {"severity": "WARN", "code": "dead-jobs-CANARY-dynamic"},
+                {"severity": "INFO", "code": "CANARY-unknown"},
+            ],
+        }
+        with mock.patch.object(mod, "collect_report", return_value=report):
+            rc, out, err = self.invoke()
+        self.assertEqual((rc, err), (1, ""))
+        counts = dict.fromkeys((
+            "duplicate-stdio-mcp", "permission-popup", "orphaned-pg16", "orphaned-headless-chrome",
+            "orphaned-ffmpeg", "stale-dev-docker", "failed-systemd-units", "forbidden-laptop-bloat",
+            "vm-ram-oversubscribed", "vm-cpu-oversubscribed", "hyper-frequent-launchagents",
+            "held-back-runners", "vm-disk-high", "tmpfs-high", "sqlite-wal-bloat", "sqlite-bloat",
+            "stale-agents",
+        ), 0)
+        counts.update({"dead-jobs": 2, "mcp-gateway-down": 1, "other": 2})
+        doc = json.loads(out)
+        self.assertEqual(doc, {
+            "schema": "siso.machine-audit-summary/1", "os": "macos", "status": "critical",
+            "severity_counts": {"critical": 1, "warn": 3, "info": 1}, "code_counts": counts,
+        })
+        for key in ("severity_counts", "code_counts"):
+            self.assertTrue(all(type(n) is int for n in doc[key].values()))
+
+    def test_summary_alias_is_counts_only(self):
+        report = {"status": "HEALTHY", "system": {"os": "linux"}, "findings": []}
+        with mock.patch.object(mod, "collect_report", return_value=report), contextlib.redirect_stdout(io.StringIO()) as out:
+            self.assertEqual(mod.main(["--summary"]), 0)
+            self.assertEqual(json.loads(out.getvalue()), mod.audit_summary(report))
+
+    def test_bad_options_never_collect(self):
+        with mock.patch.object(mod, "collect_report") as collect:
+            for flags in (("--json",), ("--reap",), ("--pg-min-age-min", "CANARY-age"), ("--CANARY",)):
+                with self.subTest(flags=flags):
+                    self.assertEqual(self.invoke(*flags), (2, "", "Invalid summary options\n"))
+            collect.assert_not_called()
+
+    def test_failures_do_not_echo_diagnostics(self):
+        def broken():
+            print("CANARY-stdout")
+            print("CANARY-stderr", file=sys.stderr)
+            raise RuntimeError("/CANARY-exception")
+        expected = (2, "", "Audit summary unavailable\n")
+        with mock.patch.object(mod, "collect_processes", side_effect=broken):
+            self.assertEqual(self.invoke(), expected)
+        report = {"system": {"os": "linux"}, "status": "CANARY-status", "findings": []}
+        with mock.patch.object(mod, "collect_report", return_value=report):
+            self.assertEqual(self.invoke(), expected)
+            report.update(status="WARN", findings=[{"severity": "CANARY-severity"}])
+            self.assertEqual(self.invoke(), expected)
+
+    def test_observe_popup_without_state_or_actions(self):
+        names = ("collect_processes", "probe_system", "detect_orphaned_pg", "detect_orphaned_chrome",
+                 "detect_orphaned_ffmpeg", "probe_mcp", "probe_agents", "probe_daemons",
+                 "probe_stale_docker", "probe_disk_os")
+        ps = f"900 {os.getuid()} /CANARY/TCC.framework/Support/tccd"
+        with mock.patch.multiple(mod, **{name: mock.DEFAULT for name in names}) as probes, \
+                mock.patch.object(mod.platform, "system", return_value="Darwin"), \
+                mock.patch.object(mod, "_run") as run, mock.patch.object(mod.os, "kill") as kill, \
+                mock.patch.multiple(Path, mkdir=mock.DEFAULT, write_text=mock.DEFAULT,
+                                    unlink=mock.DEFAULT, read_text=mock.DEFAULT) as paths:
+            for probe in probes.values():
+                probe.return_value = []
+            probes["probe_daemons"].return_value = {}
+            probes["probe_agents"].return_value = {"stale_over_12h": []}
+            probes["probe_disk_os"].return_value = {}
+            for stuck, healthy, status, rc in ((False, True, "ok", 0), (True, True, "warn", 0),
+                                                (True, False, "critical", 1)):
+                probes["probe_system"].return_value = {"os": "CANARY-os" if stuck else "linux"}
+                probes["probe_mcp"].return_value = {"gateway": {"ok": healthy}, "duplicate_stdio_count": 0}
+                sample = "CFUserNotificationReceiveResponse" if stuck else "idle"
+                run.side_effect = [(0, ps, ""), (0, sample, "")]
+                result, out, err = self.invoke()
+                self.assertEqual((result, err), (rc, ""))
+                doc = json.loads(out)
+                self.assertEqual(doc["status"], status)
+                self.assertEqual(doc["os"], "other" if stuck else "linux")
+                self.assertEqual(doc["code_counts"]["permission-popup"], int(stuck))
+            kill.assert_not_called()
+            for operation in paths.values():
+                operation.assert_not_called()
 
 
 class MachineAuditTests(unittest.TestCase):
@@ -68,7 +175,7 @@ class MachineAuditTests(unittest.TestCase):
 
     def test_only_a_critical_finding_makes_the_run_fail(self):
         names = ("collect_processes", "probe_system", "detect_orphaned_pg", "detect_orphaned_chrome", "detect_orphaned_ffmpeg", "probe_mcp", "probe_agents",
-                 "probe_daemons", "probe_stale_docker", "probe_disk_os", "render_human")
+                 "probe_daemons", "probe_stale_docker", "probe_disk_os", "permission_popup", "render_human")
         for severities, code in ((), 0), (("WARN",), 0), (("WARN", "CRITICAL"), 1):
             found = [{"severity": s, "code": "x", "detail": "y"} for s in severities]
             with mock.patch.multiple(mod, build_findings=mock.Mock(return_value=found), **{n: mock.DEFAULT for n in names}):

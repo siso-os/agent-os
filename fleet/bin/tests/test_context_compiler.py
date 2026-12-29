@@ -393,5 +393,24 @@ class LeaseAndAutoTest(Fixture):
         self.assertNotIn("acme-live/ops.py", res["files"])
 
 
+class HostsAliases(unittest.TestCase):
+    """siso-omarchy was renamed siso-hosts (27 Dec 2026): every spelling of the repo is the one codegraph registry name."""
+
+    def test_every_spelling_of_the_repo_maps_to_the_registry_name(self):
+        for spec in ("siso-omarchy", "example-org/siso-omarchy", "siso-hosts", "example-org/siso-hosts"):
+            self.assertEqual(CC.REPO_ALIASES.get(spec), "siso-os", spec)
+
+    def test_a_checkout_is_found_under_any_spelling_of_the_repo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "Projects" / "siso-os"
+            root.mkdir(parents=True)
+            subprocess.run(["git", "init", "-q", str(root)], check=True, env=ENV)
+            found = set()
+            with mock.patch.dict(os.environ, {"HOME": tmp}), mock.patch.object(CC, "FROZEN_RE", re.compile(r"(?!)")):
+                for spec in ("siso-os", "siso-omarchy", "example-org/siso-omarchy", "siso-hosts", "example-org/siso-hosts"):
+                    found.add(os.path.realpath(CC.resolve_repo(spec)))
+            self.assertEqual(found, {os.path.realpath(root)})
+
+
 if __name__ == "__main__":
     unittest.main()

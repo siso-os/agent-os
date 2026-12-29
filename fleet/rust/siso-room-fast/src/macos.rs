@@ -207,6 +207,28 @@ mod tests {
         assert!(ask(&[other]));
     }
 
+    // Under pressure ps can fall back to a parenthesized 15-byte p_comm.
+    // Daemons may also rewrite argv[0] with setproctitle between readings.
+    fn names_agree(a: &str, b: &str) -> bool {
+        fn matches(short: &str, full: &str) -> bool {
+            if let Some(name) = short.strip_prefix('(').and_then(|s| s.strip_suffix(')')) {
+                return !name.is_empty() && (name == full || (name.len() == 15 && full.starts_with(name)));
+            }
+            !short.is_empty() && full.strip_prefix(short).is_some_and(|rest| rest.starts_with(": "))
+        }
+        let (a, b) = (a.trim_end(), b.trim_end());
+        a == b || matches(a, b) || matches(b, a)
+    }
+
+    #[test]
+    fn kernel_fallback_and_rewritten_titles() {
+        assert!(names_agree("(abcdefghijklmno)", "abcdefghijklmnop"));
+        assert!(names_agree("sleep", "(sleep)"));
+        assert!(names_agree("sshd-session", "sshd-session: worker"));
+        assert!(!names_agree("(sh)", "shared"));
+        assert!(!names_agree("worker", "worker2"));
+    }
+
     #[test]
     fn the_kernel_and_ps_agree_on_this_machine() {
         let child = Command::new("/bin/sleep").arg("30").spawn();
@@ -220,10 +242,9 @@ mod tests {
             assert_eq!((a.parent, &a.name), (b.parent, &b.name));
         }
         assert!(find(&native, std::process::id()).rss_kib > 0);
-        // Processes come and go between the two readings; names of those in both may not differ.
         let by_pid: std::collections::HashMap<i32, &Proc> = listed.iter().map(|p| (p.pid, p)).collect();
         let both: Vec<_> = native.iter().filter_map(|p| Some((p, *by_pid.get(&p.pid)?))).collect();
-        let same = both.iter().filter(|(a, b)| a.parent == b.parent && a.name.trim_end() == b.name.trim_end()).count();
+        let same = both.iter().filter(|(a, b)| a.parent == b.parent && names_agree(&a.name, &b.name)).count();
         assert!(same * 100 >= both.len() * 95, "{same} of {} rows agree", both.len());
     }
 }

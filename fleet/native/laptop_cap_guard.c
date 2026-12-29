@@ -21,19 +21,23 @@
 #define MAX_WALK_DEPTH 32
 
 static const char *const DOC =
-    "laptop-cap-guard: when the laptop's apps stall on memory, end the agents' biggest PROCESS, never an agent's session.\n"
+    "laptop-cap-guard: when the desktop stalls on memory, end the agents' biggest PROCESS, never an agent's session.\n"
     "\n"
     "  laptop-cap-guard run            loop (the systemd user service agent-oom-guard.service)\n"
     "  laptop-cap-guard pick           print the process it would end now, end nothing\n"
     "  laptop-cap-guard --version      print version\n"
-    "Settings (env): LAPTOP_CAP_GUARD_PRESSURE=25 (percent), _TICKS=3, _INTERVAL=2, _FLOOR_MB=400, _NEAR_CAP=0.85, _COOLDOWN=6\n"
-    "Tests and drills: LAPTOP_CAP_CGROUP (cgroup root), LAPTOP_CAP_GUARD_WATCH (cgroup whose stall is read, default app.slice),\n"
+    "Settings (env): LAPTOP_CAP_GUARD_PRESSURE=40 (percent), _TICKS=5, _INTERVAL=2, _FLOOR_MB=1024, _NEAR_CAP=0.90, _COOLDOWN=10\n"
+    "Tests and drills: LAPTOP_CAP_CGROUP (cgroup root), LAPTOP_CAP_GUARD_WATCH (cgroup whose stall is read, default session.slice),\n"
     "LAPTOP_CAP_GUARD_AGENTS (the agents' slice, relative to the root), LAPTOP_CAP_GUARD_PROC (/proc), LAPTOP_CAP_GUARD_DRY=1.\n";
 
-/* Exact protected agent process prefixes from bin/laptop-cap-guard: MAINS = ("claude", "codex") */
+/* Keep in sync with MAINS in bin/laptop-cap-guard. */
 static const char *const PROTECTED_PREFIXES[] = {
     "claude",
     "codex",
+    "agy",
+    "antigravity",
+    "agy-pool",
+    "siso-mcp-gateway",
 };
 
 typedef struct {
@@ -126,7 +130,7 @@ static void load_config(Config *cfg) {
     if (!root) root = default_root;
 
     const char *watch_rel = getenv("LAPTOP_CAP_GUARD_WATCH");
-    if (!watch_rel) watch_rel = "app.slice";
+    if (!watch_rel) watch_rel = "session.slice";
     join_path(cfg->watch_dir, sizeof(cfg->watch_dir), root, watch_rel);
 
     const char *agents_rel = getenv("LAPTOP_CAP_GUARD_AGENTS");
@@ -141,12 +145,12 @@ static void load_config(Config *cfg) {
     if (!home || !*home) home = ".";
     snprintf(cfg->log_path, sizeof(cfg->log_path), "%s/.local/state/machines/laptop-feel.log", home);
 
-    env_double("LAPTOP_CAP_GUARD_PRESSURE", 25.0, &cfg->pressure);
-    cfg->ticks = env_int("LAPTOP_CAP_GUARD_TICKS", 3);
+    env_double("LAPTOP_CAP_GUARD_PRESSURE", 40.0, &cfg->pressure);
+    cfg->ticks = env_int("LAPTOP_CAP_GUARD_TICKS", 5);
     env_double("LAPTOP_CAP_GUARD_INTERVAL", 2.0, &cfg->interval);
-    cfg->floor_bytes = env_u64("LAPTOP_CAP_GUARD_FLOOR_MB", 400ULL) * MIB;
-    env_double("LAPTOP_CAP_GUARD_NEAR_CAP", 0.85, &cfg->near_cap);
-    env_double("LAPTOP_CAP_GUARD_COOLDOWN", 6.0, &cfg->cooldown);
+    cfg->floor_bytes = env_u64("LAPTOP_CAP_GUARD_FLOOR_MB", 1024ULL) * MIB;
+    env_double("LAPTOP_CAP_GUARD_NEAR_CAP", 0.90, &cfg->near_cap);
+    env_double("LAPTOP_CAP_GUARD_COOLDOWN", 10.0, &cfg->cooldown);
     const char *dry = getenv("LAPTOP_CAP_GUARD_DRY");
     cfg->dry = (dry != NULL && strcmp(dry, "1") == 0);
     cfg->self_pid = getpid();
@@ -159,6 +163,26 @@ static bool is_protected_comm(const char *comm) {
         if (strncmp(comm, PROTECTED_PREFIXES[i], len) == 0) {
             return true;
         }
+    }
+    return strcmp(comm, "siso-mcp-gatewa") == 0; /* Linux comm is 15 bytes. */
+}
+
+static bool protected_script(const Config *cfg, pid_t pid, const char *comm) {
+    if (strcmp(comm, "node") && strcmp(comm, "nodejs") && strcmp(comm, "python") && strcmp(comm, "python3"))
+        return false;
+    char path[PATH_MAX + 64], args[4097];
+    snprintf(path, sizeof(path), "%s/%ld/cmdline", cfg->proc_dir, (long)pid);
+    FILE *f = fopen(path, "rb");
+    if (!f) return false;
+    size_t n = fread(args, 1, sizeof(args) - 1, f);
+    fclose(f);
+    args[n] = '\0';
+    const char *arg = args;
+    for (int i = 0; i < 5 && arg < args + n; ++i, arg += strlen(arg) + 1) {
+        const char *slash = strrchr(arg, '/');
+        const char *name = slash ? slash + 1 : arg;
+        if (!strcmp(name, "agy-pool") || !strcmp(name, "siso-mcp-gateway") || !strcmp(name, "siso-mcp-gateway.mjs"))
+            return true;
     }
     return false;
 }
@@ -280,7 +304,7 @@ static void scan_procs_file(const Config *cfg, const char *procs_path, Victim *b
         char comm[128];
         uint64_t bytes = 0;
         if (!read_proc_info(cfg->proc_dir, pid, comm, sizeof(comm), &bytes)) continue;
-        if (is_protected_comm(comm)) continue;
+        if (is_protected_comm(comm) || protected_script(cfg, pid, comm)) continue;
         if (!best->found || bytes > best->bytes) {
             best->found = true;
             best->pid = pid;
@@ -451,10 +475,12 @@ static void end_victim(const Config *cfg, const Victim *v, double share) {
     read_cmdline(cfg->proc_dir, v->pid, cmd, sizeof(cmd));
     format_py_repr(cmd, cmd_repr, sizeof(cmd_repr));
 
+    const char *target = strrchr(cfg->watch_dir, '/');
+    target = target ? target + 1 : cfg->watch_dir;
     char msg[640];
     snprintf(msg, sizeof(msg),
-             "app.slice fully stalled on memory %.0f%% of the last %.0f s; ended %s (pid %ld, %llu MB) %s, its agent's session lives",
-             share,
+             "%.96s fully stalled on memory %.0f%% of the last %.0f s; ended %s (pid %ld, %llu MB) %s, its agent's session lives",
+             *target ? target : "session.slice", share,
              (double)cfg->ticks * cfg->interval,
              v->comm,
              (long)v->pid,

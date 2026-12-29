@@ -119,43 +119,63 @@ fn scopes(dir: &Path, prefix: &str, deep: bool, out: &mut Vec<PathBuf>) {
 
 pub fn desktop(user: &Path, proc: &Path, free: i128, load1: f64, cores: i128) -> Result<Desktop> {
     let agents = user.join(SLICE);
-    let mut desktop = vec![user.join("session.slice"), user.join("app.slice/app-graphical.slice")];
+    let mut desktop = Vec::new();
     scopes(&user.join("app.slice"), "app-com.t3tools.T3Code-", false, &mut desktop);
-    if desktop.len() < 3 {
-        return Err(PROBE_ERROR);
+    let headless = desktop.is_empty();
+    if headless {
+        let service = user.join("app.slice/t3code.service");
+        if !service.is_dir() {
+            return Err(PROBE_ERROR);
+        }
+        desktop.push(service);
     }
-    let current = number(agents.join("memory.current"))?.ok_or(PROBE_ERROR)?;
-    let high = number(agents.join("memory.high"))?.ok_or(PROBE_ERROR)?;
-    let hard = number(agents.join("memory.max"))?.ok_or(PROBE_ERROR)?;
-    let mut spare = high.min(hard) - current;
-    // Every Codex run may land in the same scope, so the tightest one decides.
-    let mut codex = Vec::new();
-    scopes(&agents, "t3code-codex-", true, &mut codex);
-    for scope in codex {
-        for limit in ["memory.high", "memory.max"] {
-            if let Some(cap) = number(scope.join(limit))? {
-                spare = spare.min(cap - number(scope.join("memory.current"))?.ok_or(PROBE_ERROR)?);
-            }
+    for scope in [user.join("session.slice"), user.join("app.slice/app-graphical.slice")] {
+        if !headless || scope.try_exists()? {
+            desktop.push(scope);
         }
     }
+    // Before the first agent starts a headless host may have only t3code.service.
+    // Once a slice exists, missing readings must still fail the probe.
+    let active = !headless || agents.try_exists()?;
     let available = meminfo(proc, "MemAvailable").ok_or(INCOMPLETE)?;
-    // bin/agent-room reports these two and stops without them.
-    number(agents.join("memory.swap.current"))?.ok_or(PROBE_ERROR)?;
-    if !fs::read_to_string(agents.join("memory.events"))?.lines().any(|l| l.starts_with("oom_kill ")) {
-        return Err(INCOMPLETE);
+    let mut spare = available - 2048 * MIB;
+    if active {
+        let current = number(agents.join("memory.current"))?.ok_or(PROBE_ERROR)?;
+        let hard = number(agents.join("memory.max"))?.ok_or(PROBE_ERROR)?;
+        // T3 disables early reclaim with memory.high=max. The hard limit still applies.
+        let high = number(agents.join("memory.high"))?.unwrap_or(hard);
+        spare = spare.min(high.min(hard) - current);
+        // Every Codex run may land in the same scope, so the tightest one decides.
+        let mut codex = Vec::new();
+        scopes(&agents, "t3code-codex-", true, &mut codex);
+        for scope in codex {
+            for limit in ["memory.high", "memory.max"] {
+                if let Some(cap) = number(scope.join(limit))? {
+                    spare = spare.min(cap - number(scope.join("memory.current"))?.ok_or(PROBE_ERROR)?);
+                }
+            }
+        }
+        // bin/agent-room reports these two and stops without them.
+        number(agents.join("memory.swap.current"))?.ok_or(PROBE_ERROR)?;
+        if !fs::read_to_string(agents.join("memory.events"))?.lines().any(|l| l.starts_with("oom_kill ")) {
+            return Err(INCOMPLETE);
+        }
     }
     let stall = |path: PathBuf| -> Result<f64> {
         let value = pressure(&fs::read_to_string(path)?, "avg60").ok_or(PROBE_ERROR)?;
         (value.is_finite() && value >= 0.0).then_some(value).ok_or(PROBE_ERROR)
     };
-    let mut memory_pct = stall(agents.join("memory.pressure"))?.max(stall(proc.join("pressure/memory"))?);
+    let mut memory_pct = stall(proc.join("pressure/memory"))?;
+    if active {
+        memory_pct = memory_pct.max(stall(agents.join("memory.pressure"))?);
+    }
     let mut cpu_pct = 0.0f64;
     for scope in &desktop {
         memory_pct = memory_pct.max(stall(scope.join("memory.pressure"))?);
         cpu_pct = cpu_pct.max(stall(scope.join("cpu.pressure"))?);
     }
     Ok(Desktop {
-        budget_mib: (available - 2048 * MIB).min(spare).max(0) / MIB,
+        budget_mib: spare.max(0) / MIB,
         disk_free_gib: free / GIB,
         cpu_pct,
         memory_pct,

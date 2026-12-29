@@ -28,6 +28,7 @@ GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1"
                GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.invalid",
                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.invalid")
 OMARCHY = "https://github.com/example-org/siso-omarchy.git"
+HOSTS = "https://github.com/example-org/siso-hosts.git"  # the same repo after its rename (27 Dec 2026)
 BRIEF_V1 = "#!/usr/bin/env python3\nprint('brief v1')\n"
 BRIEF_V2 = "#!/usr/bin/env python3\nprint('brief v2 with #140')\n"
 # The shape of bin/siso-lease-plane on main: it imports the checkout's tools/ package, so a copy cannot run.
@@ -532,6 +533,26 @@ class RuntimeSyncTests(unittest.TestCase):
         make_repo(self.fx.src, {"bin/siso-brief": BRIEF_V2}, OMARCHY)
         self.assertEqual(self.fx.env().source()["path"], self.fx.src.resolve())
 
+    def test_source_found_under_siso_hosts_names_and_either_remote(self):
+        """siso-omarchy was renamed siso-hosts: a checkout of either name, with either remote, is the canonical source."""
+        import shutil
+        for remote in (HOSTS, OMARCHY, HOSTS.replace("https://github.com/", "git@github.com:"), HOSTS.removesuffix(".git") + "/"):
+            self.assertTrue(rs.SOURCE_REMOTE.search(remote), remote)
+        self.assertFalse(rs.SOURCE_REMOTE.search("https://github.com/someone/siso-hosts.git"))
+        moved = self.fx.ws / "_data" / "worktrees" / "siso-hosts" / "main"
+        moved.parent.mkdir(parents=True)
+        shutil.move(str(self.fx.src), str(moved))
+        git(moved, "remote", "set-url", "origin", HOSTS)
+        self.assertEqual(self.fx.env().source()["path"], moved.resolve())
+        self.assertTrue(self.fx.env().source()["verified"])
+        proj = self.fx.projects / "siso-hosts"
+        shutil.move(str(moved), str(proj))
+        self.assertEqual(self.fx.env().source()["path"], proj.resolve())
+        git(proj, "remote", "set-url", "origin", OMARCHY)   # the folder is renamed before its remote, or the other way round
+        self.assertEqual(self.fx.env().source()["path"], proj.resolve())
+        make_repo(self.fx.src, {"bin/siso-brief": BRIEF_V2}, OMARCHY)   # the canonical worktree still wins over ~/Projects
+        self.assertEqual(self.fx.env().source()["path"], self.fx.src.resolve())
+
     def test_detached_head_at_origin_main_verifies_and_promotes(self):
         git(self.fx.src, "checkout", "-q", "--detach", "HEAD")
         env = self.fx.env()
@@ -549,6 +570,16 @@ class RuntimeSyncTests(unittest.TestCase):
         stale_env = self.fx.env()
         self.assertFalse(stale_env.source()["verified"])
         self.assertIn("not origin/main", stale_env.source()["why"])
+        # Unless the caller names it as the newest commit whose own checks passed; another commit's name does not help.
+        head = git(self.fx.src, "rev-parse", "HEAD")
+        held = self.fx.env(checked=head)
+        self.assertTrue(held.source()["verified"])
+        self.assertIn("(1 behind)", held.source()["why"])
+        self.assertFalse(self.fx.env(checked=git(self.fx.src, "rev-parse", "origin/main")).source()["verified"])
+        # A commit that is not on main never passes, whoever names it.
+        git(self.fx.src, "commit", "-q", "--allow-empty", "-m", "local")
+        self.assertFalse(self.fx.env(checked=git(self.fx.src, "rev-parse", "HEAD")).source()["verified"])
+        git(self.fx.src, "checkout", "-q", "--detach", head)
         # A verified ~/.local/share/siso-os-live checkout wins when main checkout is off-main.
         live = self.fx.share / "siso-os-live"
         make_repo(live, {"bin/siso-brief": BRIEF_V2}, OMARCHY)

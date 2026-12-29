@@ -29,18 +29,36 @@ def runs(database, now):
     start = now - datetime.timedelta(days=1)
     events = []
     live = collections.Counter()
+    sessions = collections.defaultdict(set)
+    unknown = set()
     db = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.5)
     try:
-        rows = db.execute("""
+        # The run's provider may be an account alias. Prefer the actual driver
+        # where available, without reading account names or any JSON payload.
+        fields = {row[1] for row in db.execute("PRAGMA table_info(orchestration_v2_projection_provider_threads)")}
+        runs_table = "(SELECT provider, status, requested_at, completed_at, NULL AS sid FROM orchestration_v2_projection_runs)"
+        run_fields = {row[1] for row in db.execute("PRAGMA table_info(orchestration_v2_projection_runs)")}
+        if "provider_thread_id" in run_fields and {"driver", "provider_thread_id", "provider_session_id"} <= fields:
+            runs_table = """(SELECT coalesce(p.driver, r.provider) AS provider,
+                                    r.status, r.requested_at, r.completed_at, p.provider_session_id AS sid
+                             FROM orchestration_v2_projection_runs r
+                             LEFT JOIN orchestration_v2_projection_provider_threads p
+                               ON r.status = 'running' AND r.provider_thread_id = p.provider_thread_id)"""
+        rows = db.execute(f"""
             SELECT CASE WHEN lower(provider) LIKE 'claude%' THEN 'Claude'
-                        WHEN lower(provider) LIKE 'codex%' THEN 'Codex' ELSE 'Other' END,
-                   status, requested_at, completed_at
-            FROM orchestration_v2_projection_runs
+                        WHEN lower(provider) LIKE 'codex%' THEN 'Codex'
+                        WHEN lower(provider) LIKE 'antigravity%' THEN 'Gemini/ACP' ELSE 'Other' END,
+                   status, requested_at, completed_at, sid
+            FROM {runs_table}
             WHERE status = 'running' OR completed_at >= ?
         """, (start.strftime("%Y-%m-%dT%H:%M:%S"),))
-        for name, status, began, ended in rows:
+        for name, status, began, ended, sid in rows:
             if status == "running":
                 live[name] += 1
+                if sid:
+                    sessions[name].add(sid)
+                else:
+                    unknown.add(name)
                 end = now
             else:
                 end = min(now, datetime.datetime.fromisoformat(ended))
@@ -53,11 +71,29 @@ def runs(database, now):
     for _, delta in sorted(events):  # end before start at a tie
         active += delta
         peak = max(peak, active)
-    return {"running": dict(live), "peak_overlap_24h": peak}
+    result = {"running": dict(live), "peak_overlap_24h": peak}
+    # A provider session can serve multiple runs. Expose only complete totals.
+    counts = {name: len(ids) for name, ids in sessions.items() if name not in unknown}
+    if counts:
+        result["provider_sessions"] = counts
+    return result
 
 
 def bucket(cgroup, comm, script=b""):
+    if "/t3os.slice/" in cgroup:
+        return "T3OS screens"
+    if "/siso-mcp-gateway.service" in cgroup:
+        return "Shared SISO tools"
+    if script.endswith(b"/desktop_mcp.py"):
+        return "Desktop tool helpers"
+    if script.endswith(b"/siso-voice-note.mjs"):
+        return "Long note transcriber"
+    if comm in ("tsc", "tsgo", "vitest", "jest", "esbuild") or script.endswith(
+            (b"/vitest.mjs", b"/tsc", b"/jest.js", b"/vitest")):
+        return "Build and test processes"
     if f"/{SLICE}/" in cgroup:
+        if comm in ("claude", "codex", "agy"):
+            return {"claude": "Claude workers", "codex": "Codex workers", "agy": "Gemini/ACP workers"}[comm]
         if comm == "node" and script.endswith(b"/tf-mcp.ts"):
             return "Token Factory MCP"
         if comm == "notebooklm-mcp":
@@ -66,7 +102,15 @@ def bucket(cgroup, comm, script=b""):
             return "Codex + other children"
         if "/t3code-claude-" in cgroup:
             return "Claude + other children"
+        if "/t3code-acp-" in cgroup:
+            return "ACP children"
         return "Other T3 agents"
+    if comm in ("codex", "claude", "agy", "gemini"):
+        return "CLIs outside T3 slice"
+    if comm in ("Hyprland", "Xwayland"):
+        return "Window manager"
+    if comm in ("pipewire", "pipewire-pulse", "wireplumber"):
+        return "Audio services"
     if "siso-isles-sky.service" in cgroup:
         return "SISO Isles theme"
     if comm in ("owe", "owe-render", "owe-daemon"):
@@ -74,8 +118,10 @@ def bucket(cgroup, comm, script=b""):
     if "siso-voice-window.service" in cgroup:
         return "Voice notes server"
     # Electron's renderer may remain in the original Hyprland scope.
-    if "/app-com.t3tools.T3Code-" in cgroup or comm in ("t3code", "T3-Code-Nightly"):
-        return "T3 desktop + server"
+    if comm == "t3" and "/app-com.t3tools.T3Code-" in cgroup:
+        return "T3 server"
+    if comm in ("t3code", "T3-Code-Nightly"):
+        return "T3 desktop"
     if comm in ("asr-worker", "superwhisper") or "superwhisper" in cgroup.lower():
         return "Dictation"
     if comm in ("zen-bin", "Isolated Web Co", "Web Content", "WebExtensions", "chromium", "firefox"):
@@ -114,11 +160,12 @@ def processes():
             cg = (p / "cgroup").read_text()
             name = (p / "comm").read_text(errors="replace").strip()
             script = b""
-            if name == "node" and f"/{SLICE}/" in cg:
+            if name in ("node", "python3", "python"):
                 with (p / "cmdline").open("rb") as f:
                     # Match only the script basename. Never emit paths or arguments.
                     script = next((x for x in f.read(1024).split(b"\0")[1:5]
-                                   if x.endswith(b"/tf-mcp.ts")), b"")
+                                   if x.endswith((b"/tf-mcp.ts", b"/desktop_mcp.py", b"/siso-voice-note.mjs",
+                                                  b"/vitest.mjs", b"/tsc", b"/jest.js", b"/vitest"))), b"")
             key, value = ticks(p)
             cpu = (value - before.get(key, value)) / hz / (time.monotonic() - start)
             fields = {v[0]: int(v[1]) for line in (p / "smaps_rollup").read_text().splitlines()
@@ -139,9 +186,13 @@ def pressure(path):
 
 def capacity(root=USER, proc=Path('/proc')):
     agents = root / SLICE
-    desktop = [root / "session.slice", root / "app.slice/app-graphical.slice",
-               *root.glob("app.slice/app-com.t3tools.T3Code-*.scope")]
-    if len(desktop) < 3:
+    t3_units = [*root.glob("app.slice/app-com.t3tools.T3Code-*.scope")]
+    headless = False
+    if not t3_units and (root / "app.slice/t3code.service").is_dir():
+        t3_units = [root / "app.slice/t3code.service"]
+        headless = True
+    desktop = [d for d in (root / "session.slice", root / "app.slice/app-graphical.slice") if d.is_dir()] + t3_units
+    if not t3_units or (not headless and len(desktop) < 3):
         raise ValueError("T3 desktop scope missing")
 
     def number(path):
@@ -152,29 +203,41 @@ def capacity(root=USER, proc=Path('/proc')):
         cap = number(scope / limit)
         return None if cap is None else cap - number(scope / "memory.current")
 
-    current = number(agents / "memory.current")
-    high = number(agents / "memory.high")
-    hard = number(agents / "memory.max")
-    if high is None or hard is None:
-        raise ValueError("agent limits missing")
-    limits = [high - current, hard - current]
-    # All Codex runs may land in the same scope. Use the tightest one for a mixed batch.
-    for scope in agents.rglob("t3code-codex-*.scope"):
-        limits.extend(headroom(scope, f) for f in ("memory.high", "memory.max"))
+    if agents.is_dir():
+        current = number(agents / "memory.current")
+        high = number(agents / "memory.high")
+        hard = number(agents / "memory.max")
+        if hard is None:
+            raise ValueError("agent hard limit missing")
+        # T3's laptop policy deliberately disables early reclaim (memory.high=max).
+        limits = [hard - current]
+        if high is not None:
+            limits.append(high - current)
+        # All Codex runs may land in the same scope. Use the tightest one for a mixed batch.
+        for scope in agents.rglob("t3code-codex-*.scope"):
+            limits.extend(headroom(scope, f) for f in ("memory.high", "memory.max"))
+        events = dict(l.split() for l in (agents / "memory.events").read_text().splitlines())
+        swap_current = number(agents / "memory.swap.current")
+        pressure_dirs = [*desktop, agents]
+    elif headless:
+        # Fresh headless host before any agent scope has started: no active agent slice yet.
+        current, high, hard, limits, events, swap_current = 0, None, None, [], {"oom_kill": "0"}, 0
+        pressure_dirs = list(desktop)
+    else:
+        raise FileNotFoundError(agents / "memory.current")
     mem = {l.split()[0]: int(l.split()[1]) for l in (proc / "meminfo").read_text().splitlines()}
     available = mem["MemAvailable:"] * 1024
-    events = dict(l.split() for l in (agents / "memory.events").read_text().splitlines())
-    stalls = [pressure(d / "memory.pressure") for d in [*desktop, agents]]
+    stalls = [pressure(d / "memory.pressure") for d in pressure_dirs]
     stalls.append(pressure(proc / "pressure/memory"))
     return {
         "available_mib": available // MIB,
         "disk_free_gib": shutil.disk_usage(Path.home()).free // (1024 ** 3),
         "slice_mib": current // MIB,
-        "slice_high_mib": high // MIB,
-        "slice_max_mib": hard // MIB,
-        "slice_swap_mib": number(agents / "memory.swap.current") // MIB,
+        "slice_high_mib": high // MIB if high is not None else None,
+        "slice_max_mib": hard // MIB if hard is not None else None,
+        "slice_swap_mib": swap_current // MIB,
         "oom_kills_lifetime": int(events["oom_kill"]),
-        "budget_mib": max(0, min(available - 2048 * MIB, *(v for v in limits if v is not None)) // MIB),
+        "budget_mib": max(0, min([available - 2048 * MIB, *(v for v in limits if v is not None)]) // MIB),
         "desktop_cpu_pct": max(pressure(d / "cpu.pressure") for d in desktop),
         "memory_stall_pct": max(stalls),
         "load1": round(os.getloadavg()[0], 2),
@@ -305,13 +368,16 @@ def main():
             print("T3 run metadata unavailable")
         else:
             print("Running:", r["running"] or "none", " |  24h peak overlap:", r["peak_overlap_24h"])
+            if r.get("provider_sessions"):
+                print("T3 provider sessions serving these runs:", r["provider_sessions"])
         print(f"{'Current user':<26} {'procs':>5} {'PSS MiB':>9} {'swap MiB':>9} {'cores':>6}")
         for name, group in sorted(data["groups"].items(), key=lambda item: -item[1]["pss_kib"]):
             print(f"{name:<26} {group['processes']:5} {group['pss_kib']/1024:9.1f} {group['swap_pss_kib']/1024:9.1f} {group['cpu_cores']:6.2f}")
         print(f"Skipped {data['skipped']} protected or exited processes. Swap is logical, separate from RAM.")
         if m:
-            print("Agent slice {slice_mib} MiB (high {slice_high_mib}, max {slice_max_mib}), "
-                  "{oom_kills_lifetime} lifetime OOM kills".format(**m))
+            high = "off" if m["slice_high_mib"] is None else m["slice_high_mib"]
+            print(f"Agent slice {m['slice_mib']} MiB (high {high}, max {m['slice_max_mib']}), "
+                  f"{m['oom_kills_lifetime']} lifetime OOM kills")
             print("Host available {available_mib} MiB, RAM budget {budget_mib} MiB, load {load1}/{cores}, "
                   "60s stalls: memory {memory_stall_pct}%, desktop CPU {desktop_cpu_pct}%".format(**m))
         else:

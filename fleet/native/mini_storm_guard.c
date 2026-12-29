@@ -458,6 +458,37 @@ static int32_t pt_find(const ProcTable *pt, pid_t pid) {
     return -1;
 }
 
+/* Keep only `root` and what descends from it, so a test can enforce on its own dummies
+ * and on nothing else that happens to be running. */
+static bool pt_keep_subtree(ProcTable *pt, pid_t root) {
+    if (pt->len == 0) {
+        return true;
+    }
+    bool *keep = (bool *)calloc(pt->len, sizeof(bool));
+    if (!keep) {
+        return false;
+    }
+    for (size_t i = 0; i < pt->len; i++) {
+        int32_t cur = (int32_t)i;
+        for (size_t hops = 0; cur >= 0 && hops <= pt->len; hops++) {
+            if (pt->items[cur].pid == root) {
+                keep[i] = true;
+                break;
+            }
+            cur = pt_find(pt, pt->items[cur].ppid);
+        }
+    }
+    size_t n = 0;
+    for (size_t i = 0; i < pt->len; i++) {
+        if (keep[i]) {
+            pt->items[n++] = pt->items[i];
+        }
+    }
+    pt->len = n;
+    free(keep);
+    return pt_rebuild_index(pt);
+}
+
 static bool pt_push(ProcTable *pt, const ProcEntry *e) {
     if (pt->len == pt->cap) {
         size_t ncap = pt->cap ? pt->cap * 2 : 256;
@@ -1936,6 +1967,17 @@ static int run_storm_tick(bool force_dry, bool force_enforce) {
     if (!read_ok) {
         pt_free(&pt);
         return 0; /* Do not crash launchd on transient probe error */
+    }
+
+    const char *root_env = getenv("STORM_ROOT_PID");
+    if (root_env) {
+        int root_pid = 0;
+        if (!env_int_optional("STORM_ROOT_PID", &root_pid) || root_pid <= 1 ||
+            !pt_keep_subtree(&pt, (pid_t)root_pid)) {
+            fprintf(stderr, "mini-storm-guard: STORM_ROOT_PID must be a process id above 1\n");
+            pt_free(&pt);
+            return 2;
+        }
     }
 
     StormVerdict v;

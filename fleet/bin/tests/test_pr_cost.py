@@ -77,9 +77,9 @@ class Arithmetic(unittest.TestCase):
         self.assertEqual((r["merged"]["v"], r["clean"]["v"], r["per_clean"]["v"]), (3, 2, 25.0))
         both = row(res, "SISO: both")
         self.assertEqual(both["merged"]["v"], 5)
-        self.assertIn("unknown", both["refixes"])                       # siso-omarchy is not in fixed-twice.json
+        self.assertIn("unknown", both["refixes"])                       # siso-hosts is not in fixed-twice.json
         self.assertIn("unknown", both["per_clean"])
-        self.assertEqual(row(res, "SISO: siso-omarchy")["per_clean"], {"na": "spend is per house, not per repo"})
+        self.assertEqual(row(res, "SISO: siso-hosts")["per_clean"], {"na": "spend is per house, not per repo"})
         self.assertEqual(pc.check(res), (True, []))
 
     def test_missing_ledger_is_unknown_never_zero(self):

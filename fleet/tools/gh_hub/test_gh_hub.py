@@ -156,12 +156,44 @@ def app(name, secret, owner="acme"):
     return Token(name, "app", fingerprint("app", name), owner=owner, secret=secret)
 
 
+def hub_folder(parent=None, short="/tmp"):
+    folder = Path(tempfile.mkdtemp(prefix="ghh-", dir=parent))
+    # The CLI uses a longer socket name than Server's "s". AF_UNIX limits bytes, not characters.
+    if len(os.fsencode(folder / "state/hub.sock")) <= 100:
+        return folder
+    folder.rmdir()
+    return Path(tempfile.mkdtemp(prefix="ghh-", dir=short))
+
+
+class SocketPath(unittest.TestCase):
+    def test_long_multibyte_tmpdir_uses_a_short_private_folder(self):
+        # Keep even the planted overflow inside ci-run's TMPDIR when it is short enough.
+        normal = hub_folder()
+        self.addCleanup(shutil.rmtree, normal)
+        candidate = Path(tempfile.gettempdir()) / normal.name / "state/hub.sock"
+        if len(os.fsencode(candidate)) <= 100:
+            self.assertEqual(normal.parent, Path(tempfile.gettempdir()))
+        long = normal / ("é" * 36)
+        long.mkdir()
+        folder = hub_folder(long, short=normal.parent)
+        self.addCleanup(shutil.rmtree, folder)
+        self.assertEqual(folder.parent, normal.parent)
+        self.assertEqual(list(long.iterdir()), [])
+        self.assertEqual(stat.S_IMODE(folder.stat().st_mode), 0o700)
+        state = folder / "state"
+        state.mkdir()
+        path = os.fsencode(state / "hub.sock")
+        self.assertLessEqual(len(path), 100)
+        with socket.socket(socket.AF_UNIX) as server:
+            server.bind(path)
+
+
 class Case(unittest.TestCase):
     def setUp(self):
         self.github = GitHub()
         self.addCleanup(self.github.close)
         self.github.bodies = {PR: b'{"number":7,"state":"open"}', "/repos/acme/shop": b'{"id":1}', "/user": b'{"login":"me"}'}
-        self.folder = Path(tempfile.mkdtemp(prefix="ghh-", dir="/tmp"))   # a Unix socket's path may hold 104 letters
+        self.folder = hub_folder()
         self.addCleanup(shutil.rmtree, self.folder, True)
 
     def hub(self, *apps, login=LOGIN, folder="etags"):

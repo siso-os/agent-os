@@ -55,7 +55,8 @@ OVERLAY_OFF = {"", "0", "false", "none", "off", "/dev/null"}
 CATEGORIES = ("binary", "rules", "checkout", "daemon", "disk")
 MARKER = ".installed-by-siso-os"
 SHIM_TAG = "# siso-runtime-sync: siso-map shim"
-SOURCE_REMOTE = re.compile(r"[/:]example-org/(siso-omarchy|siso-os)(\.git)?/?$")
+# siso-omarchy was renamed siso-hosts (27 Dec 2026); checkouts and remotes of either name are the same repo.
+SOURCE_REMOTE = re.compile(r"[/:]example-org/(siso-hosts|siso-omarchy|siso-os)(\.git)?/?$")
 TF_REMOTE = os.environ.get("SISO_TF_REMOTE", "https://github.com/example-org/siso-token-factory.git")
 TF_REPO = "example-org/siso-token-factory"
 TF_INSTALLER = "bin/tf-install-agent.ts"
@@ -219,13 +220,14 @@ def nearest_existing(path: Path) -> Path | None:
 
 class Env:
     def __init__(self, home: Path, workspace: Path, projects: Path, source: Path | None = None,
-                 remote: bool = False, skip: tuple = (), real_home: Path | None = None):
+                 remote: bool = False, skip: tuple = (), real_home: Path | None = None,
+                 checked: str | None = None):
         self.home, self.workspace, self.projects = home, workspace, projects
         self.bin = home / ".local" / "bin"
         self.share = home / ".local" / "share"
         self.remote, self.skip = remote, set(skip)
         self.real_home = real_home or Path.home()
-        self._source = source
+        self._source, self._checked = source, checked
         self._source_state = None
         self._tools = None
 
@@ -267,9 +269,9 @@ class Env:
         if self._source_state is not None:
             return self._source_state
         candidates = [self._source] if self._source else [
-            *(self.workspace / "_data" / "worktrees" / n / "main" for n in ("siso-os", "siso-omarchy")),
+            *(self.workspace / "_data" / "worktrees" / n / "main" for n in ("siso-hosts", "siso-os", "siso-omarchy")),
             self.share / "siso-os-live",
-            *(self.projects / n for n in ("siso-os", "siso-omarchy"))]
+            *(self.projects / n for n in ("siso-hosts", "siso-os", "siso-omarchy"))]
         state = {
             "path": None, "head": None, "branch": None, "effective_branch": None, "origin_main": None,
             "ahead": None, "behind": None, "verified": False, "why": "no siso-os checkout found",
@@ -333,11 +335,12 @@ class Env:
                 "origin_main": upstream, "ahead": ahead, "behind": behind,
                 "verified": False, "dirty": dirty_paths, "drift": drift,
             }
+            held = head == self._checked and ahead == 0  # on main, and its own checks passed; the newer ones are still being tested
             if status_out is None:
                 cand_state["why"] = "git status failed"
             elif off_main:
                 cand_state["why"] = f"checkout is on {branch}, not main"
-            elif not upstream or head != upstream:
+            elif not upstream or head != upstream and not held:
                 if upstream and (ahead is not None or behind is not None):
                     cand_state["why"] = (
                         f"HEAD is not origin/main ({ahead or 0} ahead, {behind or 0} behind; pull --ff-only first)"
@@ -351,7 +354,8 @@ class Env:
                 )
             else:
                 cand_state["verified"] = True
-                cand_state["why"] = "clean main at origin/main" if branch == "main" else "clean detached HEAD at origin/main"
+                cand_state["why"] = ("clean main" if branch == "main" else "clean detached HEAD") + (
+                    " at origin/main" if head == upstream else f" at its newest checked commit ({behind} behind)")
             if cand_state["verified"]:
                 state = cand_state
                 break
@@ -996,7 +1000,7 @@ def make_env(args) -> Env:
     workspace = Path(args.workspace).expanduser().resolve() if args.workspace else home / "SISO_Workspace"
     projects = Path(args.projects).expanduser().resolve() if args.projects else home / "Projects"
     source = Path(args.source).expanduser().resolve() if getattr(args, "source", None) else None
-    return Env(home, workspace, projects, source=source, remote=getattr(args, "remote", False),
+    return Env(home, workspace, projects, source=source, checked=getattr(args, "checked", None), remote=getattr(args, "remote", False),
                skip=tuple(getattr(args, "skip", None) or ()))
 
 
@@ -1015,6 +1019,7 @@ def main(argv=None) -> int:
     loc.add_argument("--workspace", help="SISO workspace (default: HOME/SISO_Workspace)")
     loc.add_argument("--projects", help="projects folder (default: HOME/Projects)")
     loc.add_argument("--source", help="canonical siso-os checkout (default: workspace worktrees/siso-os/main)")
+    loc.add_argument("--checked", metavar="SHA", help="a commit of main whose own checks passed; the source may sit on it while newer ones are tested")
     loc.add_argument("--remote", action="store_true", help="allow one git ls-remote for the tf comparison")
     loc.add_argument("--skip", action="append", choices=CATEGORIES, help="skip a category (repeatable)")
     sub.add_parser("audit", parents=[loc], help="read-only drift report")

@@ -11,23 +11,16 @@ if command -v python3 >/dev/null 2>&1; then
 fi
 exec /usr/bin/python3 "$0" "$@"
 """
-DOC = """laptop-cap-guard: when the laptop's apps stall on memory, end the agents' biggest PROCESS, never an agent's session.
+DOC = """laptop-cap-guard: watch desktop memory stalls and end at most one large agent child at a time.
 
-Why (23 Dec 2026, the owner: "Stop getting yourself killed again"): systemd-oomd watches app.slice, and at 50% memory stall for 20 s it
-ends one whole cgroup, picked by reclaim activity and not by size. 60 whole agents died that way in 4 days; at 22:14:06 it took a
-scope holding 59 MB. The kernel's own limit (MemoryMax in each agent's scope, OOMPolicy=continue) kills only the largest process,
-but it never fires while swap still has room, so the slice just thrashes until oomd acts.
-
-What this does, every INTERVAL seconds: reads how long app.slice spent fully stalled on memory since the last look. If that share
-stays at or above PRESSURE for TICKS looks in a row, it ends the one largest process inside the agents' slice (RSS + swap), never
-an agent's own claude/codex process, and only if it holds at least FLOOR_MB or the agents' slice is near its cap. Pairs with
-ManagedOOMPreference=omit on every agent scope (bin/laptop-cap install), so oomd cannot take a session either.
+The agents live inside app.slice, so their own stalls must not trigger the guard. Watch session.slice instead.
+The size floor applies unless the agents are near their memory cap.
 
   laptop-cap-guard run            loop (the systemd user service agent-oom-guard.service)
   laptop-cap-guard pick           print the process it would end now, end nothing
   laptop-cap-guard --version      print version
-Settings (env): LAPTOP_CAP_GUARD_PRESSURE=25 (percent), _TICKS=3, _INTERVAL=2, _FLOOR_MB=400, _NEAR_CAP=0.85, _COOLDOWN=6
-Tests and drills: LAPTOP_CAP_CGROUP (cgroup root), LAPTOP_CAP_GUARD_WATCH (cgroup whose stall is read, default app.slice),
+Settings (env): LAPTOP_CAP_GUARD_PRESSURE=40 (percent), _TICKS=5, _INTERVAL=2, _FLOOR_MB=1024, _NEAR_CAP=0.90, _COOLDOWN=10
+Tests and drills: LAPTOP_CAP_CGROUP (cgroup root), LAPTOP_CAP_GUARD_WATCH (cgroup whose stall is read, default session.slice),
 LAPTOP_CAP_GUARD_AGENTS (the agents' slice, relative to the root), LAPTOP_CAP_GUARD_PROC (/proc), LAPTOP_CAP_GUARD_DRY=1.
 """
 __doc__ = DOC
@@ -35,23 +28,23 @@ import os, signal, sys, time
 
 UID = os.getuid()
 ROOT = os.environ.get("LAPTOP_CAP_CGROUP", f"/sys/fs/cgroup/user.slice/user-{UID}.slice/user@{UID}.service")
-WATCH = os.path.join(ROOT, os.environ.get("LAPTOP_CAP_GUARD_WATCH", "app.slice"))
+WATCH = os.path.join(ROOT, os.environ.get("LAPTOP_CAP_GUARD_WATCH", "session.slice"))
 AGENTS = os.path.join(ROOT, os.environ.get("LAPTOP_CAP_GUARD_AGENTS", "app.slice/app-t3code.slice/app-t3code-agents.slice"))
 PROC = os.environ.get("LAPTOP_CAP_GUARD_PROC", "/proc")
-PRESSURE = float(os.environ.get("LAPTOP_CAP_GUARD_PRESSURE", "25"))
-TICKS = int(os.environ.get("LAPTOP_CAP_GUARD_TICKS", "3"))
+PRESSURE = float(os.environ.get("LAPTOP_CAP_GUARD_PRESSURE", "40"))
+TICKS = int(os.environ.get("LAPTOP_CAP_GUARD_TICKS", "5"))
 INTERVAL = float(os.environ.get("LAPTOP_CAP_GUARD_INTERVAL", "2"))
-FLOOR = int(os.environ.get("LAPTOP_CAP_GUARD_FLOOR_MB", "400")) * 2 ** 20
-NEAR_CAP = float(os.environ.get("LAPTOP_CAP_GUARD_NEAR_CAP", "0.85"))
-COOLDOWN = float(os.environ.get("LAPTOP_CAP_GUARD_COOLDOWN", "6"))
+FLOOR = int(os.environ.get("LAPTOP_CAP_GUARD_FLOOR_MB", "1024")) * 2 ** 20
+NEAR_CAP = float(os.environ.get("LAPTOP_CAP_GUARD_NEAR_CAP", "0.90"))
+COOLDOWN = float(os.environ.get("LAPTOP_CAP_GUARD_COOLDOWN", "10"))
 DRY = os.environ.get("LAPTOP_CAP_GUARD_DRY") == "1"
 LOG = os.path.expanduser("~/.local/state/machines/laptop-feel.log")
-# An agent's own process: ending it ends the session. Everything else in its scope (tests, browsers, builds) may go.
-MAINS = ("claude", "codex")
+# An agent's own process or shared gateway: ending it ends live sessions. Everything else (tests, browsers, builds) may go.
+MAINS = ("claude", "codex", "agy", "antigravity", "agy-pool", "siso-mcp-gateway")
 
 
 def full_stall_us(path=None):
-    """Microseconds app.slice spent with every task stalled on memory, since boot."""
+    """Microseconds WATCH spent with every task stalled on memory, since boot."""
     with open(os.path.join(path or WATCH, "memory.pressure")) as f:
         for line in f:
             if line.startswith("full "):
@@ -91,6 +84,21 @@ def cmdline(pid):
         return ""
 
 
+def protected(pid, comm):
+    # Linux truncates comm to 15 bytes. Interpreters can also retain their own name.
+    if comm.startswith(MAINS) or comm == "siso-mcp-gatewa":
+        return True
+    if comm not in ("node", "nodejs", "python", "python3"):
+        return False
+    try:
+        with open(f"{PROC}/{pid}/cmdline", "rb") as f:
+            args = f.read(4096).split(b"\0")
+        return any(os.path.basename(a) in (b"agy-pool", b"siso-mcp-gateway", b"siso-mcp-gateway.mjs")
+                   for a in args[:5])
+    except OSError:
+        return False
+
+
 def agents_use():
     try:
         with open(os.path.join(AGENTS, "memory.current")) as f:
@@ -107,7 +115,7 @@ def pick():
     best = None
     for pid in agent_pids():
         info = proc_info(pid)
-        if not info or info[0].startswith(MAINS) or pid == os.getpid():
+        if not info or protected(pid, info[0]) or pid == os.getpid():
             continue
         if best is None or info[1] > best[1]:
             best = (pid, info[1], info[0])
@@ -135,7 +143,8 @@ def log(msg):
 def end(victim, share):
     pid, size, comm = victim
     what = f"{comm} (pid {pid}, {size // 2 ** 20} MB) {cmdline(pid)!r}"
-    msg = f"app.slice fully stalled on memory {share:.0f}% of the last {TICKS * INTERVAL:.0f} s; ended {what}, its agent's session lives"
+    target = os.path.basename(WATCH) or "session.slice"
+    msg = f"{target} fully stalled on memory {share:.0f}% of the last {TICKS * INTERVAL:.0f} s; ended {what}, its agent's session lives"
     if DRY:
         log("DRY RUN, would have " + msg)
         return

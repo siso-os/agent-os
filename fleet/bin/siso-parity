@@ -124,7 +124,8 @@ def still_called(repo, old, new):
     was, now = ({p for p in git("ls-tree", "--name-only", ref, "bin/")} for ref in (old, new))
     calls = []
     for path in sorted(was - now):
-        named = re.compile(rf"(?<![\w.-]){re.escape(path)}(?![\w-]|\.\w)")
+        # agents/harness/bin/ is the monorepo's folder, not ours, though its names can be the same.
+        named = re.compile(rf"(?<![\w.-])(?<!agents/harness/){re.escape(path)}(?![\w-]|\.\w)")
         for hit in git("grep", "-nIF", "-e", path, new, "--", *CODE):
             where, line, text = hit.removeprefix(new + ":").split(":", 2)
             if named.search(text):

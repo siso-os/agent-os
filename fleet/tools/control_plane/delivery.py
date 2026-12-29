@@ -64,11 +64,12 @@ def roots(home, house):
         return [home / name for name in CLIENT["roots"]]
     if house != "siso":
         raise ValueError("unsupported house")
-    return [home / name for name in ("SISO_Workspace", "Projects/siso-os", "Projects/siso-omarchy",
+    return [home / name for name in ("SISO_Workspace", "Projects/siso-os", "Projects/siso-omarchy", "Projects/siso-hosts",
                                      "Projects/siso-ecosystem", "Projects/siso-agent-stack",
                                      "Projects/siso-world-graph", "Projects/siso-token-factory",
                                      "SISO_Workspace/_data/worktrees/siso-os/main",
-                                     "SISO_Workspace/_data/worktrees/siso-omarchy/main")]
+                                     "SISO_Workspace/_data/worktrees/siso-omarchy/main",
+                                     "SISO_Workspace/_data/worktrees/siso-hosts/main")]
 
 
 def ledger(path, committed=None):

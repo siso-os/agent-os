@@ -2,13 +2,13 @@
 machine's database is a fixture file in a temp dir and the service list is injected."""
 import importlib.util, json, os, sqlite3, subprocess, sys, tempfile, unittest
 from unittest import mock
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, '..'))
 spec = importlib.util.spec_from_file_location('fleet', os.path.join(HERE, '..', 'fleet.py'))
 fleet = importlib.util.module_from_spec(spec); spec.loader.exec_module(fleet)
-iso = lambda m: (datetime.now(timezone.utc) - timedelta(minutes=m)).strftime('%Y-%m-%dT%H:%M:%SZ')
+iso = lambda m: (fleet.NOW - timedelta(minutes=m)).strftime('%Y-%m-%dT%H:%M:%SZ')
 H = 60
 
 SCHEMA = '''create table orchestration_v2_projection_threads (thread_id text primary key, project_id text, title text,
@@ -353,7 +353,7 @@ class Board(unittest.TestCase):
         self.assertEqual([c['id'] for c in lane['claims']], ['ls-1'])
         out = fleet.render(d)
         at = next(i for i, l in enumerate(out) if 'fleet board' in l)
-        self.assertEqual(out[at + 1], '        ↳ lane/fleet-a · 10 items/1 runs · claims siso-omarchy bin/fleet.py')
+        self.assertEqual(out[at + 1], '        ↳ lane/fleet-a · 10 items/1 runs · claims siso-hosts bin/fleet.py')
         self.assertEqual(d['lanes'], 3)
         self.assertNotIn('private goal text', json.dumps(d) + '\n'.join(out))
 
@@ -613,8 +613,8 @@ class Leases(unittest.TestCase):
         for spelling in ('acme-v3', 'ACME-AGENCY/acme-v3', 'git@github.com:ACME-AGENCY/acme-v3.git',
                          'https://github.com/ACME-AGENCY/acme-v3/'):
             self.assertEqual(fleet.L.canonical_repo(spelling), 'acme-v3', spelling)
-        for spelling in ('siso-os', 'siso-omarchy', 'acme/siso-omarchy'):
-            self.assertEqual(fleet.L.canonical_repo(spelling), 'siso-omarchy', spelling)
+        for spelling in ('siso-os', 'siso-omarchy', 'acme/siso-omarchy', 'siso-hosts', 'example-org/siso-hosts', 'acme/siso-hosts'):
+            self.assertEqual(fleet.L.canonical_repo(spelling), 'siso-hosts', spelling)
         self.assertEqual(fleet.L.canonical_repo(None), '')
 
 
@@ -696,3 +696,42 @@ class Gates(unittest.TestCase):
         fleet.required_checks(down, run=fake_gh({}, calls), cache=self.cache, now=2001)
         self.assertTrue(calls, 'an unknown answer was cached')
         self.assertEqual(fleet.required_checks({}, run=fake_gh({}), cache=self.cache), [])
+
+
+class PortableRosterAndIdentity(unittest.TestCase):
+    def test_normalize_local_machine_flips_local_by_env_id(self):
+        roster = {
+            'machines': [
+                {'name': 'host-a', 'env': 'env-a', 'ssh': None, 'sleeps': True},
+                {'name': 'host-b', 'env': 'env-b', 'ssh': 'box-b', 'sleeps': False},
+                {'name': 'host-c', 'env': 'env-c', 'ssh': 'box-c', 'sleeps': True},
+            ],
+            'ssh_alias': {'host-a': 'box-a'},
+        }
+        got = fleet.normalize_local_machine(roster, env_id='env-b')
+        by_name = {m['name']: m for m in got['machines']}
+        self.assertIsNone(by_name['host-b']['ssh'])
+        self.assertEqual(by_name['host-a']['ssh'], 'box-a')
+        self.assertEqual(by_name['host-c']['ssh'], 'box-c')
+        # Unknown env_id leaves roster untouched
+        self.assertEqual(fleet.normalize_local_machine(roster, env_id='env-other'), roster)
+
+    def test_shared_coordinator_same_lease_id_is_not_overlap(self):
+        lease_a = {'id': 'ls-shared-1', 'owner': 'o1', 'repo': 'org/repo', 'paths': ['a/**']}
+        lease_b = {'id': 'ls-shared-2', 'owner': 'o2', 'repo': 'org/repo', 'paths': ['a/cli.py']}
+        machines = [
+            {'name': 'host-a', 'reachable': True, 'threads': [], 'helper_lanes': [], 'leases': [lease_a]},
+            {'name': 'host-b', 'reachable': True, 'threads': [], 'helper_lanes': [], 'leases': [dict(lease_a)]},
+        ]
+        self.assertEqual(fleet.overlaps(machines), [])
+        both = [
+            {'name': 'host-a', 'reachable': True, 'threads': [], 'helper_lanes': [], 'leases': [lease_a, lease_b]},
+            {'name': 'host-b', 'reachable': True, 'threads': [], 'helper_lanes': [], 'leases': [dict(lease_a), dict(lease_b)]},
+        ]
+        self.assertEqual(len(fleet.overlaps(both)), 1)
+
+    def test_help_and_missing_roster_exit_cleanly(self):
+        self.assertEqual(fleet.main(['--help']), 0)
+        with tempfile.TemporaryDirectory() as d:
+            missing = os.path.join(d, 'no-such-roster.json')
+            self.assertEqual(fleet.main(['--roster', missing]), 2)

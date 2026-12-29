@@ -4,7 +4,7 @@
 Usage: pr-cost.py [--days 7] [--json] [--check]
 Agent OS v2 step 2 (designs/agent-os/SPEC.md section 2, the first target; review-v2-neon.md section 1 is the arithmetic).
 
-Per house (HOUSES: a private one from the overlay; SISO = example-org/siso and example-org/siso-omarchy, apart and together):
+Per house (HOUSES: a private one from the overlay; SISO = example-org/siso and example-org/siso-hosts, apart and together):
   Claude dollars   the ledger's scan() of this laptop's seats over the window, at list price (ledger.py, read only),
                    split into active and retired threads. The retired list is factory/fleet.json `retired` (each
                    entry's thread and its `previous` ids, minus any thread still named in `leads` or `owners`): the
@@ -41,12 +41,12 @@ import fleet_overlay  # noqa: E402
 
 CONFIG = fleet_overlay.load("pr-cost")
 OTHERS = {house: tuple(repos) for house, repos in CONFIG.get("houses", {}).items()}
-HOUSES = {**OTHERS, "SISO": ("example-org/siso", "example-org/siso-omarchy")}
+HOUSES = {**OTHERS, "SISO": ("example-org/siso", "example-org/siso-hosts")}
 # The printed rows: label, house, repos. One repo's row of a two-repo house gets no dollars per PR (spend is per house).
 ROWS = (*((house, house, repos) for house, repos in OTHERS.items()),
         ("SISO: siso", "SISO", ("example-org/siso",)),
-        ("SISO: siso-omarchy", "SISO", ("example-org/siso-omarchy",)),
-        ("SISO: both", "SISO", ("example-org/siso", "example-org/siso-omarchy")))
+        ("SISO: siso-hosts", "SISO", ("example-org/siso-hosts",)),
+        ("SISO: both", "SISO", ("example-org/siso", "example-org/siso-hosts")))
 PER_PR_ROWS = {*OTHERS, "SISO: siso", "SISO: both"}
 # Codex proxy rates, USD per 1M tokens: (input, cached input, cache write, output). The ledger has no gpt-6.2 price and
 # puts those calls at $0 (review-v2-neon finding 2: unpriced in the ledger). Source: each is priced at its

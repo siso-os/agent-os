@@ -1,7 +1,7 @@
 {
   "shards": "work/evals",
   "pins": {
-    "latest": "caf3a997c86bc40a1b6612d9d154b42df2e3883f",
+    "latest": "da9cd2fbac7fb3097e147d50544c1068d2bc67a4",
     "max_drift": 0,
     "consumers": [
       {

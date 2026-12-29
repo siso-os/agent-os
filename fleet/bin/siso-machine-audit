@@ -21,6 +21,7 @@ Exits 1 only for a CRITICAL finding, so a scheduled run shows as failing when so
 from __future__ import annotations
 
 import argparse
+import contextlib
 import glob
 import json
 import os
@@ -37,6 +38,26 @@ from pathlib import Path
 from typing import Any, Callable
 
 SCHEMA = "siso.machine-audit/1"
+SUMMARY_CODES = (
+    "mcp-gateway-down", "duplicate-stdio-mcp", "permission-popup",
+    "orphaned-pg16", "orphaned-headless-chrome", "orphaned-ffmpeg",
+    "stale-dev-docker", "failed-systemd-units", "dead-jobs",
+    "forbidden-laptop-bloat", "vm-ram-oversubscribed", "vm-cpu-oversubscribed",
+    "hyper-frequent-launchagents", "held-back-runners", "vm-disk-high",
+    "tmpfs-high", "sqlite-wal-bloat", "sqlite-bloat", "stale-agents",
+)
+
+
+def summary_requested(argv: list[str]) -> bool:
+    return any(arg.partition("=")[0] in ("--summary-json", "--summary") for arg in argv)
+
+
+if __name__ == "__main__" and summary_requested(sys.argv[1:]):
+    # Protect startup too: private overlay decoding can fail before main().
+    sys.dont_write_bytecode = True
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
+    sys.excepthook = lambda *_: print("Audit summary unavailable", file=sys.stderr)
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent) + "/tools")
 from control_plane.overlay import load_overlay_json  # noqa: E402
@@ -745,7 +766,7 @@ def probe_disk_os() -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
-def permission_popup(answer: bool, state: Path, wait_s: int = 1800, now: float | None = None) -> dict[str, Any] | None:
+def permission_popup(answer: bool, state: Path | None, wait_s: int = 1800, now: float | None = None) -> dict[str, Any] | None:
     """A macOS permission pop-up that nobody has clicked. macOS asks one at a time, so while it waits, every program that
     opens a file on an external drive hangs for 20 s and then fails. Nobody sits at the Mini: one that has waited `wait_s`
     gets a "no", by restarting this user's permission service. That grants nothing, and macOS starts the service again."""
@@ -754,8 +775,11 @@ def permission_popup(answer: bool, state: Path, wait_s: int = 1800, now: float |
     rows = [line.split(None, 2) for line in _run(["ps", "-axo", "pid=,uid=,comm="])[1].splitlines()]
     pid = next((int(r[0]) for r in rows if len(r) == 3 and r[2].endswith("/TCC.framework/Support/tccd") and int(r[1]) == os.getuid()), 0)
     if not pid or "CFUserNotificationReceiveResponse" not in _run(["sample", str(pid), "1", "-file", "/dev/stdout"], timeout=20.0)[1]:
-        state.unlink(missing_ok=True)
+        if state is not None:
+            state.unlink(missing_ok=True)
         return None
+    if state is None:  # Observation only. The summary needs presence, never elapsed time.
+        return {"service_pid": pid, "waiting_min": 0, "answered_no": False}
     now = now or time.time()
     try:
         seen, since = json.loads(state.read_text())
@@ -1058,15 +1082,39 @@ def render_human(report: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__)
+def audit_summary(report: dict[str, Any]) -> dict[str, Any]:
+    """Construct a new public document. Never forward report keys or values."""
+    severity = {"critical": 0, "warn": 0, "info": 0}
+    codes = dict.fromkeys((*SUMMARY_CODES, "other"), 0)
+    for finding in report["findings"]:
+        level = {"CRITICAL": "critical", "WARN": "warn", "INFO": "info"}[finding["severity"]]
+        severity[level] += 1
+        code = finding.get("code")
+        codes[code if type(code) is str and code in codes else "other"] += 1
+    return {
+        "schema": "siso.machine-audit-summary/1",
+        "os": {"darwin": "macos", "macos": "macos", "linux": "linux"}.get(report["system"]["os"], "other"),
+        "status": {"HEALTHY": "ok", "WARN": "warn", "CRITICAL": "critical"}[report["status"]],
+        "severity_counts": severity,
+        "code_counts": codes,
+    }
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description=__doc__, allow_abbrev=not summary_requested(argv))
+    ap.add_argument("--summary-json", "--summary", action="store_true", help="read-only, shareable counts only (incompatible with --json and --reap)")
     ap.add_argument("--json", action="store_true", help="output machine-readable JSON")
     ap.add_argument("--reap", action="store_true", help="safely stop verified-dead PG16/headless-Chrome/ffmpeg test leaks and invoke `siso-disk tmp --apply`")
     ap.add_argument("--pg-min-age-min", type=int, default=30, help="minimum age (minutes) for orphaned 0-client PG16 reaping (default 30)")
     ap.add_argument("--chrome-min-age-min", type=int, default=10, help="minimum age (minutes) for orphaned 0-CDP-client headless test Chrome reaping (default 10)")
     ap.add_argument("--ffmpeg-min-age-min", type=int, default=30, help="minimum age (minutes) for orphaned 0-client loopback RTMP ffmpeg reaping (default 30)")
     args = ap.parse_args(argv)
+    if args.summary_json and (args.json or args.reap or not summary_requested(argv)):
+        ap.error("invalid summary options")
+    return args
 
+
+def collect_report(args: argparse.Namespace) -> dict[str, Any]:
     procs = collect_processes()
     sys_info = probe_system()
     orphans = detect_orphaned_pg(procs, min_age_s=max(60, args.pg_min_age_min * 60))
@@ -1113,7 +1161,7 @@ def main(argv: list[str] | None = None) -> int:
             "stale_docker": probe_stale_docker(),
         },
         "disk_os": probe_disk_os(),
-        "permission_popup": permission_popup(args.reap, Path.home() / ".local/state/siso/permission-popup.json"),
+        "permission_popup": permission_popup(args.reap, None if args.summary_json else Path.home() / ".local/state/siso/permission-popup.json"),
         "reap": reap_res,
     }
     findings = build_findings(report)
@@ -1125,6 +1173,29 @@ def main(argv: list[str] | None = None) -> int:
     else:
         report["status"] = "HEALTHY"
 
+    return report
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    if summary_requested(argv):
+        # argparse errors echo argv, and collectors can emit warnings with paths.
+        try:
+            with contextlib.redirect_stdout(None), contextlib.redirect_stderr(None):
+                args = parse_args(argv)
+                summary = audit_summary(collect_report(args))
+                output = json.dumps(summary)
+        except SystemExit:
+            print("Invalid summary options", file=sys.stderr)
+            return 2
+        except Exception:
+            print("Audit summary unavailable", file=sys.stderr)
+            return 2
+        print(output)
+        return int(summary["status"] == "critical")
+
+    args = parse_args(argv)
+    report = collect_report(args)
     if args.json:
         print(json.dumps(report, indent=2))
     else:

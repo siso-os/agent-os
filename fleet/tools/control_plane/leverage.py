@@ -603,7 +603,7 @@ def propose_idea(
     effort: str = "M",
     scout: str = "manual",
     stacks_on: list[str] | None = None,
-    repo: str = "siso-omarchy",
+    repo: str = "siso-hosts",
     paths: list[str] | None = None,
     evidence: str = "",
     boundary_risk: str = "",

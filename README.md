@@ -37,7 +37,7 @@ We are not there. What we hold is counted below.
 ## What is inside
 
 <!-- BEGIN generated inventory -->
-**Tracked inventory** · 12 modules · 25 hooks · 9 skill packs · 296 test files · 40 frozen eval jobs
+**Tracked inventory** · 12 modules · 25 hooks · 9 skill packs · 300 test files · 40 frozen eval jobs
 
 **11 CLI verbs** · `bench` · `check` · `eval` · `have` · `inspect` · `map` · `ops` · `ship` · `site` · `ui` · `where`
 <!-- END generated inventory -->

@@ -135,6 +135,7 @@ export function defaultBackends(home = homedir()) {
     codegraph: {
       ...resolveCommandSpec([
         { kind: 'bin', path: join(localBin, 'siso-codegraph-mcp') },
+        { kind: 'bin', path: join(worktrees, 'siso-hosts', 'main', 'bin', 'siso-codegraph-mcp') },
         { kind: 'bin', path: join(worktrees, 'siso-omarchy', 'main', 'bin', 'siso-codegraph-mcp') },
         { kind: 'bin', path: join(projects, 'siso-os', 'bin', 'siso-codegraph-mcp') },
       ], nodeBin),
@@ -144,6 +145,7 @@ export function defaultBackends(home = homedir()) {
     control: {
       ...resolveCommandSpec([
         { kind: 'bin', path: join(localBin, 'siso-control-mcp') },
+        { kind: 'bin', path: join(worktrees, 'siso-hosts', 'main', 'bin', 'siso-control-mcp') },
         { kind: 'bin', path: join(worktrees, 'siso-omarchy', 'main', 'bin', 'siso-control-mcp') },
         { kind: 'bin', path: join(projects, 'siso-os', 'bin', 'siso-control-mcp') },
       ], nodeBin),

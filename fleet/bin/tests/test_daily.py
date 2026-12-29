@@ -23,7 +23,7 @@ COST = {'not_read': "the Mini's transcripts and Gemini (unpriced); laptop seats 
                   'clean': {'v': 9, 'tag': 'MEASURED'}, 'median_lines': {'v': 51, 'tag': 'MEASURED'},
                   'per_clean': {'unknown': 'ledger missing at /x'},
                   'per_clean_with_codex': {'unknown': 'ledger missing at /x'}},
-                 {'label': 'SISO: siso-omarchy', 'house': 'SISO', 'merged': {'v': 4, 'tag': 'MEASURED'},
+                 {'label': 'SISO: siso-hosts', 'house': 'SISO', 'merged': {'v': 4, 'tag': 'MEASURED'},
                   'clean': {'unknown': 'not measured'}, 'median_lines': {'v': 8, 'tag': 'MEASURED'},
                   'per_clean': {'na': 'per house'}, 'per_clean_with_codex': {'na': 'per house'}}]}
 
@@ -168,7 +168,7 @@ class Page(unittest.TestCase):
         self.assertIn('- **ACME:** $5.00 MEASURED per clean PR (20 MEASURED clean of 21 MEASURED merged; active Claude '
                       '$100.00 MEASURED, retired $5.00 MEASURED); with Codex $5.20 PROXY; median 227 MEASURED lines.', md)
         self.assertIn('- **SISO: siso:** UNKNOWN (ledger missing at /x) per clean PR', md)
-        self.assertIn('- **SISO: siso-omarchy:** 4 MEASURED merged, UNKNOWN (not measured) clean', md)
+        self.assertIn('- **SISO: siso-hosts:** 4 MEASURED merged, UNKNOWN (not measured) clean', md)
 
     def test_cost_block_when_pr_cost_cannot_run(self):
         def boom():
@@ -265,7 +265,7 @@ class RedMergesLine(unittest.TestCase):
 
     def test_a_repo_it_cannot_read_is_said(self):
         text = daily.red_merges_line(read=lambda repo: '', now=self.NOW)[0]
-        self.assertIn('could not read siso-omarchy, siso, siso-ecosystem, acme, acme-v3', text)
+        self.assertIn('could not read siso-hosts, siso, siso-ecosystem, acme, acme-v3', text)
 
 
 class UltraQuota(unittest.TestCase):
@@ -529,7 +529,7 @@ class RepeatedMistake(unittest.TestCase):
 
         def gh(*a):
             calls.append(a)
-            return json.dumps(list(seen)) if a[1] == 'list' else 'https://github.com/example-org/siso-omarchy/issues/9\n'
+            return json.dumps(list(seen)) if a[1] == 'list' else 'https://github.com/example-org/siso-hosts/issues/9\n'
         return daily.hand_on_mistake(rows, gh), calls[1:]
 
     def issue(self, group, state='OPEN', closed=None):
@@ -545,7 +545,7 @@ class RepeatedMistake(unittest.TestCase):
 
     def test_an_open_one_gets_todays_count_and_no_second_one_opens(self):
         line, calls = self.hand_on(messages(asked_instead_of_acting=9, claimed_done_or_wrong_facts=20), [self.issue('asked_instead_of_acting')])
-        self.assertIn('9 of the last 200 messages (siso-omarchy #7)', line)
+        self.assertIn('9 of the last 200 messages (siso-hosts #7)', line)
         self.assertEqual([c[:3] for c in calls], [('issue', 'edit', '7')])
 
     def test_a_cause_just_fixed_gives_way_to_the_next(self):

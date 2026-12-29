@@ -46,12 +46,16 @@ class Stalled(unittest.TestCase):
             patch = mock.patch.object(st, name, stand_in)
             patch.start()
             self.addCleanup(patch.stop)
-        for name, value in (('DB', self.file), ('TOLD', pathlib.Path(home.name) / 'told.json')):
+        for name, value in (('DB', self.file), ('TOLD', pathlib.Path(home.name) / 'told.json'), ('LANDER', pathlib.Path(home.name) / 'lander')):
             patch = mock.patch.object(st, name, value)
             patch.start()
             self.addCleanup(patch.stop)
 
+        self.running = ''  # what ps shows on this machine
+
         def run(argv, **_):
+            if argv[0] == 'ps':
+                return subprocess.CompletedProcess(argv, 0, self.running, '')
             self.sent.append((argv[3], argv[4]))
             return subprocess.CompletedProcess(argv, self.exit, '', 'no server')
         patch = mock.patch.object(st.subprocess, 'run', run)
@@ -304,6 +308,49 @@ class Stalled(unittest.TestCase):
         with mock.patch.object(st, 'rest', lambda path: {'total_commits': 251, 'commits': [{'sha': 'a', 'parents': [0]}]}):
             self.assertIsNone(st.inside(self.now(self.changes[0])), 'GitHub names 250 commits at most: not all seen, nothing claimed')
 
+    def test_a_change_whose_landing_runs_already_is_not_told_to_land_again(self):
+        """27 Dec, acme/shop#1675, #1676 and #1677: each had waited 46 minutes in a full line, and one chat was told three times to start a second landing."""
+        self.chat('maker', ('completed', 90))
+        self.change(167, 105, 'maker')
+        self.change(1675, 105, 'maker')
+        self.running = 'node ops/ci/shop-ci.ts land --pr 1675\nbash box-run --pr 167 --check\n'
+        self.assertEqual(self.told(), ['maker'])
+        self.assertIn('land --pr 167`', self.sent[0][1])
+        self.running = ''
+        self.assertEqual(self.told(), ['maker'], 'the landing stopped and the change is still not in main')
+        self.assertIn('land --pr 1675`', self.sent[0][1])
+
+    def test_a_change_on_the_landing_timers_list_is_told_only_once_the_timer_gives_it_up_or_stops(self):
+        """27 Dec, acme/shop: 25 changes stood under `next`, and each would have sent one message. #1672 was not on it any more, and nothing landed it."""
+        self.chat('maker', ('completed', 90))
+        for n in (1628, 1672):
+            self.change(n, 105, 'maker')
+        said = st.LANDER / 'acme/shop.goes/said'
+        said.parent.mkdir(parents=True)
+        said.write_text('landing #1676 #16720, next #1630 #1628')
+        self.assertEqual(self.told(), ['maker'])
+        self.assertIn('land --pr 1672`', self.sent[0][1])
+        os.utime(said, (0, 0))
+        self.assertEqual(self.told(), ['maker'], 'the timer has not written for hours')
+        self.assertIn('land --pr 1628`', self.sent[0][1])
+
+    def test_host_queue_survives_a_rename_and_matches_only_the_active_change(self):
+        said = st.LANDER / f'{st.OMARCHY_REPO}.goes/said'
+        said.parent.mkdir(parents=True)
+        said.write_text('next #42')
+        self.running = '/bin/omarchy-land 43\nsiso-lander --once\n'
+        for n in (42, 43, 4):
+            self.assertEqual(st.being_landed(st.HOSTS_REPO, n, st.DOORS[st.HOSTS_REPO]), n != 4)
+
+    def test_a_line_that_does_not_move_still_reaches_the_owner_of_the_landing_timer(self):
+        self.chat('maker', ('completed', 90))
+        for n in (1, 2, 3):
+            self.change(n, 100 + n, 'maker')
+        self.running = '\n'.join(f'node ops/ci/shop-ci.ts land --pr {n}' for n in (1, 2, 3))
+        self.told()
+        self.assertEqual(['3 changes in acme/shop' in text for _, text in self.sent], [True])
+        self.assertEqual(self.told(), [])
+
     def test_green_wanted_and_forgotten_for_an_hour_is_told_to_land(self):
         """24 Dec, siso-ecosystem#271: the reminder that was right. A note of its own maker stood under it."""
         self.chat('maker', ('completed', 90))
@@ -401,6 +448,8 @@ class Stalled(unittest.TestCase):
         self.change(2, 90, 'maker')
 
         def run(argv, **_):
+            if argv[0] == 'ps':
+                return subprocess.CompletedProcess(argv, 0, '', '')
             self.sent.append((argv[3], argv[4]))
             if 'u/1 ' in argv[4]:
                 raise subprocess.TimeoutExpired(argv, 120)
@@ -461,6 +510,24 @@ class Stalled(unittest.TestCase):
         self.assertEqual(who(), 'old', "a helper's change is its lead's")
         self.links('far', 1, 'o/r', at=0, source='agent')
         self.assertEqual(who(), 'old', 'who linked a change did not make it')
+
+    def test_the_renamed_repo_has_one_owner_and_one_door_under_either_name(self):
+        """siso-omarchy was renamed siso-hosts (27 Dec 2026): GitHub then reports the new name, and the alarm must still find the
+        chat that works there and the way to land."""
+        self.assertEqual(st.DOORS[st.HOSTS_REPO], st.DOORS[st.OMARCHY_REPO])
+        self.assertEqual(st.HOSTS_REPO, 'example-org/siso-hosts')
+        self.chat('shut', ('completed', 9), settledOverride='settled')
+        self.links('shut', 1, 'o/r', at=1)
+        self.chat('hosts', ('completed', 9))
+        self.links('hosts', 2, 'example-org/siso-hosts', at=400)
+        self.chat('omarchy', ('completed', 9))
+        self.links('omarchy', 3, 'example-org/siso-omarchy', at=500)
+        for asked in ('example-org/siso-omarchy', 'example-org/siso-hosts', 'example-org/Siso-Hosts'):
+            self.assertEqual(st.owner(self.db, asked, NOW), 'hosts', asked)   # the newest change there, by whichever name it was linked
+        self.chat('later', ('completed', 9))
+        self.links('later', 4, 'example-org/siso-omarchy', at=100)
+        self.assertEqual(st.owner(self.db, 'example-org/siso-hosts', NOW), 'later')
+        self.assertEqual(st.owner(self.db, 'o/r', NOW), 'later', 'another repo falls back to the landing repo, under either name')
 
     def test_github_that_does_not_answer_does_not_silence_the_rest(self):
         self.chat('a', ('failed', 90))

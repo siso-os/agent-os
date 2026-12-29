@@ -27,7 +27,7 @@ class Day(unittest.TestCase):
 
         def fetch(repo, days, sample):
             self.asked.append((repo, days))
-            if repo.endswith('omarchy'):
+            if repo.endswith('hosts'):
                 raise RuntimeError('HTTP 502')
             return [r for r, _ in two], {r['id']: j for r, j in two}, 0, {'capped': []}
         self.ci.fetch = fetch
@@ -49,7 +49,7 @@ class Day(unittest.TestCase):
             finally:
                 cy.BOX, cy.OUT, cy.tool = real
             newest = json.loads((Path(d) / 'newest.json').read_text())
-            self.assertEqual(newest['repos']['example-org/siso-omarchy'], {'error': 'RuntimeError: HTTP 502'})
+            self.assertEqual(newest['repos']['example-org/siso-hosts'], {'error': 'RuntimeError: HTTP 502'})
             self.assertEqual(newest['repos']['example-org/app']['runs'], 2)
             self.assertEqual(newest['dearest'], [{'check': 'test', 'repo': cy.BEDROCK, 'machine_s': 2400, 'on_it': []}])
             self.assertNotEqual(newest['day'], '2020-01-01')   # a day asked for by hand never replaces the newest

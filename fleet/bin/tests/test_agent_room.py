@@ -28,6 +28,7 @@ class Room(unittest.TestCase):
             self.assertFalse(db.exists())
             with contextlib.closing(sqlite3.connect(db)) as c:
                 c.execute("create table orchestration_v2_projection_runs (provider,status,requested_at,completed_at)")
+                c.execute("create table orchestration_v2_projection_provider_threads (driver,provider_thread_id,provider_session_id)")
                 c.executemany("insert into orchestration_v2_projection_runs values (?,?,?,?)", [
                     ("claudeAgent", "completed", stamp(30), stamp(1)),
                     ("codex", "running", stamp(2), None),
@@ -37,13 +38,45 @@ class Room(unittest.TestCase):
                 c.commit()
             self.assertEqual(room["runs"](db, now), {"running": {"Codex": 2}, "peak_overlap_24h": 2})
 
+    def test_run_totals_use_driver_for_aliases(self):
+        now = datetime.datetime.now(datetime.timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            db = Path(tmp) / "runs.db"
+            with contextlib.closing(sqlite3.connect(db)) as c:
+                c.execute("create table orchestration_v2_projection_runs "
+                          "(provider_thread_id,provider,status,requested_at,completed_at)")
+                c.execute("create table orchestration_v2_projection_provider_threads "
+                          "(provider_thread_id primary key,driver,provider_session_id)")
+                c.executemany("insert into orchestration_v2_projection_provider_threads values (?,?,?)",
+                              [(1, "claudeAgent", "a"), (2, "antigravity", "b"), (3, "codex", "c"), (4, "codex", "c")])
+                c.executemany("insert into orchestration_v2_projection_runs values (?,?,'running',?,null)",
+                              [(i, name, (now - datetime.timedelta(hours=1)).isoformat())
+                               for i, name in enumerate(("alias-a", "alias-b", "codex", "alias-d", "claude"), start=1)])
+                c.commit()
+            self.assertEqual(room["runs"](db, now), {
+                "running": {"Claude": 2, "Gemini/ACP": 1, "Codex": 2}, "peak_overlap_24h": 5,
+                "provider_sessions": {"Gemini/ACP": 1, "Codex": 1}})
+
     def test_renderer_and_agent_children_do_not_overlap(self):
         group = room["bucket"]
         scope = "/" + room["SLICE"] + "/sub.slice/t3code-codex-x.scope"
         self.assertEqual(group(scope, "node", b"/private/tf-mcp.ts"), "Token Factory MCP")
         self.assertEqual(group(scope, "chromium"), "Codex + other children")
         self.assertEqual(group(scope.replace("codex", "claude"), "node"), "Claude + other children")
-        self.assertEqual(group("/app-Hyprland-env.scope", "t3code"), "T3 desktop + server")
+        self.assertEqual(group("/app-Hyprland-env.scope", "t3code"), "T3 desktop")
+        self.assertEqual(group("/app-com.t3tools.T3Code-1.scope", "t3"), "T3 server")
+        self.assertEqual(group("/app-com.t3tools.T3Code-1.scope", "adb"), "Other user processes")
+        self.assertEqual(group(scope, "codex"), "Codex workers")
+        self.assertEqual(group("/outside", "codex"), "CLIs outside T3 slice")
+        self.assertEqual(group("/outside", "Hyprland"), "Window manager")
+        self.assertEqual(group("/outside", "pipewire"), "Audio services")
+        self.assertEqual(group(scope, "node", b"/example/vitest.mjs"), "Build and test processes")
+        self.assertEqual(group(scope, "tsc"), "Build and test processes")
+        self.assertEqual(group(scope, "python3", b"/example/desktop_mcp.py"), "Desktop tool helpers")
+        self.assertEqual(group(scope.replace("codex", "acp"), "agy"), "Gemini/ACP workers")
+        self.assertEqual(group("/voice.slice/x.scope", "node", b"/example/siso-voice-note.mjs"), "Long note transcriber")
+        self.assertEqual(group("/t3os.slice/t3os-spaced.service", "python3"), "T3OS screens")
+        self.assertEqual(group("/app.slice/siso-mcp-gateway.service", "node"), "Shared SISO tools")
         self.assertEqual(group("/session.slice", "owe-render"), "Desktop wallpaper")
         self.assertEqual(group("/app.slice/siso-isles-sky.service", "python3"), "SISO Isles theme")
         self.assertEqual(group("/app.slice/siso-voice-window.service", "python3"), "Voice notes server")
@@ -81,8 +114,53 @@ class Room(unittest.TestCase):
             (agents / "memory.current").write_text(str(6010 * MIB))
             self.assertEqual(measure()["budget_mib"], 0)
             (agents / "memory.high").write_text("max")
+            self.assertIsNone(measure()["slice_high_mib"])
+            self.assertEqual(measure()["budget_mib"], 44)
+            (codex / "memory.current").write_text(str(200 * MIB))
+            self.assertEqual(measure()["budget_mib"], 134)
+            (agents / "memory.max").write_text("max")
             with self.assertRaises(ValueError):
                 measure()
+
+    @patch("os.sched_getaffinity", return_value=set(range(8)), create=True)
+    def test_headless_t3code_service_unit_accepted_for_capacity(self, _affinity):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            agents = root / room["SLICE"]
+            for d in [root / "session.slice", root / "app.slice/app-graphical.slice",
+                      root / "app.slice/t3code.service", agents]:
+                d.mkdir(parents=True, exist_ok=True)
+                for kind in ["memory", "cpu"]:
+                    (d / (kind + ".pressure")).write_text("some avg10=0 avg60=0.1\n")
+            (root / "pressure").mkdir()
+            (root / "pressure/memory").write_text("some avg10=0 avg60=0.2\n")
+            (root / "meminfo").write_text("MemAvailable: 12582912 kB\n")
+            (agents / "memory.events").write_text("oom_kill 0\n")
+            (agents / "memory.swap.current").write_text("0")
+            (agents / "memory.max").write_text(str(11000 * MIB))
+            (agents / "memory.high").write_text(str(9500 * MIB))
+            (agents / "memory.current").write_text(str(100 * MIB))
+            measured = room["capacity"](root, root)
+            self.assertEqual(measured["cores"], 8)
+            self.assertEqual(measured["budget_mib"], 9400)
+            self.assertEqual(measured["oom_kills_lifetime"], 0)
+
+    @patch("os.sched_getaffinity", return_value=set(range(10)), create=True)
+    def test_pure_headless_multi_user_target_without_graphical_or_agent_slices(self, _affinity):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            t3_svc = root / "app.slice/t3code.service"
+            t3_svc.mkdir(parents=True, exist_ok=True)
+            for kind in ["memory", "cpu"]:
+                (t3_svc / (kind + ".pressure")).write_text("some avg10=0 avg60=0.05\n")
+            (root / "pressure").mkdir()
+            (root / "pressure/memory").write_text("some avg10=0 avg60=0.1\n")
+            (root / "meminfo").write_text("MemAvailable: 13631488 kB\n")
+            measured = room["capacity"](root, root)
+            self.assertEqual(measured["cores"], 10)
+            self.assertEqual(measured["budget_mib"], 11264)
+            self.assertIsNone(measured["slice_max_mib"])
+            self.assertEqual(measured["oom_kills_lifetime"], 0)
 
     def test_wait_at_each_boundary(self):
         self.assertFalse(room["reasons"](CALM, 512))

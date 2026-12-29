@@ -16,9 +16,9 @@ class Park(unittest.TestCase):
         os.makedirs(os.path.join(self.src, name, "in"))
         with open(os.path.join(self.src, name, "in", "file"), "wb") as f: f.write(os.urandom(kb * 1024))
 
-    def run_park(self, *args, idle="0.001", cwd=None):
+    def run_park(self, *args, idle="0.001", expire="24", cwd=None):
         time.sleep(.1)
-        env = dict(os.environ, LAPTOP_CAP_PARK_FROM=self.src, LAPTOP_CAP_PARK_TO=self.dst, LAPTOP_CAP_PARK_MIN_MB="0.1", LAPTOP_CAP_PARK_IDLE_MIN=idle)
+        env = dict(os.environ, LAPTOP_CAP_PARK_FROM=self.src, LAPTOP_CAP_PARK_TO=self.dst, LAPTOP_CAP_PARK_MIN_MB="0.1", LAPTOP_CAP_PARK_IDLE_MIN=idle, LAPTOP_CAP_PARK_EXPIRE_HOURS=expire)
         p = subprocess.run([sys.executable, PARK, *args], capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout
@@ -45,6 +45,35 @@ class Park(unittest.TestCase):
         try: self.run_park("--go"); self.assertFalse(self.linked("fresh"))
         finally: job.kill(); job.wait()
         self.run_park("--go"); self.assertTrue(self.linked("fresh"))
+
+    def aged_copy(self):
+        self.entry("tree")
+        self.run_park("--go")
+        old = time.time() - 25 * 3600
+        # Simulate relatime refreshing access times without a write.
+        for base, name in [(self.src, "tree"), (self.dst, "tree"), (self.dst, "tree/in"), (self.dst, "tree/in/file")]:
+            os.utime(os.path.join(base, name), (time.time(), old), follow_symlinks=False)
+        return os.path.join(self.dst, "tree/in/file")
+
+    def test_expiry_observes_the_whole_tree_and_link(self):
+        path = self.aged_copy()
+        self.assertIn("would remove", self.run_park())
+        self.run_park("--go", expire="0")
+        self.assertTrue(self.linked("tree"))
+        with open(path, "rb"):
+            self.run_park("--go")
+            self.assertTrue(self.linked("tree"))
+        self.run_park("--go")
+        self.assertFalse(self.linked("tree"))
+        self.assertFalse(os.path.exists(path))
+
+    def test_recent_nested_write_keeps_old_tree(self):
+        path = self.aged_copy()
+        with open(path, "ab") as f:
+            f.write(b"new")
+        self.run_park("--go")
+        self.assertTrue(self.linked("tree"))
+        self.assertTrue(os.path.isfile(path))
 
     def test_the_copy_goes_when_its_link_is_gone(self):
         self.entry("done"); self.run_park("--go"); self.run_park("--go")

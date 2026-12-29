@@ -23,6 +23,11 @@ You need Python 3.12+, Node 22, git and [ripgrep](https://github.com/BurntSushi/
 stable Rust. It all runs on Linux; on macOS the Linux-only cases are skipped.
 
 ```bash
+bin/siso-machine-audit --summary   # read-only JSON counts with no process details
+bin/siso-leverage board --json     # compare measured benchmarks
+bin/siso-leverage measure --repo agent-os="$(git rev-parse --show-toplevel)" --dry
+bin/laptop-cap-guard pick          # show the candidate without sending a signal
+bin/laptop-cap-park                # preview moves and expiry
 bin/ci-run --inventory     # every test file, and whether something runs it
 bin/ci-run                 # run the suites
 bin/siso-lease-plane --db /tmp/leases.db claim --owner me --repo org/app --paths src/login.py
@@ -30,7 +35,15 @@ bin/siso-lease-plane --db /tmp/leases.db list
 cargo test --manifest-path rust/siso-room-fast/Cargo.toml
 ```
 
-Every command explains itself with `--help`.
+The guard reads desktop pressure from `session.slice` while looking for large children in the agent slice.
+Parked files expire after 24 hours without a write to the link or its contents. Set
+`LAPTOP_CAP_PARK_EXPIRE_HOURS=0` to disable expiry while the link exists.
+
+The scoreboard runs commands from [measured.jsonl](leverage/measured.jsonl) against the selected repository's
+`origin/main`. Use trusted benchmark definitions only. Omit `--dry` to record results locally, or set
+`SISO_SCOREBOARD_RUNS` to choose the output file. The supplied benchmark counts defined proof mutations.
+The Bedrock PR check tests that each edit applies exactly once. Checking that the prover rejects each edit
+requires Bedrock's `packages/formal/prove-core.sh` on Linux x86-64.
 
 ## Your own settings
 

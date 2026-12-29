@@ -28,7 +28,14 @@ That repo's lander lands the pull request (`siso-lander`, every ready change, no
 machine is free: `idle` names the check of everything its main has, green on main's tip for QUIET_MIN minutes. In a repo that never rests
 it is taken `every_hours` all the same. One that its main took back waits those hours too. One nobody took makes way after `every_hours`.
 
+With `merge: false` the owner gets an open change listing any findings to resolve before landing.
+
 A repo with no `kit.lock` that calls the engine's shared workflows gets the same steps; its upgrade is the pinned line.
+To move just such a repo to a curated provider, set both fields on that repo's row, replacing each SHA with all 40 digits:
+  "engine": "siso-os/bedrock",
+  "engine_migration": {"from": {"engine": "siso-os/siso-ecosystem", "tag": "v3.4.0", "sha": "<old>"},
+                       "to": {"tag": "v1.0.0", "sha": "<new>"}}
+Each tag must name that commit on its own main. This authorizes only that pair. Mark a retired repo "archived": true.
 
 `parts` is for a site that runs on copies of SISO's shared code (example-org/siso): the commands that refresh them there, and rebuild what is
 built from them. `{siso}` is a clone whose origin/HEAD is SISO's main. When the first command changes nothing there is nothing to bring.
@@ -116,6 +123,43 @@ def without_past_holds(conf):
     """The repos as they are now: a `hold` whose `until` has come is over."""
     over = lambda r: 'until' in r and minutes(r['until'], now()) >= 0
     return {**conf, 'repos': [{k: v for k, v in r.items() if k != 'hold'} if over(r) else r for r in conf['repos']]}
+
+
+def active(row):
+    return not (row.get('archived') or row.get('hold'))
+
+
+def archive_status(repos):
+    """One read for the whole roster, including repos retired since the config was written."""
+    fields = []
+    for i, repo in enumerate(repos):
+        owner, name = repo.split('/')
+        fields.append(f'r{i}:repository(owner:{json.dumps(owner)},name:{json.dumps(name)}){{isArchived}}')
+    query = 'query{' + ' '.join(fields) + '}'
+    data = json.loads(run('gh', 'api', 'graphql', '-f', f'query={query}', timeout=60)).get('data') or {}
+    if any(not isinstance((data.get(f'r{i}') or {}).get('isArchived'), bool) for i in range(len(repos))):
+        raise Failed('GitHub did not confirm the archive status of every rollout repo')
+    return {repo: data[f'r{i}']['isArchived'] for i, repo in enumerate(repos)}
+
+
+def rollout_settings(conf, known, lookup):
+    """Re-read holds every round and check each active repo at most once per tick."""
+    conf = without_past_holds(conf)
+    rows = conf['repos'] + conf.get('pins', [])
+    blocked = {r['repo'] for r in rows if not active(r)}
+    unknown = sorted({r['repo'] for r in rows} - blocked - known.keys())
+    if unknown and lookup:
+        known.update(lookup(unknown))
+    for key in ('repos', 'pins'):
+        if key not in conf:
+            continue
+        conf[key] = [r.copy() for r in conf[key]]
+        for r in conf[key]:
+            if known.get(r['repo']):
+                r['archived'] = True
+            elif r['repo'] in blocked and active(r):
+                r['hold'] = 'held elsewhere'
+    return conf
 
 
 def minutes(a, b):
@@ -264,12 +308,31 @@ def once_more(world, repo, row, lost, why, unlike):
     return True
 
 
+WORKFLOW_CALL = re.compile(
+    r"""^(?P<uses>[ \t]*(?:-[ \t]+)?uses:[ \t]*)(?P<quote>["']?)(?P<provider>[\w.-]+/[\w.-]+)/"""
+    r"""(?P<workflow>\.github/workflows/[\w.-]+)@(?P<pin>[^\s"'#]+)(?P=quote)[ \t]*(?:#[^\n]*)?$""", re.MULTILINE)
+
+
+def release_pin(pin):
+    return (isinstance(pin, dict) and re.fullmatch(r'v\d+\.\d+\.\d+', str(pin.get('tag')))
+            and isinstance(pin.get('sha'), str) and re.fullmatch(r'[0-9a-f]{40}', pin['sha']))
+
+
+def verified_release(provider, clone, pin):
+    """Check the remote tag (including a peeled annotated tag) and main in this provider alone."""
+    ref = 'refs/tags/' + pin['tag']
+    tags = twice('git', 'ls-remote', f'https://github.com/{provider}.git', ref, ref + '^{}')
+    commits = {name: sha for sha, name in (line.split() for line in tags.splitlines())}
+    if commits.get(ref + '^{}', commits.get(ref)) != pin['sha']:
+        return False
+    return run('git', 'branch', '-r', '--contains', pin['sha'], '--list', 'origin/main', cwd=clone).strip() == 'origin/main'
+
+
 class World:
     """Everything that touches git, GitHub or the disk, so the tests can hand tick() a pretend one."""
 
     def __init__(self, engine):
         self.engine_url = f'https://github.com/{engine}.git'
-        self.calls = re.compile(rf'({re.escape(engine)}/\.github/workflows/[\w.-]+@)([0-9a-f]{{40}})\b([ \t]+#[^\n]*)?')
         self.engine = WORK / 'engine'
         self.name, self.trunk = engine, WORK / 'engine-main'
 
@@ -548,32 +611,72 @@ class World:
         """GitHub merges exactly this commit, and only when its checks are green."""
         run('gh', 'pr', 'merge', str(p['pr']), '-R', self.name, '--auto', '--match-head-commit', p['head'], cwd=self.trunk, timeout=60)
 
-    def deliver(self, repo, sha, need, only=()):
+    def deliver(self, repo, sha, need, only=(), *, engine=None, engine_migration=None):
         """Bedrock's own upgrade, on a local branch. The kit's checks run here; the repo's tests only when no named check will run them."""
         where = WORK / repo.replace('/', '__')
         self.clone(where, f'https://github.com/{repo}.git', only)
         run('git', 'checkout', '-q', '--force', '--detach', 'origin/HEAD', cwd=where)
         if not (where / 'kit.lock').exists():
-            return self.repin(where, sha)
+            return self.repin(where, sha, engine, engine_migration)
+        if engine_migration is not None or engine not in (None, self.name):
+            return {'ok': False, 'reason': 'provider migration is only supported for shared workflow pins without kit.lock'}
         return self.siso('deliver', where, '--ref', sha, *(['--skip-verify'] if need else []))
 
-    def repin(self, where, sha):
+    def repin(self, where, sha, engine=None, engine_migration=None):
         """The same answer as `siso deliver`, for a repo that only calls the engine's workflows. A pin past the release stays."""
-        behind = lambda pin: run('git', 'rev-list', '--count', f'{pin}..{sha}', cwd=self.engine).strip() != '0'
+        target = self.name if engine is None else engine
         files = {f: f.read_text() for f in sorted((where / '.github/workflows').glob('*.y*ml'))}
-        pins = {m[2] for text in files.values() for m in self.calls.finditer(text)}
-        if not pins:
-            return {'ok': False, 'reason': 'it has no kit.lock and calls none of the engine\'s workflows'}
-        old = {p for p in pins if behind(p)}
-        if not old:
-            return {'ok': True, 'reason': 'UP_TO_DATE'}
-        tag, branch = run('git', 'describe', '--tags', '--exact-match', sha, cwd=self.engine).strip(), f'kit/edge-{sha[:7]}'
+        calls = [m for text in files.values() for m in WORKFLOW_CALL.finditer(text) if m['provider'] in (self.name, target)]
+        pins = {m['pin'] for m in calls if m['provider'] == self.name}
+        if target != self.name or engine_migration is not None:
+            mapping = engine_migration if isinstance(engine_migration, dict) else {}
+            source, dest = mapping.get('from'), mapping.get('to')
+            if (not isinstance(target, str) or not re.fullmatch(r'[\w-][\w.-]*/[\w-][\w.-]*', target) or target == self.name
+                    or not release_pin(source) or source.get('engine') != self.name or not release_pin(dest) or dest.get('engine', target) != target):
+                return {'ok': False, 'reason': 'changing providers requires an exact engine_migration release pair'}
+            tag, sha = dest['tag'], dest['sha']
+            if not calls or pins - {source['sha']} or any(m['pin'] != sha for m in calls if m['provider'] == target):
+                return {'ok': False, 'reason': 'workflow pins do not match the mapped releases'}
+            if not verified_release(self.name, self.engine, source):
+                return {'ok': False, 'reason': 'source release does not match its tag and main'}
+            provider = WORK / 'providers' / target
+            self.clone(provider, f'https://github.com/{target}.git', ['.github/workflows'])
+            if not verified_release(target, provider, dest):
+                return {'ok': False, 'reason': 'target release does not match its tag and main'}
+            workflows = run('git', 'ls-tree', '--name-only', '-r', sha, '.github/workflows/', cwd=provider).splitlines()
+            if any(m['workflow'] not in workflows for m in calls):
+                return {'ok': False, 'reason': 'a required workflow is missing from the target release'}
+            if not pins:
+                return {'ok': True, 'reason': 'UP_TO_DATE', 'engine': target, 'tag': tag}
+            old = pins
+        else:
+            pins = {p for p in pins if re.fullmatch(r'[0-9a-f]{40}', p)}
+            if not pins:
+                return {'ok': False, 'reason': 'it has no kit.lock and calls none of the engine\'s workflows'}
+            old = {p for p in pins if run('git', 'rev-list', '--count', f'{p}..{sha}', cwd=self.engine).strip() != '0'}
+            if not old:
+                return {'ok': True, 'reason': 'UP_TO_DATE'}
+            tag = run('git', 'describe', '--tags', '--exact-match', sha, cwd=self.engine).strip()
+
+        rollback = []
+
+        def replace(m, path):
+            if m['provider'] != self.name or m['pin'] not in old:
+                return m[0]
+            rollback.append({'file': str(path.relative_to(where)), 'workflow': m['workflow'], 'old_provider': self.name,
+                             'old_sha': m['pin'], 'new_provider': target, 'new_sha': sha})
+            return f"{m['uses']}{m['quote']}{target}/{m['workflow']}@{sha}{m['quote']} # {tag}"
+
+        branch = f'kit/edge-{sha[:7]}'
         run('git', 'checkout', '-q', '-B', branch, cwd=where)
         for f, text in files.items():
-            f.write_text(self.calls.sub(lambda m: f'{m[1]}{sha} # {tag}' if m[2] in old else m[0], text))
+            changed = WORKFLOW_CALL.sub(lambda m: replace(m, f), text)
+            if changed != text:
+                f.write_text(changed)
         run('git', '-c', 'user.name=siso-ecosystem', '-c', 'user.email=ecosystem@localhost.invalid',
             'commit', '-q', '-am', f'ci: shared checks from Bedrock {tag}', cwd=where)
-        return {'ok': True, 'branch': branch, 'findings': 0, 'verifyReason': 'VERIFY_SKIPPED: only the pinned line moved'}
+        return {'ok': True, 'branch': branch, 'findings': 0, 'verifyReason': 'VERIFY_SKIPPED: only the pinned line moved',
+                'engine': target, 'tag': tag, 'rollback': rollback}
 
     def modules(self, repo):
         """Bedrock's own upgrade of the code this repo copied, as a pull request. None when it copied nothing."""
@@ -641,6 +744,14 @@ class World:
                 f'It merges by itself once the checks are green on `{head[:12]}`. To stop it, close this pull request. '
                 'Push to it and it is yours: this job will not merge, replace or close it. '
                 'To undo it later, revert the merge.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)')
+        if got.get('findings'):
+            body = (f'Bedrock {tag} found issues that need fixing before this change can land.\n\n'
+                    + '\n'.join(f'- {f}' for f in findings(got)) + '\n\nFix these on this branch or on main and rerun the checks. '
+                    'Pushing to this branch stops automatic updates.\n\nOpened by `siso-kit-rollout`.')
+        if got.get('rollback'):
+            body += '\n\nWorkflow pins for rollback\n' + '\n'.join(
+                f"- `{p['file']}` uses `{p['workflow']}` from `{p['old_provider']}@{p['old_sha']}` → `{p['new_provider']}@{p['new_sha']}`"
+                for p in got['rollback'])
         found = json.loads(run('gh', 'pr', 'list', '-R', repo, '--head', branch, '--state', 'open', '--json', 'number'))
         if found:
             return found[0]['number']
@@ -732,6 +843,18 @@ def on_main(world, repo, row, need):
     return *verdict(checks, need), checks, old
 
 
+def findings(got):
+    """What the kit's check found on the upgraded repo, one line each. An engine from before 26 Dec 2026 names only the rules."""
+    first = [f"{f['rule']} in {f['file']}: {f['message']}" + (f" Fix: {f['fix']}" if f.get('fix') else '') for f in got.get('first', [])]
+    return first or [f'{rule}, {n} time(s)' for rule, n in got.get('topRules', [])]
+
+
+def why_not(got):
+    """Why an upgrade cannot land by itself, in one line that names the rules."""
+    found = f"{got.get('findings', '?')} finding(s) after the upgrade" + ''.join(f'; {f}' for f in findings(got)[:3])
+    return got.get('verifyReason') or got.get('reason') or found
+
+
 def in_the_end(row, old):
     """What to remember of an upgrade that is done: a check that needed a second go is one that somebody has to make reliable."""
     return '; '.join(([f"{SECOND_GO}: {', '.join(row['second'])}"] if row.get('second') else []) + ([f"red before this update too: {', '.join(sorted(old))}"] if old else []))
@@ -741,16 +864,20 @@ def advance(world, state, conf, row):
     """One step for one repo. Raises Failed when the world did not answer; that is retried, not held."""
     repo, need = conf['repo'], conf['required']
     if row['step'] == 'todo':
-        got = world.deliver(repo, state['sha'], need, conf.get('only', ()))
+        provider = {k: conf[k] for k in ('engine', 'engine_migration') if k in conf}
+        got = world.deliver(repo, state['sha'], need, conf.get('only', ()), **provider)
+        row.update({k: got[k] for k in ('engine', 'tag', 'rollback') if k in got})
         if got.get('ok') and got.get('reason') in ('UP_TO_DATE', 'AHEAD'):
             return move(row, 'done', 'was already on it or past it')
         # Named checks run the same tests on the pull request, so what the machine here skipped or could not finish does not decide.
         only_tests = need and got.get('verifyReason') and got.get('findings') == 0 and not got.get('kept')
-        if not got.get('ok') or not (got.get('readyToAutoMerge') or only_tests):
-            return move(row, 'held', got.get('verifyReason') or got.get('reason') or f"{got.get('findings', '?')} finding(s) after the upgrade")
+        # Findings are for whoever lands it: a repo that lands its own gets the upgrade with them, and its checks stay red until they are gone.
+        theirs = not conf.get('merge', True) and got.get('ok') and got.get('branch') and (got.get('findings') or 0) > 0 and not got.get('kept')
+        if not theirs and (not got.get('ok') or not (got.get('readyToAutoMerge') or only_tests)):
+            return move(row, 'held', why_not(got))
         row.update(head=world.push(repo, got['branch'], row.get('head')), branch=got['branch'], local=(got.get('verifyReason') or '')[:300])
-        row['pr'] = world.open(repo, state['tag'], got, row['head'])
-        return move(row, 'waiting' if conf.get('merge', True) else 'owner')
+        row['pr'] = world.open(repo, got.get('tag', state['tag']), got, row['head'])
+        return move(row, 'waiting' if conf.get('merge', True) else 'owner', why_not(got) if theirs else '')
     if row['step'] == 'waiting':
         p = world.pull(repo, row['pr'])
         if p['state'] == 'MERGED':
@@ -1203,12 +1330,12 @@ def no_machine(row):
     return row['step'] == 'waiting' and row.get('asleep') and minutes(row['at']['waiting'], now()) > ASLEEP_MIN
 
 
-def moving(state):
+def moving(state, allowed=None):
     """Is an upgrade to this release open, or merged and not yet proven? Releases can land every ten minutes and a repo needs about that long
     to take one, so a newer release waits: dropping this one each time would leave the last repos with none. LIMIT_MIN ends the wait.
     A repo whose checks have found no machine for ASLEEP_MIN holds nobody back: it loses nothing by getting the newer one instead."""
     under_way = lambda row: row['step'] == 'landed' or row['step'] == 'waiting' and not no_machine(row)
-    return not state.get('stopped') and any(under_way(row) for row in state.get('repos', {}).values())
+    return not state.get('stopped') and any(under_way(row) for repo, row in state.get('repos', {}).items() if allowed is None or repo in allowed)
 
 
 def resting(r, state):
@@ -1247,7 +1374,7 @@ def stops(held, first):
 def turns(conf, state):
     """(a repo's settings, its row) in the order in which they go: all that this release is still to do now. Each is judged when its turn comes:
     the others start in the same round in which a first one is done, and none after a stop."""
-    rows, repos = state['repos'], [r for r in conf['repos'] if not r.get('hold') and r.get('kit', True) and not r.get('follows') and not resting(r, state)]
+    rows, repos = state['repos'], [r for r in conf['repos'] if active(r) and r.get('kit', True) and not r.get('follows') and not resting(r, state)]
     for r in repos:
         rows.setdefault(r['repo'], {'step': 'todo', 'why': '', 'at': {'todo': now()}})
     first = [r for r in repos if r.get('first')]
@@ -1269,7 +1396,7 @@ def let_go(world, conf, state, trouble):
     """A repo held for a red main is done once that same commit is green after all. A newer commit says nothing: the upgrade may be reverted in it."""
     for r in conf['repos']:
         row = state['repos'].get(r['repo'], {})
-        if row.get('step') != 'held' or not row.get('merge') or r.get('hold'):
+        if row.get('step') != 'held' or not row.get('merge') or not active(r):
             continue
         try:
             said, _, _, old = on_main(world, r['repo'], row, r['required'])
@@ -1326,6 +1453,7 @@ def sum_up(state, trouble):
     look = [f"{k} copied code #{v['pr']}: {v['why'] or 'waiting for its owner'}" for k, v in state['modules'].items() if v['step'] == 'held' or stale(v)]
     look += [f"{k} shared parts #{v['pr']}: {v['why'] or 'waiting for its owner'}" for k, v in state['parts'].items() if v['step'] == 'held' or stale(v)]
     look += [f"{k} did not take {v['sha'][:12]}: {v['why']}" for k, v in state['follows'].items() if v['step'] == 'look' and v['why']]
+    look += [f"{k} has to mend something first, in #{v['pr']}: {v['why']}" for k, v in state['follows'].items() if v['step'] == 'owner' and v['why']]
     mine = state.get('release')
     if mine and minutes(mine['at'], now()) > RELEASE_MIN:
         look.append(f"the engine's own release v{mine['version']} #{mine['pr']} has been open for {round(minutes(mine['at'], now()) / 60, 1)} h")
@@ -1338,23 +1466,24 @@ def sum_up(state, trouble):
 
 def begin(world, conf, state):
     """(the state for the newest release, or for the one that is still on its way; what did not answer)"""
-    blind = [r['repo'] for r in conf['repos'] if r.get('kit', True) and r.get('merge', True) and not r['required'] and not r.get('hold')]
+    allowed = {r['repo'] for r in conf['repos'] if active(r)}
+    blind = [r['repo'] for r in conf['repos'] if active(r) and r.get('kit', True) and r.get('merge', True) and not r['required']]
     if blind:
         raise Failed(f"{', '.join(blind)} would merge with no named check: list one in `required`, or set `merge: false`")
     trouble = []
     try:
         tag, sha = world.latest()
     except Failed as e:
-        if not moving(state):
+        if not moving(state, allowed):
             raise
         tag, sha, trouble = state['tag'], state['sha'], [str(e)]  # the one on its way goes on
     if number(tag) < number(conf.get('from', tag)):
         return {'at': now(), 'tag': tag, 'ok': True, 'error': '', 'repos': {}, 'note': f"waiting for {conf['from']}, the first release this job may deliver"}, []
-    if state.get('tag') != tag and moving(state):
+    if state.get('tag') != tag and moving(state, allowed):
         state['next'], tag, sha = tag, state['tag'], state['sha']
     elif state.get('tag') != tag:
         for repo, row in state.get('repos', {}).items():
-            if row.get('pr') and row['step'] in ('waiting', 'held', 'owner'):
+            if repo in allowed and row.get('pr') and row['step'] in ('waiting', 'held', 'owner'):
                 p = world.pull(repo, row['pr'])
                 if p['state'] == 'OPEN' and p['head'] == row['head']:  # with anybody's commits on it, it is theirs
                     world.replace(repo, row, tag)
@@ -1369,7 +1498,7 @@ def begin(world, conf, state):
 
 def rest(world, conf, state, keep):
     """All that is no upgrade of a repo's kit. Returns what did not answer."""
-    trouble, listed = [], [r for r in conf['repos'] if not r.get('hold')]
+    trouble, listed = [], [r for r in conf['repos'] if active(r)]
     for step in (tick_modules, tick_parts):
         trouble += step(world, state, listed)
         keep(state)
@@ -1380,7 +1509,12 @@ def rest(world, conf, state, keep):
             trouble.append(f'{what}: {e}')
         keep(state)
     log = STATE / 'history.jsonl'
-    trouble += pins.tick(run, conf, state, log.read_text().splitlines() if log.exists() else [], minutes, Failed)
+    clients = [r for r in conf.get('pins', []) if active(r)]
+    if clients:
+        # A curated release with the same tag is not proof of a release of the default engine.
+        history = log.read_text().splitlines() if log.exists() else []
+        proven = [line for line in history if json.loads(line).get('engine', conf['engine']) == conf['engine']]
+        trouble += pins.tick(run, {**conf, 'pins': clients}, state, proven, minutes, Failed)
     keep(state)
     return trouble
 
@@ -1390,7 +1524,7 @@ def tick(world, conf, state, keep=lambda state: None):
     state, trouble = begin(world, conf, state)
     if 'note' in state:
         return state
-    trouble += tick_kits(world, conf, state, keep)[0] + tick_follows(world, state, [r for r in conf['repos'] if not r.get('hold')])
+    trouble += tick_kits(world, conf, state, keep)[0] + tick_follows(world, state, [r for r in conf['repos'] if active(r)])
     return sum_up(state, trouble + rest(world, conf, state, keep))
 
 
@@ -1426,7 +1560,7 @@ def on_its_way(conf, state):
     """Has a repo something to do before the next tick? And the repos that follow the engine's main and are about to get a commit of it."""
     kits = any((row['step'] != 'todo' or 'failed' not in row) and not no_machine(row) for _, row in turns(conf, state)) if state['repos'] else False
     rows = state['follows']
-    return kits, [r for r in conf['repos'] if r.get('follows') and not r.get('hold') and rows.get(r['repo'], {}).get('step') in ('proving', 'todo')]
+    return kits, [r for r in conf['repos'] if r.get('follows') and active(r) and rows.get(r['repo'], {}).get('step') in ('proving', 'todo')]
 
 
 def rounds(world, settings, state, keep):
@@ -1450,7 +1584,7 @@ def rounds(world, settings, state, keep):
                     return state
                 write(state)
             trouble, landed = tick_kits(world, conf, state, write, patient=True)
-            trouble += tick_follows(world, state, [r for r in conf['repos'] if not r.get('hold')] if full else on_its_way(conf, state)[1])
+            trouble += tick_follows(world, state, [r for r in conf['repos'] if active(r)] if full else on_its_way(conf, state)[1])
             if full:
                 beside = TheRest(world, conf, state)
             sum_up(state, unread + trouble + others)
@@ -1520,7 +1654,7 @@ class Beside:
         self.thread.join()
 
 
-def do_tick():
+def do_tick(lookup=None):
     """0, or AGAIN when it came to its ceiling with work left."""
     STATE.mkdir(parents=True, exist_ok=True)
     with open(STATE / 'lock', 'w') as lock:
@@ -1528,7 +1662,8 @@ def do_tick():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return 0  # the last tick is still delivering
-        settings, old = lambda: without_past_holds(json.loads(CONFIG.read_text())), read(STATE / 'state.json', {})
+        known, old = {}, read(STATE / 'state.json', {})
+        settings = lambda: rollout_settings(json.loads(CONFIG.read_text()), known, lookup)
         kept, had = copy.deepcopy(old), {k: v['step'] for k, v in old.get('modules', {}).items()}
 
         def keep(state):
@@ -1539,14 +1674,16 @@ def do_tick():
                 if row['step'] in OVER and before != row['step']:
                     line = {'tag': state['tag'], 'repo': repo, 'step': row['step'], 'why': row['why'], 'pr': row.get('pr'), 'began': row['at'].get('todo'),
                             'released': state['released'], 'at': row['at'][row['step']], 'minutes': minutes(state['released'], row['at'][row['step']])}
+                    line.update({k: row[k] for k in ('engine', 'tag', 'rollback') if k in row})
                     with open(STATE / 'history.jsonl', 'a') as f:
                         f.write(json.dumps(line) + '\n')
             kept = copy.deepcopy(state)
 
         left = False
         try:
-            with Beside(World(settings()['engine']), old) as queue:
-                state = rounds(World(settings()['engine']), settings, old, keep)
+            engine = json.loads(CONFIG.read_text())['engine']
+            with Beside(World(engine), old) as queue:
+                state = rounds(World(engine), settings, old, keep)
                 left = bool(state.get('repos')) and any(on_its_way(settings(), state))
         except Failed as e:
             since = kept.get('since') or now()
@@ -1588,10 +1725,12 @@ def do_status():
     for r in conf['repos']:
         row = state.get('repos', {}).get(r['repo'], {})
         word = f"skipped{' until ' + r['until'] if 'until' in r else ''}: {r['hold']}" if r.get('hold') else row.get('step', 'todo') if r.get('kit', True) else 'no kit'
-        if r.get('follows') and not r.get('hold'):
+        if r.get('archived'):
+            word = 'skipped: archived'
+        elif r.get('follows') and active(r):
             row = state.get('follows', {}).get(r['repo'], {'step': 'look'})
             word = f"follows main, {row['step']} {row.get('sha', '')[:12]}" + (f", the last one took {row['took']} min from the engine's main" if 'took' in row else '')
-        elif not r.get('hold') and resting(r, {'repos': {}, **state}):
+        elif active(r) and resting(r, {'repos': {}, **state}):
             word = f"took one {round(minutes(state['last'][r['repo']], now()) / 60, 1)} h ago, the next after {r['every_hours']} h"
         print(f"  {r['repo']}: {word}" + (f" #{row['pr']}" if row.get('pr') else '') + (f" ({row['why']})" if row.get('why') else ''))
         door = HOME / f".local/share/siso-lander/{r['repo']}.goes/said"  # omarchy-land's last step in a repo with a door of its own
@@ -1619,7 +1758,7 @@ def do_status():
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('do', choices=('tick', 'status'))
-    said = {'tick': do_tick, 'status': do_status}[ap.parse_args(argv[1:]).do]()
+    said = do_tick(archive_status) if ap.parse_args(argv[1:]).do == 'tick' else do_status()
     if said == AGAIN:  # at once and not at the timer's next start, in a new process: that one reads the newest code
         os.execv(sys.executable, [sys.executable, *argv])
     return said

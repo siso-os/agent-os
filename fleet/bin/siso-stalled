@@ -16,7 +16,7 @@ The first three are read from T3's own records, the last from GitHub:
             push. The helper gets manual landing instructions, as does its lead if the chat is put away. When three or more
             changes wait in one repo, the owner of the landing timer also hears about it. Timing completed merges alone
             can miss a stalled queue. Before each message, GitHub is checked again. No message goes out if the change
-            has landed, depends on an open change or is queued inside a newer one. Close a change fully covered by a
+            has landed, is being landed on this machine or is on the landing timer's list, depends on an open change or is queued inside a newer one. Close a change fully covered by a
             newer one. A red check or conflict calls for a fix first. The message includes the first line of the failure
             and quotes comments made since the last push.
 
@@ -31,6 +31,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -38,22 +39,24 @@ DATA = Path(os.environ.get('T3CODE_HOME', Path.home() / '.t3')) / 'userdata'
 # T3's database: state.sqlite, or statev<N>.sqlite after a schema change. The newest one.
 DB = max([*DATA.glob('state.sqlite'), *DATA.glob('statev[0-9].sqlite')], default=DATA / 'state.sqlite')
 TOLD = Path.home() / '.local/state/siso-stalled/told.json'
+LANDER = Path.home() / '.local/share/siso-lander'  # where the landing timer (siso-lander) keeps its list for each repo
 FAILED_MIN, UNCLOSED_MIN, DAY_MIN = 60, 20, 24 * 60
-WAITING_MIN, WAITING_DAYS, PILE = 60, 3, 3
+WAITING_MIN, WAITING_DAYS, PILE, LISTED_MIN = 60, 3, 3, 180
 ITSELF, LEAD = 't.thread_id', "coalesce(json_extract(t.payload_json, '$.lineage.rootThreadId'), t.thread_id)"
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent) + '/tools')
-from control_plane.leases import repo_key  # noqa: E402
+from control_plane.leases import HOSTS_REPO_NAMES, repo_key  # noqa: E402
 from control_plane.overlay import load_overlay_json  # noqa: E402
 
 PRIVATE = load_overlay_json('factory/overlay/bin-siso-stalled.json', {})
 OWNER = load_overlay_json('factory/overlay/bin-fleet_overlay.json', {}).get('owner', 'the owner')
-SISO_ORG, OMARCHY_NAME = repo_key('siso-omarchy')
+SISO_ORG, _ = repo_key('siso-hosts')
 SISO_REPO = f'{SISO_ORG}/siso'
-OMARCHY_REPO = f'{SISO_ORG}/{OMARCHY_NAME}'
+OMARCHY_REPO = f'{SISO_ORG}/siso-omarchy'
+HOSTS_REPO = f'{SISO_ORG}/siso-hosts'   # the same repo under its new name (27 Dec 2026): GitHub reports that one after the rename
 OURS = (*PRIVATE.get('owners', ()), SISO_ORG, 'siso-os')
 DOORS = {**PRIVATE.get('doors', {}),
-         SISO_REPO: 'bin/land --prove && bin/land', OMARCHY_REPO: 'siso-lander --once', 'siso-os/siso-ecosystem': 'gh pr merge {n} --auto -R {repo}'}
+         SISO_REPO: 'bin/land --prove && bin/land', OMARCHY_REPO: 'siso-lander --once', HOSTS_REPO: 'siso-lander --once', 'siso-os/siso-ecosystem': 'gh pr merge {n} --auto -R {repo}'}
 BY_HAND = 'gh pr merge {n} --squash --match-head-commit {head} -R {repo}, once its checks are green'
 CHANGE = '''number title url createdAt headRefOid
   mergeable baseRefName isCrossRepository repository { nameWithOwner defaultBranchRef { name
@@ -193,7 +196,7 @@ def owner(db, repo, now):
     Names written down here went stale: on 24 Dec two of the four chats the alarms rang were closed, and one was on another machine."""
     rows = made(db)
     for where in (repo.lower(), OMARCHY_REPO, None):
-        for chat in dict.fromkeys(c for c, r, _ in rows if where in (r, None)):
+        for chat in dict.fromkeys(c for c, r, _ in rows if where is None or repo_key(where) == repo_key(r)):
             if is_open(db, chat, now):
                 return chat
     return rows[0][0]  # all closed: a chat that wakes up is better than an alarm that nobody gets
@@ -356,11 +359,35 @@ def last_word(c, maker, now):
         why = f'{why} Read this first, written on it after that push: "{first_line(others[-1])}" '.lstrip()
     if kind in ('noted', 'waiting'):
         door = DOORS.get(repo, BY_HAND).format(n=n, repo=repo, head=c['headRefOid'])
+        if being_landed(repo, n, door):
+            return 'landing', ''
         why += (f"{'If that does not stop it' if words else 'Do not wait for a machine'}: land it now with `{door}`, in a checkout of {'that branch' if repo == SISO_REPO else 'that repo'}.")
     elif held:
         why = f'{why.rstrip()} Then take the label `hold` off.'
     return kind, (f"PLEASE: {'your change' if maker else 'a change whose chat is closed or not on this Mac,'} {url} (\"{c['title']}\") is not in main {ago:.0f} minutes after its last push. "
                   f"{why.rstrip()} If it is not wanted any more, close it. (siso-stalled, sent once for each push)")
+
+
+def being_landed(repo, n, door):
+    """Suppress duplicate requests while a fresh timer list or a running command names this change."""
+    hosts = repo_key(repo) == repo_key(HOSTS_REPO)
+    names = [f'{SISO_ORG}/{name}' for name in HOSTS_REPO_NAMES] if hosts else [repo]
+    for name in names:
+        said = LANDER / f'{name}.goes/said'
+        try:
+            if time.time() - said.stat().st_mtime < LISTED_MIN * 60 and str(n) in re.findall(r'#(\d+)', said.read_text()):
+                return True
+        except FileNotFoundError:
+            continue
+    # A repo-wide command does not identify which change is landing.
+    commands = [door] if '{n}' in DOORS.get(repo, BY_HAND) else []
+    if hosts:
+        commands.append(f'omarchy-land {n}')
+    if not commands:
+        return False
+    shown = subprocess.run(['ps', '-axo', 'command='], capture_output=True, text=True, timeout=20)
+    return any(re.search(r'(?<![\w.-])' + re.escape(command) + r'(?!\S)', shown.stdout) for command in commands)
+
 
 
 def remember(told):
@@ -417,6 +444,8 @@ def main(argv):
                 continue
             if text or not send:  # what stays silent would fill the log every 15 minutes
                 print(f'{kind:8} {ago:4.0f} min  {title[:60]}  -> {(chat or "nobody made it here: " + rings[repo]) if text else "nobody is told"}  {key}')
+            if kind == 'landing':
+                piles[repo].append(ago)
             if not text:
                 continue
             tell(chat or rings[repo], [key], text)

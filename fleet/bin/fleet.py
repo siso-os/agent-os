@@ -318,7 +318,18 @@ def overlaps(machines):
     one repo whose path globs overlap (leases.paths_overlap), wherever they were claimed. (b) Two separate lanes, not
     one lead and its own helpers, working the same branch now or in the last 2 hours."""
     out = []
-    held = [(m['name'], lease) for m in machines if m['reachable'] for lease in m.get('leases') or []]
+    held = []
+    seen_ids = set()
+    for m in machines:
+        if not m['reachable']:
+            continue
+        for lease in m.get('leases') or []:
+            lid = lease.get('id')
+            if lid and lid in seen_ids:
+                continue   # same lease returned by a shared remote lease coordinator on multiple machines
+            if lid:
+                seen_ids.add(lid)
+            held.append((m['name'], lease))
     for i, (ma, a) in enumerate(held):
         for mb, b in held[i + 1:]:
             repo = L.canonical_repo(a.get('repo'))
@@ -770,8 +781,72 @@ def int_flag(argv, name, default):
     return default
 
 
+def str_flag(argv, name):
+    if name in argv and argv.index(name) + 1 < len(argv):
+        return argv[argv.index(name) + 1]
+    return None
+
+
+def local_env_id(env_file=None):
+    override = os.environ.get('SISO_T3_ENV_ID', '').strip()
+    if override:
+        return override
+    path = env_file or os.path.expanduser('~/.t3/userdata/environment-id')
+    try:
+        return open(path, encoding='utf-8').read().strip() or None
+    except OSError:
+        return None
+
+
+def normalize_local_machine(roster, env_id=None):
+    """Align local vs remote transport with the machine running fleet.py by matching its T3 environment-id."""
+    if not isinstance(roster, dict) or not roster.get('machines'):
+        return roster
+    me = env_id if env_id is not None else local_env_id()
+    if not me:
+        return roster
+    machines = roster.get('machines') or []
+    if not any(m.get('env') == me for m in machines):
+        return roster
+    aliases = roster.get('ssh_alias') or {}
+    updated = []
+    for m in machines:
+        copy = dict(m)
+        if copy.get('env') == me:
+            copy['ssh'] = None
+            copy['via'] = None
+        elif not copy.get('ssh') and not copy.get('via'):
+            copy['ssh'] = copy.get('ssh_host') or aliases.get(copy['name']) or copy['name']
+        updated.append(copy)
+    return {**roster, 'machines': updated}
+
+
+def resolve_roster_path(argv, default_path=None):
+    """Find the private fleet roster without crashing when run from a public checkout."""
+    explicit = str_flag(argv, '--roster') or os.environ.get('SISO_FLEET_ROSTER', '').strip()
+    if explicit:
+        return os.path.expanduser(explicit)
+    candidates = [
+        default_path or ROSTER,
+        os.path.expanduser('~/.config/siso/fleet.json'),
+        os.path.join(os.path.expanduser('~'), 'Projects', 'siso-os', 'factory', 'fleet.json'),
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
+    return None
+
+
 def main(argv=sys.argv[1:]):
-    roster = json.load(open(ROSTER, encoding='utf-8'))
+    if '-h' in argv or '--help' in argv:
+        print((__doc__ or '').strip())
+        return 0
+    roster_path = resolve_roster_path(argv)
+    if not roster_path or not os.path.isfile(roster_path):
+        print('fleet.py: no fleet roster found. Pass --roster <path>, set SISO_FLEET_ROSTER, '
+              'or install ~/.config/siso/fleet.json.', file=sys.stderr)
+        return 2
+    roster = normalize_local_machine(json.load(open(roster_path, encoding='utf-8')))
     with ThreadPoolExecutor(4) as ex:   # the machines, the tailnet, the ssh matrix and the merge gates are independent
         net = ex.submit(tailnet.network, roster)
         reach = None if '--no-reach' in argv else ex.submit(reach_matrix, roster, '--reach-refresh' in argv)

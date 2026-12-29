@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import resource
 import shutil
 import signal
 import statistics
@@ -442,13 +443,16 @@ class TestQuietPassNative(unittest.TestCase):
             nat_env = self._env(st)
             py_env = {**nat_env, "SISO_NATIVE_DISABLE": "1"}
 
+            # Processor time, not the clock: on a shared runner a wait for a free core landed on the native side (12 ms of clock for
+            # a run that costs about 1) and main went red.
             def median_ms(argv: list[str], env: dict[str, str], runs: int = 12) -> float:
                 subprocess.run(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
                 samples = []
                 for _ in range(runs):
-                    t0 = time.perf_counter()
+                    before = resource.getrusage(resource.RUSAGE_CHILDREN)
                     r = subprocess.run(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                    samples.append((time.perf_counter() - t0) * 1000.0)
+                    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+                    samples.append((after.ru_utime - before.ru_utime + after.ru_stime - before.ru_stime) * 1000.0)
                     self.assertEqual(r.returncode, 0)
                 return statistics.median(samples)
 

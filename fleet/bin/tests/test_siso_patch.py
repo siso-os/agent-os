@@ -24,7 +24,8 @@ def quiet_pass_inside(cmd, *args, **kw):
     """subprocess.run, except that quiet-pass runs in this process; the check it runs is still really started."""
     if cmd[:2] != [sys.executable, str(core.QUIET_PASS)]:
         return START(cmd, *args, **kw)
-    return inproc.run(cmd, cwd=kw["cwd"], env=kw["env"], text=True)
+    # Native exec would replace the test process.
+    return inproc.run(cmd, cwd=kw["cwd"], env={**kw["env"], "SISO_NATIVE_DISABLE": "1"}, text=True)
 
 FAKE_SH = textwrap.dedent('''\
     #!/bin/sh

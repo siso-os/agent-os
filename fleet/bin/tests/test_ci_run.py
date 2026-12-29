@@ -405,6 +405,46 @@ class CiRunTest(unittest.TestCase):
         self.assertEqual(order[0], "test_slow_b.py")
         self.assertEqual([j.key for j in jobs][:2], ["inventory", "rows"])
 
+    @linux
+    def test_fresh_uses_uncached_times_and_breaks_ties_in_plan_order(self):
+        self.cached()
+        times = {"rows": 12, "homes": 12, "test_dep.py": 30}
+        for path in self.cache.glob("*.json"):
+            records = json.loads(path.read_text())
+            records[0]["seconds"] = times.get(records[0]["job"], 1)
+            path.write_text(json.dumps(records))
+        with patch.object(self.mod, "run_job", wraps=self.mod.run_job) as run:
+            _, out, _ = self.run_ci("--jobs", "1", "--cache-dir", str(self.cache), "--fresh")
+        self.assertEqual([c.args[0].key for c in run.call_args_list[:3]], ["test_dep.py", "rows", "homes"])
+        self.assertFalse(self.verdicts(out)[1])
+
+    @linux
+    def test_clean_and_isolated_children_import_without_writing_bytecode(self):
+        w(self.root, "child.py", """
+            import os, sys
+            assert os.environ["PYTHONDONTWRITEBYTECODE"] == "1" and sys.dont_write_bytecode
+            sys.path.insert(0, os.path.dirname(__file__) + "/bin")
+            import helperlib
+            assert helperlib.ANSWER == 42
+        """)
+        name = self.suite("agent_turns", """import sys
+        self.assertEqual(os.environ["PYTHONDONTWRITEBYTECODE"], "1")
+        subprocess.run([sys.executable, "child.py"], env={}, check=True)""")
+        w(self.root, "kit/hooks/tests/p0-locks.test.mjs", """
+            import { execFileSync } from 'node:child_process';
+            execFileSync(process.env.SISO_MODEL_GUARD_PYTHON, ['-I', 'child.py']);
+        """)
+        self.mod.NODE_SUITES["kit/hooks/tests/p0-locks.test.mjs"] = {}
+        both = {name, "node --test kit/hooks/tests/p0-locks.test.mjs"}
+        self.cached()
+        self.assertFalse(list(self.root.rglob("*.pyc")))
+        self.assertEqual(both & self.cached(), both)
+        w(self.root, "bin/helperlib.py", "ANSWER = 41")
+        _, out, _ = self.run_ci("--jobs", "4", "--cache-dir", str(self.cache))
+        failures, hits, _ = self.verdicts(out)
+        self.assertFalse(both & hits)
+        self.assertTrue(all(failures[k] for k in both), out)
+
     def cached(self, *args):
         """Suites whose earlier pass was reused, after checking the run's own verdicts."""
         return self.verdicts(self.run_ci("--jobs", "4", "--cache-dir", str(self.cache), *args)[1])[1]
@@ -570,6 +610,11 @@ class CiRunTest(unittest.TestCase):
         self.assertEqual(subprocess.run([exe, os.devnull, exe, os.devnull, "true"], capture_output=True, timeout=20).returncode, 125)
         with patch.object(self.mod, "tracer", return_value=None):
             self.assertEqual(self.cached(), set())
+        Path(exe).chmod(0o600)
+        _, out, _ = self.run_ci("--jobs", "4", "--cache-dir", str(self.cache))
+        self.assertFalse(self.verdicts(out)[1])
+        self.assertIn("unittest test_dep.py", out)
+        self.assertNotIn("FAILED: test_dep.py", out)
 
     @linux
     def test_env_version_change_misses_cache(self):
