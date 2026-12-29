@@ -1,0 +1,24 @@
+{
+  "schema": "siso.prompt-missions/1",
+  "version": "1.0.0",
+  "pack": "siso-ci-bench",
+  "missions": [
+    {
+      "id": "siso-ci-bench-and-cut",
+      "title": "Benchmark CI and cut time to verdict",
+      "domain": "ci",
+      "domains": ["ci", "testing", "perf"],
+      "source": "siso-stack",
+      "sourceUrl": "https://github.com/siso-os/agent-os",
+      "effort": "high",
+      "prLabel": "CI-BENCH",
+      "summary": "Shorten the critical path on fixed capacity while preserving every regression catcher and proof.",
+      "bricks": ["obj-ci-bench-7ec", "ev-ci-bench-receipt", "ev-ci-critical-path", "gate-ci-test-value-parity", "gate-honest-lang-physics", "con-ci-bench-ratchet"],
+      "playbook": [
+        "Capture all seven baseline checks. Replay queue and cache changes separately on the same runner budget.",
+        "Protect 30-day bug catchers and audit flakes over 10 runs before test removal. Compare native tools one at a time.",
+        "Keep only cuts that pass mutation replay and the before/after --fail-on-regression gate."
+      ]
+    }
+  ]
+}

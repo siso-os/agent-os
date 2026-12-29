@@ -1,0 +1,58 @@
+{
+  "schema": "siso.prompt-bricks/1",
+  "version": "1.0.0",
+  "pack": "ci-bench",
+  "bricks": [
+    {
+      "id": "obj-ci-bench-7ec",
+      "role": "objective",
+      "title": "Find the critical path on fixed capacity",
+      "domains": ["ci", "perf"],
+      "summary": "Bound recoverable seconds before editing.",
+      "instruction": "Run siso ci-bench --with-actions --mode full --runs 5 --save before.json --html before.html off-laptop. Inspect static smells, Actions queue vs compute, cold/warm clocks and peak RSS, run variance and flakes, commit fanout, test value and the physical speedup floor. Hold runner slots fixed. Rank queue contention first, then cache and content-addressed reuse.",
+      "tags": ["critical-path", "fanout"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "ev-ci-bench-receipt",
+      "role": "evidence",
+      "title": "Pair runs on identical inputs",
+      "domains": ["ci", "perf"],
+      "summary": "Record enough evidence to reproduce the cut.",
+      "instruction": "Record revisions, commands, runner limits, cache state and sample counts. Replay matched arrivals. Report median and tail time to required verdict, queue delay, compute, slot-seconds, RSS and failures per arm. Mark missing clocks unknown. Divide baseline time by irreducible critical-path time to bound speedup.",
+      "tags": ["receipt", "queue"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "gate-ci-test-value-parity",
+      "role": "gate",
+      "title": "Protect real regression tests",
+      "domains": ["ci", "testing"],
+      "summary": "Reject any lost bug detection.",
+      "instruction": "Protect every test that caught a real regression in the last 30 days. Keep uncertain cases. Run each suspect 10 times with varied seeds and order. Repair flaky catchers. Remove only redundant tests after replaying the same planted bugs and proving identical mutant kills and proof obligations. Reject new skips, retries or lost assertions.",
+      "tags": ["mutation", "flakes"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "gate-honest-lang-physics",
+      "role": "gate",
+      "title": "Measure toolchain replacements",
+      "domains": ["ci", "perf"],
+      "summary": "Separate proof coverage from runtime.",
+      "instruction": "Profile first. Pair Rust or Go candidates (tsgo, oxlint, uv, ruff, nextest, sccache, mold or native crates) against the current hot path. Compare diagnostics, outputs and failures. Use formal tools such as Rattle for contracts. Require 100% parity and paired A/B speed evidence before adopting an experimental compiler.",
+      "tags": ["toolchain", "parity"],
+      "source": "siso-stack"
+    },
+    {
+      "id": "con-ci-bench-ratchet",
+      "role": "contract",
+      "title": "Lock the verified cut",
+      "domains": ["ci", "perf"],
+      "summary": "Return paired receipts and reject regressions.",
+      "instruction": "Run siso ci-bench --with-actions --mode full --runs 5 --save after.json --html after.html --compare before.json --fail-on-regression. Require exit 0, a shorter critical path, unchanged proof coverage and zero regressions. Return both receipts, mutation results and rollback steps. Report only measured speedups.",
+      "tags": ["ratchet", "receipt"],
+      "source": "siso-stack",
+      "conflictsWith": ["con-ci-audit", "con-ci-speed-round", "con-single-pr-receipt", "con-ranked-labeled-prs"]
+    }
+  ]
+}

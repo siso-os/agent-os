@@ -24,6 +24,7 @@ EXPECTED_PACKS = {
     "eval-and-audit",
     "fleet-raid",
     "open-source-intake",
+    "siso-ci-bench",
 }
 
 
