@@ -36,9 +36,9 @@ def guard(*args, env=None, start=inproc.run):
 
 class Band(unittest.TestCase):
     def test_bands(self):
-        cases = [((0, 0), "ok"), ((59, 99_999), "ok"), ((60, 0), "high"), ((0, 100_000), "high"),
-                 ((99, 119_999), "high"), ((100, 0), "very-high"), ((0, 120_000), "very-high"),
-                 ((250, 300_000), "very-high")]
+        cases = [((0, 0), "ok"), ((59, 279_999), "ok"), ((60, 0), "high"), ((0, 280_000), "high"),
+                 ((99, 339_999), "high"), ((100, 0), "very-high"), ((0, 340_000), "very-high"),
+                 ((250, 420_000), "very-high")]
         for (t, c), want in cases:
             r = G.check(t, c)
             self.assertEqual(r["band"], want, (t, c))
@@ -46,10 +46,10 @@ class Band(unittest.TestCase):
             self.assertTrue(r["advisory"])
 
     def test_measured_numbers_behind_the_band(self):
-        r = G.check(50, 150_000)
-        self.assertEqual(r["measured"]["ctx_per_turn_avg"], 3000)
+        r = G.check(50, 420_000)
+        self.assertEqual(r["measured"]["ctx_per_turn_avg"], 8400)
         self.assertEqual(r["measured"]["ctx_vs_high_line"], 1.5)
-        self.assertEqual(r["over"], [{"metric": "ctx_tokens", "value": 150_000, "line": 120_000, "band": "very-high"}])
+        self.assertEqual(r["over"], [{"metric": "ctx_tokens", "value": 420_000, "line": 340_000, "band": "very-high"}])
         self.assertIsNone(G.check(0, 5)["measured"]["ctx_per_turn_avg"])
         self.assertIn("hypothesis", r["note"])
 
@@ -90,7 +90,7 @@ class Audit(unittest.TestCase):
         with open(os.path.join(self.sess, "rollout-hot-0123456789ab.jsonl"), "w") as f:
             for _ in range(90):
                 f.write(json.dumps({"type": "event_msg", "text": CANARY, "payload": {"info": {"last_token_usage": {
-                    "input_tokens": 130000, "cached_input_tokens": 120000, "output_tokens": 10}}}}) + "\n")
+                    "input_tokens": 350000, "cached_input_tokens": 320000, "output_tokens": 10}}}}) + "\n")
         with open(os.path.join(self.sess, "small.jsonl"), "w") as f:
             f.write(json.dumps({"message": {"content": CANARY, "usage": {"input_tokens": 5, "output_tokens": 2}}}) + "\n")
         old = os.path.join(self.sess, "old-marathon.jsonl")
@@ -218,7 +218,7 @@ class SeamAwareDecide(unittest.TestCase):
         self.assertIsNone(G.defer_window(10_000, start_ctx=16_600, resume_reqs=7))
 
     def test_warn_band_defers_to_seam_instead_of_compact(self):
-        for ctx, turns in ((100_000, 30), (110_000, 45), (119_999, 59), (50_000, 60), (80_000, 99)):
+        for ctx, turns in ((280_000, 30), (310_000, 45), (339_999, 59), (50_000, 60), (80_000, 99)):
             with self.subTest(ctx=ctx, turns=turns):
                 r = G.decide(ctx, turns, seam=False, remaining=10)
                 self.assertEqual(r["action"], "defer_to_seam")
@@ -227,8 +227,8 @@ class SeamAwareDecide(unittest.TestCase):
                 self.assertEqual(r["command"], "siso-chain relay-pack")
                 self.assertFalse(r["use_compact"])
 
-    def test_past_120k_relays_now_unless_seam_within_defer_window(self):
-        # ctx=125k, c0=30k, r=7 -> window = floor(210k / 95k) = 2
+    def test_past_340k_relays_now_unless_seam_within_defer_window(self):
+        # ctx=345k, c0=80k, r=7 -> window = floor(560k / 265k) = 2
         for rem, want_action, want_rc in (
             (1, "defer_to_seam", 1),
             (2, "defer_to_seam", 1),
@@ -237,19 +237,19 @@ class SeamAwareDecide(unittest.TestCase):
             (None, "relay_now", 2),
         ):
             with self.subTest(remaining=rem):
-                r = G.decide(125_000, 50, seam=False, remaining=rem, start_ctx=30_000)
+                r = G.decide(345_000, 50, seam=False, remaining=rem, start_ctx=80_000)
                 self.assertEqual(r["math"]["defer_window"], 2)
                 self.assertEqual((r["action"], r["exit_code"]), (want_action, want_rc))
                 self.assertEqual(r["command"], "siso-chain relay-pack")
 
-        # Far past 120k (ctx=160k, default c0=16.6k, r=7 -> window = 0): even remaining=1 relays now
-        r = G.decide(160_000, 50, seam=False, remaining=1)
+        # Far past 340k (ctx=360k, default c0=16.6k, r=7 -> window = 0): even remaining=1 relays now
+        r = G.decide(360_000, 50, seam=False, remaining=1)
         self.assertEqual(r["math"]["defer_window"], 0)
         self.assertEqual((r["action"], r["exit_code"]), ("relay_now", 2))
 
     def test_at_seam_relays_on_threshold_or_accretion_and_reuses_only_when_small_warm_same_artifact(self):
         # At a seam in warn or very-high band -> relay_now (exit 2)
-        for ctx, turns in ((100_000, 20), (130_000, 40), (30_000, 60), (30_000, 100)):
+        for ctx, turns in ((280_000, 20), (350_000, 40), (30_000, 60), (30_000, 100)):
             r = G.decide(ctx, turns, seam=True, same_artifact=True, idle_s=10)
             self.assertEqual((r["action"], r["exit_code"]), ("relay_now", 2), (ctx, turns))
 
@@ -272,28 +272,28 @@ class SeamAwareDecide(unittest.TestCase):
                 self.assertEqual(r["command"], "siso-chain relay-pack")
 
     def test_ok_band_mid_task_continues_exit_0(self):
-        r = G.decide(80_000, 40, seam=False, remaining=5)
+        r = G.decide(180_000, 40, seam=False, remaining=5)
         self.assertEqual((r["action"], r["exit_code"], r["command"]), ("continue", 0, None))
 
     def test_decide_cli_exit_codes_json_text_and_bad_input(self):
         # exit 0: continue
-        r0 = guard("decide", "--ctx", "50000", "--turns", "20", "--json", start=subprocess.run)
+        r0 = guard("decide", "--ctx", "150000", "--turns", "20", "--json", start=subprocess.run)
         self.assertEqual(r0.returncode, 0, r0.stderr)
         self.assertEqual(json.loads(r0.stdout)["action"], "continue")
 
         # exit 1: warn band defer to seam (names siso-chain relay-pack, no /compact)
-        r1 = guard("decide", "--ctx", "110000", "--turns", "40")
+        r1 = guard("decide", "--ctx", "310000", "--turns", "40")
         self.assertEqual(r1.returncode, 1, r1.stderr)
         self.assertIn("defer_to_seam", r1.stdout)
         self.assertIn("siso-chain relay-pack", r1.stdout)
 
-        # exit 1: past 120k with seam within floor(r*c0/(ctx-c0))
-        r1b = guard("decide", "--ctx", "125000", "--turns", "40", "--remaining", "2", "--start-ctx", "30000", "--json")
+        # exit 1: past 340k with seam within floor(r*c0/(ctx-c0))
+        r1b = guard("decide", "--ctx", "345000", "--turns", "40", "--remaining", "2", "--start-ctx", "80000", "--json")
         self.assertEqual(r1b.returncode, 1, r1b.stderr)
         self.assertEqual(json.loads(r1b.stdout)["reason"], "seam_within_defer_window")
 
-        # exit 2: past 120k with seam outside window
-        r2 = guard("decide", "--ctx", "140000", "--turns", "40", "--remaining", "2", "--json")
+        # exit 2: past 340k with seam outside window
+        r2 = guard("decide", "--ctx", "360000", "--turns", "40", "--remaining", "2", "--json")
         self.assertEqual(r2.returncode, 2, r2.stderr)
         self.assertEqual(json.loads(r2.stdout)["action"], "relay_now")
 
