@@ -2,6 +2,7 @@
 """Rank nightly CI benchmarks and compare them with the last health snapshot.
 
 ci-fleet-bench.py --repos project-a,project-b --with-actions --baseline yesterday.json --fail-on-drift
+ci-fleet-bench.py --repos-file fleet-repos.txt --with-actions --coverage --vs-oss --out-actions actions.json
 ci-fleet-bench.py --input fleet.json --out-json today.json --out-md today.md --out-actions actions.json
 """
 import argparse
@@ -17,10 +18,84 @@ from pathlib import Path
 
 HEALTH = "siso.fleet-ci-health/1"
 FLEET = "siso.ci-bench-fleet/1"
-# Checkout names relative to the fleet directory. Keep private names in the environment.
-DEFAULT_REPOS = ("siso-ecosystem", "agent-os", "bedrock-machine", "great-library", "siso",
-                 "siso-hosts", "siso-people-graph-data", "agency-os", "product-dev")
+# Checkout names relative to the fleet directory. Keep private names in the environment or --repos-file.
+DEFAULT_REPOS = (
+    "siso-ecosystem", "agent-os", "bedrock-machine", "great-library", "siso",
+    "siso-hosts", "siso-people-graph-data", "agency-os", "product-dev",
+)
+# Expanded public global fleet (16+ checkouts) for --global-fleet.
+GLOBAL_FLEET_REPOS = (
+    "siso-ecosystem", "agent-os", "bedrock-machine", "great-library", "siso",
+    "siso-hosts", "siso-people-graph-data", "agency-os", "product-dev",
+    "siso-agent-hooks", "siso-agent-integrations", "siso-agent-runtime",
+    "siso-disk-os", "siso-fleet", "siso-task-os", "siso-token-lifetime",
+    "siso-ui-bank", "siso-voice",
+)
 METRICS = {"waitSharePct": "ec2", "queueWaitP50Sec": "ec2", "smellCount": "ec1", "computeP50Sec": "ec2", "flakeRatePct": "ec4"}
+
+
+def _repo_uncovered(report):
+    """Detect whether a benchmark report marks a repository as lacking CI/baseline coverage."""
+    if not isinstance(report, dict):
+        return False
+    if report.get("uncovered") is True or report.get("covered") is False:
+        return True
+    coverage = report.get("coverage")
+    if isinstance(coverage, dict):
+        if coverage.get("uncovered") is True or coverage.get("covered") is False:
+            return True
+        if coverage.get("hasBaseline") is False or coverage.get("hasWorkflow") is False:
+            return True
+        if coverage.get("status") in ("uncovered", "missing", "none"):
+            return True
+    ec1 = report.get("ec1")
+    if isinstance(ec1, dict) and ec1.get("uncovered") is True:
+        return True
+    return False
+
+
+def _fleet_uncovered_repos(data):
+    """Return any extra uncovered repo names listed at the top level of a fleet benchmark report."""
+    names = []
+    if not isinstance(data, dict):
+        return names
+    sources = []
+    if isinstance(data.get("uncoveredRepos"), list):
+        sources.append(data["uncoveredRepos"])
+    coverage = data.get("coverage")
+    if isinstance(coverage, dict):
+        for key in ("uncovered", "uncoveredRepos", "missing"):
+            if isinstance(coverage.get(key), list):
+                sources.append(coverage[key])
+    for items in sources:
+        for entry in items:
+            name = entry["repo"] if isinstance(entry, dict) and isinstance(entry.get("repo"), str) else entry
+            if isinstance(name, str) and name.strip() and "\x00" not in name and name not in names:
+                names.append(name.strip())
+    return names
+
+
+def _load_repos_file(path: Path) -> list[str]:
+    repos = []
+    for raw_line in path.read_text().splitlines():
+        line = raw_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        for part in line.split(","):
+            entry = part.strip()
+            if entry:
+                repos.append(entry)
+    return repos
+
+
+def _supports_bench_flag(cmd: list[str], flag: str) -> bool:
+    """Return True only if the benchmark binary advertises flag in its --help output."""
+    try:
+        proc = subprocess.run([*cmd, "--help"], capture_output=True, text=True, timeout=10)
+        text = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        return flag in text
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 
 def measurements(data, schema):
@@ -102,10 +177,12 @@ def dispatch_command(repo, goal=None):
 def action_queue(data, snapshot, prior):
     """One claim per repo. Keep the producer's ordered plan and rank by measured time at stake."""
     reports = {r["repo"]: r for r in data["reports"]}
+    uncovered_top = set(_fleet_uncovered_repos(data))
     actions = []
     for row in snapshot["repos"]:
         name = row["repo"]
         report = reports[name]
+        uncovered = _repo_uncovered(report) or (name in uncovered_top)
         telemetry = report["ec2"]
         job = telemetry.get("slowestJob") or max(
             telemetry.get("topJobs", []), key=lambda j: j.get("computeP50") or 0, default=None)
@@ -124,7 +201,9 @@ def action_queue(data, snapshot, prior):
         estimate = plan[0].get("estimatedCutPct") if plan else None
         if estimate is not None and (type(estimate) not in (int, float) or not 0 <= estimate <= 100):
             raise ValueError(f"invalid cut estimate for {name}")
-        if row["brokenProbe"]:
+        if uncovered:
+            goal = "Add CI workflow and commit .github/ci-bench.baseline.json to close fleet coverage gap."
+        elif row["brokenProbe"]:
             goal = "Repair the failing benchmark probe and collect a passing baseline before cutting CI."
         elif plan:
             goal = plan[0]["action"]
@@ -142,21 +221,42 @@ def action_queue(data, snapshot, prior):
             goal = row["topLever"]
         if "\x00" in goal:
             raise ValueError(f"invalid dispatch goal for {name}")
-        actions.append({
+        item = {
             "estimatedCutPct": estimate,
             "repo": name, "action": goal, "command": dispatch_command(name, goal), "cutPlan": plan,
             "queueWaitP50Sec": wait, "waitSharePct": row["waitSharePct"], "slowestJob": job,
             "computeP50Sec": row["computeP50Sec"], "baselineComputeP50Sec": previous.get("computeP50Sec"),
             "computeRegression": regression, "brokenProbe": row["brokenProbe"], "smellCount": row["smellCount"],
             "zeroAssertionCount": len(zeros) if zeros is not None else None,
+        }
+        if uncovered:
+            item["priority"] = "P0"
+            item["uncovered"] = True
+        actions.append(item)
+
+    # Surface top-level uncovered repos that were not present in data["reports"] as P0 actions.
+    seen_repos = set(reports)
+    for name in _fleet_uncovered_repos(data):
+        if name in seen_repos:
+            continue
+        goal = "Add CI workflow and commit .github/ci-bench.baseline.json to close fleet coverage gap."
+        actions.append({
+            "priority": "P0",
+            "uncovered": True,
+            "estimatedCutPct": None,
+            "repo": name, "action": goal, "command": dispatch_command(name, goal), "cutPlan": [],
+            "queueWaitP50Sec": None, "waitSharePct": None, "slowestJob": None,
+            "computeP50Sec": None, "baselineComputeP50Sec": prior.get(name, {}).get("computeP50Sec"),
+            "computeRegression": False, "brokenProbe": False, "smellCount": None,
+            "zeroAssertionCount": None,
         })
 
     def priority(item):
-        # Repair broken probes first. Rank regressions ahead of steady-state tuning.
+        # Surface uncovered repos (P0) and broken probes first, then compute regressions, then steady-state tuning.
         job = item["slowestJob"] or {}
         seconds = max(item["queueWaitP50Sec"] or 0, job.get("computeP50") or item["computeP50Sec"] or 0)
-        return (not item["brokenProbe"], not item["computeRegression"], -seconds, -(item["estimatedCutPct"] or 0),
-                -(item["waitSharePct"] or 0), -(item["smellCount"] or 0),
+        return (not item.get("uncovered", False), not item["brokenProbe"], not item["computeRegression"], -seconds,
+                -(item["estimatedCutPct"] or 0), -(item["waitSharePct"] or 0), -(item["smellCount"] or 0),
                 -(item["zeroAssertionCount"] or 0), item["repo"])
 
     actions.sort(key=priority)
@@ -187,9 +287,13 @@ def main():
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--input", type=Path)
     source.add_argument("--repos", help="comma-separated checkouts (default: SISO_CI_FLEET_REPOS or nine sibling checkouts)")
+    source.add_argument("--repos-file", type=Path, help="file listing checkout paths (one per line or comma-separated; # comments ignored)")
+    source.add_argument("--global-fleet", action="store_true", help=f"benchmark the expanded {len(GLOBAL_FLEET_REPOS)}-repo public global fleet")
     parser.add_argument("--bench-bin", help="benchmark command (default: siso-ci-bench or siso ci-bench)")
     parser.add_argument("--mode", choices=("fast", "full"), default="fast")
     parser.add_argument("--with-actions", action="store_true")
+    parser.add_argument("--coverage", action="store_true", help="pass --coverage to ci-bench when supported")
+    parser.add_argument("--vs-oss", action="store_true", help="pass --vs-oss to ci-bench when supported")
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--out-json", type=Path, default=Path("FLEET-CI-HEALTH.json"))
     parser.add_argument("--out-md", type=Path, default=Path("FLEET-CI-HEALTH.md"))
@@ -207,20 +311,30 @@ def main():
                 cmd = shlex.split(args.bench_bin)
                 if not cmd:
                     parser.error("empty benchmark command")
-            names = args.repos if args.repos is not None else os.getenv("SISO_CI_FLEET_REPOS", ",".join(DEFAULT_REPOS))
-            repos = [part.strip() for part in names.split(",")]
-            if not all(repos) or len({Path(p).resolve() for p in repos}) != len(repos):
+            if args.repos_file is not None:
+                repos = _load_repos_file(args.repos_file)
+            elif args.global_fleet:
+                repos = list(GLOBAL_FLEET_REPOS)
+            else:
+                names = args.repos if args.repos is not None else os.getenv("SISO_CI_FLEET_REPOS", ",".join(DEFAULT_REPOS))
+                repos = [part.strip() for part in names.split(",")]
+            if not repos or not all(repos) or len({Path(p).resolve() for p in repos}) != len(repos):
                 parser.error("expected distinct, non-empty checkout paths")
+            base_cmd = list(cmd)
             cmd.extend(["--repos", ",".join(repos), "--mode", args.mode, "--json"])
             if args.with_actions:
                 cmd.append("--with-actions")
+            if args.coverage and _supports_bench_flag(base_cmd, "--coverage"):
+                cmd.append("--coverage")
+            if args.vs_oss and _supports_bench_flag(base_cmd, "--vs-oss"):
+                cmd.append("--vs-oss")
             raw = subprocess.check_output(cmd, text=True)
         data = json.loads(raw)
         snapshot = health(data, prior)
         if not args.input and len(snapshot["repos"]) != len(repos):
             parser.error("benchmark returned an incomplete fleet")
         if args.out_actions:
-            for other in (args.baseline, args.input, args.out_json, args.out_md):
+            for other in (args.baseline, args.input, args.repos_file, args.out_json, args.out_md):
                 if other and (other.resolve() == args.out_actions.resolve() or
                               (other.exists() and args.out_actions.exists() and other.samefile(args.out_actions))):
                     parser.error("--out-actions requires a separate file")
