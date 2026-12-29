@@ -243,11 +243,52 @@ function isGitForce(tokens) {
 // so `heavy -- tsc`, git, `node script.mjs` and test runs pass.
 // The heavy slot is a Mac-mini/laptop-macOS tool; where `heavy` is not on PATH (Omarchy) the rewrite would turn
 // `pnpm install` into `heavy: command not found`, so the rule is off there.
+function isRootFsCrawl(cmd) {
+  for (const segment of cmd.split(/&&|\|\||[;|\n]/)) {
+    const tokens = segment.trim().split(/\s+/).filter(Boolean);
+    let at = 0;
+    while (at < tokens.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[at]) || /^(?:sudo|env|command|exec|nohup|nice|timeout|\d+[smh]?)$/.test(tokens[at]))) at++;
+    const bin = tokens[at] || '';
+    const args = tokens.slice(at + 1);
+    if (/(?:^|\/)(?:find|bfs)$/.test(bin)) {
+      const anchored = args.some((a, i) => a === '-xdev' || a === '-mount' || a === '-maxdepth=1' || a === '-maxdepth=0' || (a === '-maxdepth' && (args[i + 1] === '0' || args[i + 1] === '1')));
+      if (anchored) continue;
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (a === '-D' || a === '-f') { i++; continue; }
+        if (/^-(?:H|L|P|O\d+)$/.test(a)) continue;
+        if (a.startsWith('-') || a === '(' || a === '!' || a === '\\(') break;
+        if (/^\/+$/.test(a)) return true;
+      }
+    } else if (/(?:^|\/)(?:rg|grep)$/.test(bin)) {
+      const isRg = /(?:^|\/)rg$/.test(bin);
+      if (!isRg && !args.some((a) => a === '--recursive' || /^-[a-zA-Z]*[rR][a-zA-Z]*$/.test(a))) continue;
+      const anchored = isRg && args.some((a, i) => a === '--one-file-system' || a === '--max-depth=1' || a === '--max-depth=0' || ((a === '--max-depth' || a === '-d') && (args[i + 1] === '0' || args[i + 1] === '1')));
+      if (anchored) continue;
+      const takesVal = /^(?:-[efgtTmABCd]|--regexp|--file|--glob|--type|--type-not|--max-count|--max-depth|--include|--exclude|--exclude-dir)$/;
+      let hasExplicitPattern = false;
+      let afterDashDash = false;
+      const positionals = [];
+      for (let i = 0; i < args.length; i++) {
+        const a = args[i];
+        if (!afterDashDash && a === '--') { afterDashDash = true; continue; }
+        if (!afterDashDash && a.startsWith('-') && a !== '-') {
+          if (/^(?:-[ef]|--regexp|--file)(?:=|$)/.test(a)) hasExplicitPattern = true;
+          if (takesVal.test(a)) i++;
+          continue;
+        }
+        positionals.push(a);
+      }
+      const paths = hasExplicitPattern ? positionals : positionals.slice(1);
+      if (paths.some((p) => /^\/+$/.test(p))) return true;
+    }
+  }
+  return false;
+}
 const hasHeavy = (process.env.PATH || '').split(':').some((dir) => dir && existsSync(join(dir, 'heavy')));
 const heavyBare = hasHeavy ? /^\s*(?:tsc|playwright|vite\s+build|pnpm\s+install|npm\s+(?:ci|install))(?=\s|$)/ : /(?!)/;
-const rootScan = /^\s*(?:find|bfs)\s+\/(?=\s|$)/;
 const heavyHint = heavyBare.test(command) ? `Run it as: heavy -- ${rawCommand}`
-  : rootScan.test(command) ? 'Scope the search to a directory' : null;
+  : isRootFsCrawl(command) ? `SISO safety guard: unanchored root-filesystem crawl blocked (targets '/'). Use \`command -v <tool>\`, scope to a directory (e.g. /tmp, /usr/local, .), or pass -maxdepth 1 / -xdev.` : null;
 
 const forbidden = [
   { test: () => isHardGitReset(words), reason: 'git reset --hard can discard uncommitted work' },

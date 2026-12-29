@@ -191,6 +191,43 @@ test('local check-log allowlist permits safe .cache and .local/state/siso/checks
   }
 });
 
+test('safety-guard blocks unanchored root-filesystem crawls and allows scoped or bounded searches', () => {
+  const blocked = [
+    'find / -name foo',
+    'cd /tmp && find / -name actionlint',
+    'sudo find / -name foo',
+    'rg foo /',
+    'rg -e foo /',
+    'grep -r foo /',
+    'grep -rn foo /',
+  ];
+  for (const cmd of blocked) {
+    const result = runHook('safety-guard.mjs', [], { tool_name: 'Bash', tool_input: { command: cmd } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.trim(), `MUST block root crawl: ${cmd}`);
+    const out = JSON.parse(result.stdout);
+    assert.equal(out.hookSpecificOutput.permissionDecision, 'deny', cmd);
+    assert.match(out.hookSpecificOutput.permissionDecisionReason, /command -v/);
+  }
+
+  const allowed = [
+    'find /tmp/foo -name bar',
+    'find . -name foo',
+    'find / -maxdepth 1 -name foo',
+    'find / -xdev -name foo',
+    'rg foo /tmp/bar',
+    'rg --max-depth 1 foo /',
+    'grep -r foo /tmp/bar',
+    'grep foo /',
+    'echo "find / -name foo"',
+  ];
+  for (const cmd of allowed) {
+    const result = runHook('safety-guard.mjs', [], { tool_name: 'Bash', tool_input: { command: cmd } });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), '', `should allow scoped/bounded search: ${cmd}`);
+  }
+});
+
 test('telemetry hooks redact planted tailnet, CGNAT, and home leaks before persisting state', () => {
   const dir = mkdtempSync(join(tmpdir(), 'siso-privacy-hooks-'));
   try {
