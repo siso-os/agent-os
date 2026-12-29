@@ -62,9 +62,15 @@ jobs:
           python3 -m unittest runtime/skills/tests/test_skills.py 2>&1 | tee "$RUNNER_TEMP/skills.log"
           grep -Eq '^Ran [1-9][0-9]* tests' "$RUNNER_TEMP/skills.log"
           grep -qx 'OK' "$RUNNER_TEMP/skills.log"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gitleaks.tgz
+          key: gitleaks-${{ runner.os }}-${{ runner.arch }}-8.30.1-551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
       - name: Install gitleaks
         run: |
-          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          if [[ ! -f "$RUNNER_TEMP/gitleaks.tgz" ]]; then
+            curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          fi
           echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
           mkdir "$RUNNER_TEMP/bin" && tar xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP/bin" gitleaks
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
@@ -107,6 +113,7 @@ jobs:
         working-directory: ${{ matrix.part }}
         env:
           SISO_OVERLAY: '0'
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/.node-compile-cache
         run: ${{ matrix.run }}
   fleet:   # every fleet suite; its runner fails on a test file nothing runs
     runs-on: ubuntu-24.04
@@ -127,6 +134,7 @@ jobs:
         working-directory: fleet
         env:
           SISO_OVERLAY: '0'
+          NODE_COMPILE_CACHE: ${{ runner.temp }}/.node-compile-cache
           TMPDIR: /dev/shm   # some file checks need tmpfs
         run: bin/ci-run
   fleet-rust:
@@ -139,10 +147,46 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            fleet/rust/*/target
+          key: ${{ runner.os }}-fleet-rust-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('fleet/rust/**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-fleet-rust-${{ env.RUSTUP_TOOLCHAIN }}-
       - name: Every crate under fleet/rust
         run: |
           for crate in fleet/rust/*/Cargo.toml; do cargo test --locked --manifest-path "$crate"; done
+  voice-scope:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    outputs:
+      changed: ${{ steps.scope.outputs.changed }}
+    steps:
+      # The PR merge commit and both parents come from the base repository, even for forks.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          changed=true
+          if git diff --quiet "$BASE_SHA" HEAD -- runtime/voice/ .github/workflows/ci.yml; then
+            changed=false
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
   voice:   # macOS only: types, tests, plists and shell scripts
+    needs: voice-scope
+    # Only a successful, explicitly clean PR diff can suppress the macOS check.
+    if: >-
+      !cancelled() && (github.event_name != 'pull_request' ||
+      needs.voice-scope.result != 'success' || needs.voice-scope.outputs.changed != 'false')
     runs-on: macos-15
     timeout-minutes: 20
     steps:
