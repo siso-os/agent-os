@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 import sys
 
-from inspect_ecosystem import OUTPUTS, InspectionError, Tree, collect, drift
+from inspect_ecosystem import OUTPUTS, InspectionError, Tree, check_tree, collect, drift
 
 
 def collect_facts(root: Path) -> dict:
@@ -41,6 +41,8 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--write", action="store_true", help="regenerate all four tracked outputs")
     mode.add_argument("--check", action="store_true", help="compare all four outputs byte for byte")
+    mode.add_argument("--check-tree", action="store_true",
+                      help="render the tree and check the committed outputs agree; counts and digests may be old")
     mode.add_argument("--stdout", action="store_true", help="print the public site facts")
     mode.add_argument("--status", action="store_true", help="show native inventory and eval status")
     parser.add_argument("--native", action="store_true", help="with --stdout, emit site-facts/1 detail")
@@ -59,8 +61,8 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 sys.stdout.buffer.write(outputs["site-facts.json"])
             return 0
-        if args.check:
-            problems = drift(tree, outputs)
+        if args.check or args.check_tree:
+            problems = drift(tree, outputs) if args.check else check_tree(args.root, tree, outputs)
             if problems:
                 print(*problems, "Run python3 bin/emit-site-facts.py to refresh.", sep="\n", file=sys.stderr)
                 return 1
@@ -69,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
                 if tree.files.get(path) != outputs[path]:
                     (args.root / path).write_bytes(outputs[path])
         counts = facts["counts"]
-        print(f"site-facts: {'OK' if args.check else 'wrote'} ({len(outputs)} outputs, "
+        print(f"site-facts: {'OK' if args.check or args.check_tree else 'wrote'} ({len(outputs)} outputs, "
               f"{counts['tracked_files']} files, {counts['cli_verbs']} verbs, evals={facts['evals_status']})")
         return 0
     except InspectionError as exc:
