@@ -9,29 +9,31 @@ Keep receipts outside the checkout. Use sibling checkouts for a fleet. Compare e
 
 ```sh
 siso-ci-bench --repo . --with-actions --mode full --runs 5 --save ../before.json --html ../before.html
-siso-ci-bench --repos ../api,../web --with-actions --mode full --runs 5 --save ../fleet.json --html ../fleet.html
+siso-ci-bench --repos ../api,../web --with-actions --coverage --vs-oss --mode full --runs 5 --save ../fleet.json --html ../fleet.html
 ```
 
-Set `--runner-slots` to actual capacity. Repeat `--cmd "test=make test"` with each required project command if probes are missing. Match flags across runs.
+Set `--runner-slots` to actual capacity. Add `--coverage` to detect uncovered repos without CI baselines and `--vs-oss` to benchmark against published open-source reference ceilings. Repeat `--cmd "test=make test"` with each required project command if probes are missing. Match flags across runs.
 
-## Monitor nine checkouts or a larger fleet
+## Monitor nine checkouts or the expanded global fleet
 
 From the directory containing the checkouts, run the fleet driver. Its default list uses nine
-directory names, including the neutral alias `product-dev`. Set `SISO_CI_FLEET_REPOS` to a
-comma-separated list of local paths for a different layout. Explicit `--repos` takes precedence.
+directory names, including the neutral alias `product-dev`. Pass `--global-fleet` for the
+expanded 18-repo public fleet, `--repos-file FILE` for a custom manifest, or set
+`SISO_CI_FLEET_REPOS`. Add `--coverage --vs-oss` (auto-detected) to surface uncovered repos as P0
+actions in `siso.ci-fleet-actions/1`.
 
 ```sh
-agent-os/fleet/bin/ci-fleet-bench.py --with-actions --out-json today.json --out-actions cuts.json
-agent-os/fleet/bin/ci-fleet-bench.py --with-actions --baseline yesterday.json --fail-on-drift
+agent-os/fleet/bin/ci-fleet-bench.py --global-fleet --with-actions --coverage --vs-oss --out-json today.json --out-actions cuts.json
+agent-os/fleet/bin/ci-fleet-bench.py --repos-file fleet.txt --with-actions --baseline yesterday.json --fail-on-drift
 ```
 
-## Five rules for a 10x CI target
+## SOTA CI patterns & rules for a 10x–100x target
 
-1. **Block-scoped workflow diffs.** Compare job definitions, shared settings and source inputs. Run the job on missing history, parse errors or uncertainty. Test an unrelated pin and a real edit.
-2. **Runner-tier isolation.** Reserve scarce runners for hardware-specific work. Separate short checks from long builds and measure queue wait by tier.
-3. **Persistent cache volumes.** Mount caches across disposable workers. Scope by platform, toolchain and trust. Restore trusted entries on pull requests and save on green trunk. Plant a failure after warming.
-4. **XDG cache isolation.** Give each traced suite private `XDG_CACHE_HOME` and `XDG_STATE_HOME` directories under its temporary directory. Keep external writes ineligible for reuse.
-5. **Honest LTG tracking.** Use `fleet/bin/ci-profile.py --repo owner/repo` to measure lead time from PR head to the first green trunk containing it. Compare matched p50 and p90, count uncovered changes at their current age and report unread changes separately. A faster job alone cannot prove a fleet speedup.
+1. **Block-scoped workflow diffs & early cutoff.** Compare job definitions, shared settings and source inputs. Short-circuit downstream rebuilds via early cutoff when interface hashes are unchanged; run the job on missing history, parse errors or uncertainty.
+2. **Runner-tier isolation.** Reserve scarce runners (macOS) for hardware-specific work. Shard free Linux jobs aggressively, separate short checks from long builds, and measure queue wait by tier.
+3. **Persistent caches & compilation reuse.** Mount caches across disposable workers (`sccache` for Rust/C++, `NODE_COMPILE_CACHE`, `actions/cache`). Scope by platform, toolchain and trust. Restore trusted entries on PRs and save on green trunk.
+4. **Fast linkers & next-gen runners.** Pair `mold` or `lld` (`-C link-arg=-fuse-ld=lld`) with `cargo-nextest` for Rust, plus `tsgo`, `oxlint`, `uv`, and `ruff`. Verify diagnostic parity before replacing stock tools.
+5. **XDG isolation & honest LTG tracking.** Give each traced suite private `XDG_CACHE_HOME`/`XDG_STATE_HOME`. Track lead-time-to-green with `fleet/bin/ci-profile.py --repo owner/repo` (matched p50/p90) and surface uncovered repos as P0.
 
 ## Compose the Prompts OS stack
 
@@ -45,9 +47,9 @@ siso-prompt compose --mission theo-ci-speed-wins,theo-kill-useless-tests,siso-sp
 ## Cut in order
 
 1. Replay queue contention on fixed slots. Separate wait from compute. Bound speedup by the irreducible critical path.
-2. Reuse proven work. Key caches and content-addressed storage by inputs, toolchain and trust scope. Check cold misses.
+2. Reuse proven work. Key caches and early-cutoff artifacts by inputs, toolchain and trust scope. Check cold misses.
 3. Protect 30-day bug catchers. Run suspects 10 times. Fix flakes. Purge redundancy only after identical mutant kills and proof coverage.
-4. Profile Rust/Go drop-ins. Pair tsgo, oxlint, uv, ruff, nextest, sccache, mold or native crates against the current hot path.
+4. Profile native drop-ins (`lld`/`mold`, `sccache`, `cargo-nextest`, `tsgo`, `oxlint`, `uv`, `ruff`) against the current hot path.
 5. Lock the cut. Require a shorter matched critical path, zero regressions and exit 0.
 
 ```sh

@@ -226,6 +226,79 @@ class FleetBench(unittest.TestCase):
         self.assertIsNone(result["repos"][0]["computeP50Sec"])
         self.assertEqual(result["alerts"], [])
 
+    def test_repos_file_and_global_fleet_and_optional_flags(self):
+        bench = self.root / "bench_caps.py"
+        bench.write_text(
+            "import json, sys\n"
+            "if '--help' in sys.argv:\n"
+            "    print('usage: bench [--repos R] [--coverage] [--vs-oss]')\n"
+            "    raise SystemExit(0)\n"
+            "repos = sys.argv[sys.argv.index('--repos') + 1].split(',')\n"
+            "assert '--coverage' in sys.argv and '--vs-oss' in sys.argv, sys.argv\n"
+            f"template = {report('example')!r}\n"
+            "print(json.dumps({'schema': 'siso.ci-bench-fleet/1', 'reports': [dict(template, repo=r) for r in repos]}))\n"
+        )
+        repos_file = self.root / "repos.txt"
+        repos_file.write_text("# comment\nalpha\nbeta, gamma # inline\n\n")
+        run = subprocess.run(
+            [DRIVER, "--repos-file", repos_file, "--coverage", "--vs-oss",
+             "--bench-bin", "python3 bench_caps.py", "--out-json", self.output, "--out-md", "today.md"],
+            cwd=self.root, capture_output=True, text=True,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual({row["repo"] for row in json.loads(self.output.read_text())["repos"]}, {"alpha", "beta", "gamma"})
+
+        # --global-fleet selects the expanded 16+ repo public fleet
+        run_global = subprocess.run(
+            [DRIVER, "--global-fleet", "--coverage", "--vs-oss",
+             "--bench-bin", "python3 bench_caps.py", "--out-json", self.output, "--out-md", "today.md"],
+            cwd=self.root, capture_output=True, text=True,
+        )
+        self.assertEqual(run_global.returncode, 0, run_global.stderr)
+        global_repos = {row["repo"] for row in json.loads(self.output.read_text())["repos"]}
+        self.assertGreaterEqual(len(global_repos), 16)
+        self.assertTrue({"siso-ecosystem", "agent-os", "bedrock-machine", "great-library"} <= global_repos)
+
+        # Older ci-bench without --coverage/--vs-oss in --help does not receive unsupported flags
+        old_bench = self.root / "bench_old.py"
+        old_bench.write_text(
+            "import json, sys\n"
+            "if '--help' in sys.argv:\n"
+            "    print('usage: bench [--repos R]')\n"
+            "    raise SystemExit(0)\n"
+            "assert '--coverage' not in sys.argv and '--vs-oss' not in sys.argv, sys.argv\n"
+            f"print(json.dumps({{'schema': 'siso.ci-bench-fleet/1', 'reports': [{report('alpha')!r}]}}))\n"
+        )
+        run_old = subprocess.run(
+            [DRIVER, "--repos", "alpha", "--coverage", "--vs-oss",
+             "--bench-bin", "python3 bench_old.py", "--out-json", self.output, "--out-md", "today.md"],
+            cwd=self.root, capture_output=True, text=True,
+        )
+        self.assertEqual(run_old.returncode, 0, run_old.stderr)
+
+    def test_uncovered_repos_surface_as_p0_actions(self):
+        covered = report("covered", compute=120)
+        missing_baseline = report("no-baseline", compute=5)
+        missing_baseline["coverage"] = {"hasBaseline": False}
+        source = self.root / "fleet.json"
+        source.write_text(json.dumps({
+            "schema": "siso.ci-bench-fleet/1",
+            "reports": [covered, missing_baseline],
+            "uncoveredRepos": ["orphan-repo"],
+        }))
+        run = subprocess.run(
+            [DRIVER, "--input", source, "--out-json", self.output, "--out-md", "today.md", "--out-actions", "actions.json"],
+            cwd=self.root, capture_output=True, text=True,
+        )
+        self.assertEqual(run.returncode, 0, run.stderr)
+        actions = json.loads((self.root / "actions.json").read_text())["actions"]
+        self.assertEqual([a["repo"] for a in actions], ["no-baseline", "orphan-repo", "covered"])
+        self.assertEqual(actions[0]["priority"], "P0")
+        self.assertTrue(actions[0]["uncovered"])
+        self.assertEqual(actions[1]["priority"], "P0")
+        self.assertTrue(actions[1]["uncovered"])
+        self.assertNotIn("priority", actions[2])
+
 
 if __name__ == "__main__":
     unittest.main()

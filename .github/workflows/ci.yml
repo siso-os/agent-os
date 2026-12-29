@@ -216,6 +216,9 @@ jobs:
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Every crate under fleet/rust
         run: |
+          if command -v lld >/dev/null 2>&1 || command -v ld.lld >/dev/null 2>&1; then
+            export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-arg=-fuse-ld=lld"
+          fi
           # shellcheck disable=SC2016  # Each child expands its own manifest argument.
           printf '%s\0' fleet/rust/*/Cargo.toml | xargs -0 -n1 -P2 bash -euo pipefail -c '
             cargo nextest run --locked --manifest-path "$1"
