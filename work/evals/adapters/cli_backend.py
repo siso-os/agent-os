@@ -45,6 +45,11 @@ AGENT_OS_ENV_KEYS = ("SISO_AGENT_OS_MOUNT", "SISO_HOOKS_MANIFEST", "SISO_AGENT_I
 class BackendTimeoutError(TimeoutError):
     """Raised when the wrapped CLI harness exceeds its timeout and its process group is killed."""
 
+    def __init__(self, message: str, *, stdout: str = "", stderr: str = "") -> None:
+        super().__init__(message)
+        self.stdout = stdout
+        self.stderr = stderr
+
 
 @dataclass(frozen=True)
 class Pricing:
@@ -225,13 +230,13 @@ def parse_claude_output(raw_stdout: str) -> UsageSummary:
     """Parse `claude -p --output-format json` output into UsageSummary."""
     events = _parse_json_or_ndjson(raw_stdout)
 
-    result_obj: dict[str, Any] | None = None
-    for event in reversed(events):
-        if event.get("type") == "result" or "usage" in event or "modelUsage" in event:
-            result_obj = event
-            break
-    if result_obj is None:
+    # A session that wakes for background work reports several results. Cost is a running total, usage is per result.
+    results = [event for event in events if event.get("type") == "result"]
+    if not results:
+        results = [event for event in events if "usage" in event or "modelUsage" in event][-1:]
+    if not results:
         raise ValueError("claude output missing result JSON object")
+    result_obj = results[-1]
 
     if result_obj.get("is_error") is True:
         detail = result_obj.get("result") or result_obj.get("error") or result_obj.get("subtype") or "is_error=true"
@@ -249,18 +254,18 @@ def parse_claude_output(raw_stdout: str) -> UsageSummary:
     if isinstance(usage, dict) and any(
         k in usage for k in ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
     ):
-        base_input = _parse_non_neg_int(usage.get("input_tokens", 0), "usage.input_tokens")
-        cache_creation = _parse_non_neg_int(
-            usage.get("cache_creation_input_tokens", 0), "usage.cache_creation_input_tokens"
-        )
-        cache_read = _parse_non_neg_int(
-            usage.get("cache_read_input_tokens", usage.get("cached_input_tokens", 0)),
-            "usage.cache_read_input_tokens",
-        )
-        output = _parse_non_neg_int(usage.get("output_tokens", 0), "usage.output_tokens")
-        total_input = base_input + cache_creation + cache_read
-        total_cached = cache_read
-        total_output = output
+        for part in (event["usage"] for event in results if isinstance(event.get("usage"), dict)):
+            base_input = _parse_non_neg_int(part.get("input_tokens", 0), "usage.input_tokens")
+            cache_creation = _parse_non_neg_int(
+                part.get("cache_creation_input_tokens", 0), "usage.cache_creation_input_tokens"
+            )
+            cache_read = _parse_non_neg_int(
+                part.get("cache_read_input_tokens", part.get("cached_input_tokens", 0)),
+                "usage.cache_read_input_tokens",
+            )
+            total_input += base_input + cache_creation + cache_read
+            total_cached += cache_read
+            total_output += _parse_non_neg_int(part.get("output_tokens", 0), "usage.output_tokens")
         saw_usage = True
         if explicit_cost is None:
             explicit_cost = _extract_optional_cost(usage)
@@ -396,6 +401,17 @@ def parse_provider_output(provider: str, raw_stdout: str) -> UsageSummary:
     if provider == "gemini":
         return parse_gemini_output(raw_stdout)
     raise ValueError(f"unsupported provider: {provider!r}")
+
+
+def parse_timed_out_output(provider: str, partial_stdout: str) -> UsageSummary | None:
+    """What a killed run had already reported, or None. The kill can cut the last line short."""
+    whole_lines = partial_stdout[: partial_stdout.rfind("\n") + 1]
+    for text in (partial_stdout, whole_lines):
+        try:
+            return parse_provider_output(provider, text)
+        except ValueError:
+            continue
+    return None
 
 
 def resolve_pricing(
@@ -680,18 +696,14 @@ def _run_cli_process(
     try:
         stdout, stderr = proc.communicate(input=prompt_text, timeout=timeout)
         return proc.returncode, stdout or "", stderr or ""
-    except subprocess.TimeoutExpired as exc:
-        partial_out = exc.stdout if isinstance(exc.stdout, str) else ""
-        partial_err = exc.stderr if isinstance(exc.stderr, str) else ""
-        tail_out, tail_err = _terminate_process_group(proc, kill_grace=kill_grace)
+    except subprocess.TimeoutExpired:
+        # communicate() keeps what it read before the timeout, so this is the whole output, not only the tail.
+        whole_out, whole_err = _terminate_process_group(proc, kill_grace=kill_grace)
         raise BackendTimeoutError(
-            f"CLI timed out after {timeout}s (process group {proc.pid} terminated)"
-        ) from subprocess.TimeoutExpired(
-            cmd=cmd,
-            timeout=timeout,
-            output=partial_out + tail_out,
-            stderr=partial_err + tail_err,
-        )
+            f"CLI timed out after {timeout}s (process group {proc.pid} terminated)",
+            stdout=whole_out,
+            stderr=whole_err,
+        ) from None
     except BaseException:
         if proc.poll() is None:
             _terminate_process_group(proc, kill_grace=kill_grace)
@@ -762,6 +774,7 @@ def execute_backend(
         )
 
         stdin_payload = request["task"] if prompt_delivery == "stdin" else ""
+        timed_out: BackendTimeoutError | None = None
         try:
             returncode, raw_stdout, raw_stderr = _run_cli_process(
                 cmd,
@@ -772,19 +785,8 @@ def execute_backend(
                 kill_grace=kill_grace,
             )
         except BackendTimeoutError as exc:
-            cause = exc.__cause__
-            if isinstance(cause, subprocess.TimeoutExpired):
-                out_str = cause.output if isinstance(cause.output, str) else ""
-                err_str = cause.stderr if isinstance(cause.stderr, str) else ""
-                _write_logs(
-                    log_dir,
-                    workspace_dir=workspace_dir,
-                    request=request,
-                    provider=provider,
-                    stdout=out_str,
-                    stderr=err_str,
-                )
-            raise
+            timed_out = exc
+            returncode, raw_stdout, raw_stderr = TIMEOUT_EXIT_CODE, exc.stdout, exc.stderr + f"\n{exc}\n"
 
         _write_logs(
             log_dir,
@@ -795,19 +797,32 @@ def execute_backend(
             stderr=raw_stderr,
         )
 
-        if returncode != 0:
+        if timed_out is not None:
+            # The attempt was paid for. Keep the last cost it reported, so its files are graded and the money counts.
+            # Spend after that report is unknown, so this cost is a floor.
+            partial = parse_timed_out_output(provider, raw_stdout)
+            if partial is None:
+                raise timed_out
+            usage = partial
+        elif returncode != 0:
             snippet = (raw_stderr.strip() or raw_stdout.strip())[:400]
             raise ValueError(f"{provider} CLI exited {returncode}: {snippet}")
-
-        usage = parse_provider_output(provider, raw_stdout)
-        cost_usd_dec, adapter_cost, resolved_unit = resolve_cost(
-            usage,
-            pricing=pricing,
-            allow_zero_cost=allow_zero_cost,
-            cost_unit=cost_unit,
-        )
+        else:
+            usage = parse_provider_output(provider, raw_stdout)
+        try:
+            cost_usd_dec, adapter_cost, resolved_unit = resolve_cost(
+                usage,
+                pricing=pricing,
+                allow_zero_cost=allow_zero_cost,
+                cost_unit=cost_unit,
+            )
+        except ValueError:
+            if timed_out is not None:
+                raise timed_out from None
+            raise
 
         return {
+            **({"timed_out": True} if timed_out is not None else {}),
             "provider": provider,
             "model": request["model"],
             "arm": request["arm"],

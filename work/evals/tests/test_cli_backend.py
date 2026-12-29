@@ -806,6 +806,51 @@ class TestCliBackend(unittest.TestCase):
                 with self.assertRaises(ProcessLookupError, msg=f"orphan process {pid} survived timeout"):
                     os.kill(pid, 0)
 
+    def _timed_out_arm(self, printed: str, run_id: str) -> tuple[subprocess.CompletedProcess[str], dict[str, object] | None]:
+        """A claude stub that edits the checkout, prints `printed`, then hangs until it is killed."""
+        stub = self.root / "fake_hang.py"
+        stub.write_text(
+            "#!/usr/bin/env python3\n"
+            "import sys, time\n"
+            "from pathlib import Path\n"
+            "Path('left_behind.txt').write_text('kept\\n')\n"
+            f"sys.stdout.write({printed!r})\n"
+            "sys.stdout.flush()\n"
+            "time.sleep(60)\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        return self._run_arm_via_cli_backend(
+            provider="claude",
+            arm="stock",
+            fake_cli=stub,
+            extra_backend_flags="--timeout 3 --kill-grace 0.2",
+            run_id=run_id,
+        )
+
+    def test_timeout_keeps_the_last_cost_seen_and_the_files_left(self) -> None:
+        def result(cost: float, tokens: int) -> str:
+            usage = {"input_tokens": tokens, "cache_read_input_tokens": 0, "output_tokens": 1}
+            return json.dumps({"type": "result", "is_error": False, "total_cost_usd": cost, "usage": usage}) + "\n"
+
+        notice = json.dumps({"type": "system", "usage": {"total_tokens": 9}}) + "\n"
+        # Two results, then a notice that is not a result, then a line the kill cut short.
+        proc, reply = self._timed_out_arm(result(0.12, 100) + result(0.25, 40) + notice + '{"type": "assis', "e" * 32)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        assert reply is not None
+        self.assertEqual(reply["cost"], 0.25)
+        self.assertEqual(reply["tokens"], 142)
+        patch = wr.ArtifactStore(self.artifact_dir).load_patch(str(reply["artifact_sha256"]))
+        self.assertIn(b"left_behind.txt", patch)
+        log = next(self.log_dir.glob("bedrock-01__stock__claude.stderr.log")).read_text(encoding="utf-8")
+        self.assertIn("timed out", log)
+
+    def test_timeout_with_no_cost_seen_still_fails(self) -> None:
+        proc, reply = self._timed_out_arm('{"type": "system"}\n', "f" * 32)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIsNone(reply)
+        self.assertIn("timed out", proc.stderr)
+
     def test_budget_preflight_refusal_skips_cli_invocation(self) -> None:
         fake_codex = self.root / "fake_codex_budget.py"
         _write_fake_cli(fake_codex, provider="codex", record_file=self.records_file)
