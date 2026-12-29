@@ -72,12 +72,16 @@ class Contract(unittest.TestCase):
         self.assertNotIn("skills_signed_count", info["counts"], "only verify.py can say that a signature is good")
         self.assertEqual(info["counts"]["skills_unsigned_count"], 0)
         receipt = info["receipts"]["evals"]
-        self.assertEqual(receipt, {"status": "not_run", "jobs_completed": 0, "jobs_target": 40, "score": None})
-        self.assertEqual(facts["results"][0]["status"], "pending")
-        self.assertIsNone(facts["results"][0]["value"])
+        self.assertEqual(receipt, {"status": "measured", "jobs_completed": 40, "jobs_target": 40, "score": 0.0986})
+        shown, contract = facts["results"][0], json.loads((ROOT / reader.EVALS).read_bytes())
+        self.assertEqual((shown["status"], shown["value"], shown["receipt"]),
+                         ("measured", 0.0986, "work/evals/" + contract["results_file"]))
+        # The run measured an older tree, so the facts must not say that it measured this one.
+        self.assertEqual(shown["measuredInputsSha256"], contract["result"]["inputs_sha256"])
+        self.assertNotEqual(shown["measuredInputsSha256"], facts["inputsSha256"])
         for status in ("not_run", "measured"):
             with self.assertRaisesRegex(reader.InspectionError, "eval-evidence"):
-                reader.validate({**info, "receipts": {"evals": {**receipt, "status": status, "score": 0}}})
+                reader.validate({**info, "receipts": {"evals": {**receipt, "jobs_completed": 0, "status": status, "score": 0}}})
 
     def test_duplicate_json_fields_are_invalid(self):
         with self.assertRaisesRegex(reader.InspectionError, "duplicate-key"):
@@ -328,6 +332,13 @@ class GitInventory(unittest.TestCase):
         self.assertEqual(run.returncode, 1)
         self.assertIn("eval-evidence", run.stderr)
         self.assertEqual(run.stdout, "")
+
+    def test_a_loss_cannot_be_published_as_a_win(self):
+        contract = self.source.json(reader.EVALS)
+        self.mutate(reader.EVALS, reader.encode({**contract, "result": {**contract["result"], "verdict": "BEATS_STOCK"}}))
+        run = self.run_emitter("--stdout")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("eval-evidence", run.stderr)
 
     def test_incomplete_79_row_results_cannot_claim_measured_or_score(self):
         contract = self.source.json(reader.EVALS)

@@ -28,8 +28,8 @@ class FrozenEvalSuiteTest(unittest.TestCase):
             report["domain_counts"],
             {"bedrock": 10, "agency-os": 10, "agent-os": 10, "great-library": 10},
         )
-        self.assertEqual(report["eval_status"], "not_run")
-        self.assertEqual(report["measured_runs"], 0)
+        self.assertEqual(report["eval_status"], "measured")
+        self.assertEqual(report["measured_runs"], 80)
         self.assertEqual(report["suite_id"], "siso.eval-suite/3")
         self.assertEqual(len(report["unique_bases"]), 5)
         self.assertFalse(
@@ -46,7 +46,7 @@ class FrozenEvalSuiteTest(unittest.TestCase):
         jobs = score.rows(jobs_path)
         self.assertEqual(score.job_gaps(contract, jobs), [])
 
-        # Honest unrun verdict: ZERO fabricated benchmark scores
+        # No rows, no verdict
         unrun = score.judge(contract, jobs, [])
         self.assertEqual(unrun["verdict"], "UNPROVEN")
         self.assertEqual(unrun["status"], "not_run")
@@ -114,8 +114,8 @@ class FrozenEvalSuiteTest(unittest.TestCase):
                 self.assertEqual(data["export_format"], fmt)
                 self.assertEqual(data["format_license"], expected_license)
                 self.assertEqual(data["dataset_license"], "MIT")
-                self.assertEqual(data["eval_status"], "not_run")
-                self.assertEqual(data["measured_runs"], 0)
+                self.assertEqual(data["eval_status"], "measured")
+                self.assertEqual(data["measured_runs"], 80)
                 self.assertEqual(data[count_key], 40)
                 self.assertEqual(len(data[items_key]), 40)
 

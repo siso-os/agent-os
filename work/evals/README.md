@@ -1,6 +1,50 @@
 # Does Agent OS beat the stock tool?
 
-**Unproven.** The 40 jobs are frozen. No live model runs have been scored.
+**No.** Both passed 40 of 40 jobs, and Agent OS cost 26.6% more per passed job. The verdict is `DOES_NOT_BEAT_STOCK`.
+
+## Result
+
+Measured on 29 December 2026 with `claude-sonnet-5-6` at medium effort, one run per job and arm. The rows are in
+[results.jsonl](results.jsonl), and `python3 -B work/evals/score.py` works the verdict out from them.
+
+| Arm | Jobs passed | Total cost | Cost per passed job |
+|---|---|---|---|
+| Agent OS hooks | 40 of 40 | $3.9454 | $0.0986 |
+| Stock | 40 of 40 | $3.1156 | $0.0779 |
+
+To win, Agent OS had to be at least 20% cheaper. It was cheaper in 7 of the 40 jobs.
+
+**What this does and does not show**
+
+- It measures the hooks and nothing else. `AGENTS.md`, the skills and the command line tools were not loaded.
+- Every job passed in both arms, so this suite could not show a hook preventing a failure. It shows what the hooks cost.
+- The hooks were those of commit `0575b66`. They have changed since, and the new ones have not been measured.
+
+**Where the extra cost was.** The jobs were grouped after the run, so this points at causes and proves none.
+
+| What the hooks did in the job | Jobs | Cost against stock | Extra |
+|---|---|---|---|
+| The Stop verify gate sent the agent back | 15 | 1.51 times | $0.493 |
+| The safety wall refused `git stash` | 7 | 1.26 times | $0.200 |
+| Another Stop hook objected to a closing question | 1 | 1.30 times | $0.018 |
+| Nothing was said | 17 | 1.09 times | $0.119 |
+
+Before those 15 Stop blocks, the agent had run a repo check that passed in 5 jobs, repo tests that did not all pass in 1,
+and only its own script or test in 9.
+
+**What to change.** None of these is tested yet, and the rule for a loss is to delete what does not help and run again on new jobs.
+
+1. Stop verify gate: work out from git whether code changed, not from the text of the commands.
+2. Stash wall: refuse only when the repo has more than one worktree. These checkouts had one.
+3. `continual-learning`: keep its state file outside the repo. It left one in all 40 Agent OS patches.
+
+**Runs that were repeated**
+
+- `agency-os-04`, stock: try 1 hit the 900 s limit. It had reported $0.2363, but the harness threw that cost away and ran the job
+  again. The row is try 2. With both tries charged to stock, Agent OS cost 17.7% more. With try 1 in place of try 2 it cost
+  22.3% more, if try 1 would have passed: it was never graded. Agent OS loses in all three readings.
+- `agent-os-06`, `agency-os-07` and `agent-os-07`, all Agent OS: cut from outside when the session that started them closed,
+  then run once more. What the cut runs spent is unknown and not counted.
 
 ## Offline verification
 
@@ -23,7 +67,7 @@ Only the job prompt goes to the model. Public examples never count toward the li
 The compiler checks that the 40 jobs match `scars.json` byte for byte. The tests use synthetic results for both arms.
 For `agent-os-10`, a temporary [OutcomeReceipt ledger](../../runtime/outcomes/README.md) records one planted failure.
 The cheaper arm must lose with 39 passes against 40. Changing the scar's hidden test specification must invalidate the old results.
-These checks make no model calls, run no hidden tests and leave the live verdict `UNPROVEN`.
+These checks make no model calls, run no hidden tests and leave the published result alone.
 
 The [Bedrock contract](../../bedrock-ci.json) runs the compiler on edit. Pull requests, merge groups and main pushes also run
 the eval tests and check both Bedrock pins and the [eval shard](offline.shard.json). To reproduce CI with a local
@@ -54,7 +98,7 @@ and scorer schema offline. It writes nothing. `--jobs` and `--tasks` accept copi
 The `siso.eval-plan/1` report validates all 80 rows. `batch_rows` counts the next chunk and
 `provider_calls` counts planned calls in that chunk. A dry run makes zero calls. On resume it checks
 journal spend against the cap and reports the remaining budget before any further work.
-The live verdict stays **UNPROVEN** until all 80 real attempts have independent hidden-test results.
+A run stays **UNPROVEN** until all 80 real attempts have independent hidden-test results.
 
 ```sh
 python3 -B work/evals/run_ab.py --model MODEL --effort EFFORT --max-jobs 2 --max-cost 10 \
@@ -82,7 +126,9 @@ can execute both arms and grade patches end-to-end with zero manual glue:
 - [cli_backend.py](adapters/cli_backend.py): zero-dependency CLI model backend driver for
   `arm_adapter.py --backend-cmd` supporting three built-in non-interactive provider profiles
   (`--provider codex | claude | gemini`, plus `--bin PATH` for overrides). Delivers prompts via stdin
-  (or `--prompt-delivery file` outside the checkout), kills child process groups cleanly on `--timeout`,
+  (or `--prompt-delivery file` outside the checkout), kills child process groups cleanly on `--timeout`
+  (a run that had already reported a cost keeps it as a minimum, is marked `timed_out` and is graded on the files it left;
+  with no cost seen the command exits 124),
   logs raw CLI stdout/stderr to `--log-dir` outside the checkout, parses structured JSON/NDJSON usage
   with exact `Decimal` USD pricing (`--price-input-per-mtok`, `--price-cached-per-mtok`,
   `--price-output-per-mtok`), and fails closed if neither `cost_usd` nor token counts + pricing are
@@ -135,7 +181,7 @@ python3 -B work/evals/run_ab.py \
 
 Pass `--pass-env VAR` to `arm_adapter.py` to forward only explicit provider API key variables into the
 sanitized sandbox environment. Pass `--repo-map SLUG=PATH` to bind pre-cloned local mirrors without
-network access. The live verdict remains **UNPROVEN** until all 40 jobs (80 rows) complete against real
+network access. A run remains **UNPROVEN** until all 40 jobs (80 rows) complete against real
 live model runs and private hidden tests.
 
 Each invocation takes the next `--max-jobs` unfinished jobs in frozen order (1 by default, up to 40).
@@ -183,8 +229,8 @@ skip completed pairs or individual arms and retry interrupted tests on saved pat
 - **If we lose:** delete the parts that do not help.
 
 ```sh
-python3 work/evals/score.py                   # what is missing before a run can count
-python3 work/evals/score.py results.jsonl     # the verdict; exit 0 only for BEATS_STOCK
+python3 work/evals/score.py                   # the published run
+python3 work/evals/score.py /path/to/run.jsonl  # another run; exit 0 only for BEATS_STOCK
 ```
 
 `jobs.jsonl` holds one job per line. Each job pins a repository, base commit and hash of the hidden test specification. The executable hidden tests stay outside the repo.

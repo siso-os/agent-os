@@ -561,9 +561,9 @@ class SisoUmbrellaCliTest(unittest.TestCase):
         sdata = json.loads(status.stdout)
         self.assertTrue(sdata["ok"])
         self.assertEqual(sdata["jobs_frozen"], 40)
-        self.assertEqual(sdata["verdict"], "UNPROVEN")
-        self.assertEqual(sdata["status"], "not_run")
-        self.assertEqual(sdata["measured_runs"], 0)
+        self.assertEqual(sdata["verdict"], "DOES_NOT_BEAT_STOCK")
+        self.assertEqual(sdata["status"], "measured")
+        self.assertEqual(sdata["measured_runs"], 80)
 
         ver = run_siso("eval", "--verify", "--json")
         self.assertEqual(ver.returncode, 0, ver.stderr)

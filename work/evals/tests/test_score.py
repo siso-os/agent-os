@@ -62,7 +62,7 @@ class Score(unittest.TestCase):
 
     def test_the_contract_is_the_one_we_agreed(self):
         self.assertEqual((CONTRACT['jobs'], CONTRACT['min_improvement'], set(CONTRACT['arms'])), (40, 0.20, {'ours', 'stock'}))
-        self.assertEqual(CONTRACT['status'], 'not_run')
+        self.assertEqual((CONTRACT['status'], CONTRACT['results_file']), ('measured', 'results.jsonl'))
         self.assertEqual(CONTRACT['suite_id'], 'siso.eval-suite/3')
         self.assertEqual(CONTRACT['provenance']['previous_suite_version'], 2)
         self.assertEqual(len(LIVE_JOBS), 40)
@@ -130,8 +130,10 @@ class Score(unittest.TestCase):
         self.assertIn('agent-os-10: test_bundle_sha256 does not match frozen hidden tests', result['gaps'])
 
     def test_cli_from_an_unrelated_directory_with_offline_fixture(self):
-        code, empty = self.run_cli()
+        code, empty = self.run_cli([])
         self.assertEqual((code, empty['verdict'], empty['jobs_completed']), (1, 'UNPROVEN', 0))
+        code, published = self.run_cli()
+        self.assertEqual((code, published['verdict'], published['jobs_completed']), (1, 'DOES_NOT_BEAT_STOCK', 40))
         code, paired = self.run_cli(make_run(jobs=LIVE_JOBS))
         self.assertEqual((code, paired['jobs_completed'], paired['gaps']), (0, 40, []))
 
@@ -229,15 +231,17 @@ class PublishedResult(unittest.TestCase):
     """The words in contract.json are only what the scorer says about the committed rows."""
 
     def test_contract_result_is_the_scorers_answer(self):
-        if 'results_file' not in CONTRACT:
-            self.assertNotIn('result', CONTRACT, 'a result needs its rows')
-            self.assertEqual(CONTRACT['status'], 'not_run')
-            return
         answer = score.judge(CONTRACT, LIVE_JOBS, score.rows(score.HERE / CONTRACT['results_file']))
         self.assertEqual(CONTRACT['status'], 'measured')
         self.assertEqual(answer['gaps'], [])
         for key in ('verdict', 'cheaper_by', 'arms'):
             self.assertEqual(CONTRACT['result'][key], answer[key])
+        self.assertEqual({(row['model'], row['effort']) for row in score.rows(score.HERE / CONTRACT['results_file'])},
+                         {(CONTRACT['result']['model'], CONTRACT['result']['effort'])})
+
+    def test_published_rows_hold_only_public_fields(self):
+        for row in score.rows(score.HERE / CONTRACT['results_file']):
+            self.assertEqual(set(row), score.ROW_KEYS)
 
 
 if __name__ == '__main__':

@@ -10,12 +10,12 @@ Agent OS runs coding agents. It never goes on a client's production box ([ADR-00
 - **One copy.** Leases live in `fleet/tools/control_plane/leases.py`. Don't write a second one.
 - **This repo is public.** No home paths, private hosts or addresses, chat ids, client or personal names, and no keys, not even split in two to get past a scanner. Fixtures use made-up names and `example.com`.
 - **The 120,000-token cap is for `worker` sessions.** A session a person talks in is measured and never told to stop (`work/lander/lander/budget.py`).
-- **No claim without a measurement.** "Beats stock" stays UNPROVEN until `work/evals/score.py` says otherwise on the frozen jobs.
+- **No claim without a measurement.** "Beats stock" is only what `work/evals/score.py` says on the frozen jobs. Today it says `DOES_NOT_BEAT_STOCK`.
 
 Read `bin/siso map --json` for inventory and `bin/siso inspect --ref HEAD --json` for committed evidence. Stage new inputs, edit policy in `docs/agents.in.md`, then run `python3 -B bin/emit-site-facts.py` and commit all generated changes together. Other changes leave the generated files alone: `--check-tree` lets their counts and digests lag, and `release/*` refreshes them for the strict `--check`.
 
 <!-- BEGIN generated inventory -->
-**Tracked inventory** · 13 modules · 25 hooks · 9 skill packs · 310 test files · 40 frozen eval jobs
+**Tracked inventory** · 18 modules · 25 hooks · 9 skill packs · 324 test files · 40 frozen eval jobs
 
 **11 CLI verbs** · `bench` · `check` · `eval` · `have` · `inspect` · `map` · `ops` · `ship` · `site` · `ui` · `where`
 <!-- END generated inventory -->

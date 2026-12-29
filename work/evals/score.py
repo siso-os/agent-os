@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Does our setup beat the stock tool? Reads contract.json, jobs.jsonl and a results file. Never guesses: a gap is UNPROVEN.
 
-    score.py                  what is missing before a run can count
-    score.py results.jsonl    the verdict as JSON; exit 0 for BEATS_STOCK, 1 otherwise
+    score.py                  the verdict on the published run (results_file in contract.json)
+    score.py results.jsonl    the verdict on another run
+
+Prints JSON. Exit 0 for BEATS_STOCK, 1 otherwise.
 """
 from __future__ import annotations
 
@@ -252,7 +254,7 @@ def judge(
     j_gaps = job_gaps(contract, jobs, check_object=check_object)
     r_gaps, validated_pairs = _validate_results(contract, jobs, results, check_object=check_object)
     gaps = j_gaps + r_gaps
-    status = contract.get('status', 'not_run') if not results else ('measured' if not gaps else 'incomplete')
+    status = 'not_run' if not results else 'measured' if not gaps else 'incomplete'
     base_meta = {
         'suite_id': expected_suite_id(contract),
         'status': status,
@@ -291,7 +293,9 @@ def judge(
 
 def main(argv: list[str]) -> int:
     contract = json.loads((HERE / 'contract.json').read_text(encoding='utf-8'))
-    answer = judge(contract, rows(HERE / contract['jobs_file']), rows(argv[0]) if argv else [])
+    published = contract.get('results_file')
+    results = rows(argv[0]) if argv else rows(HERE / published) if published else []
+    answer = judge(contract, rows(HERE / contract['jobs_file']), results)
     print(json.dumps(answer, indent=1))
     return 0 if answer['verdict'] == 'BEATS_STOCK' else 1
 

@@ -188,7 +188,7 @@ class AgentOs(unittest.TestCase):
 
         status = subprocess.run([str(BIN / 'agent-os'), 'status'], capture_output=True, text=True)
         self.assertEqual(status.returncode, 0, status.stderr)
-        self.assertIn('PENDING (0/40 run yet)', status.stdout)
+        self.assertIn('MEASURED: DOES_NOT_BEAT_STOCK (40/40 validated)', status.stdout)
 
         facts = subprocess.run([str(BIN / 'agent-os'), 'facts', '--check-tree'], capture_output=True, text=True)
         self.assertEqual(facts.returncode, 0, facts.stderr)
@@ -229,7 +229,7 @@ class SiteFacts(unittest.TestCase):
 
         self.assertEqual(facts['schema'], 'siso.site-facts/1')
         self.assertEqual(facts['repo'], 'siso-os/agent-os')
-        self.assertEqual(facts['evals_status'], 'PENDING')
+        self.assertEqual(facts['evals_status'], 'MEASURED')
         self.assertEqual(facts['ships_to_clients'], False)
         self.assertEqual(len(facts['top_level_folders']), 6)
 
@@ -251,8 +251,8 @@ class SiteFacts(unittest.TestCase):
         self.assertEqual(cg['find_ms'], 1.1)
 
         ev = facts['receipts']['evals']
-        self.assertEqual(ev['status'], 'PENDING')
-        self.assertEqual(ev['summary'], 'PENDING (0/40 run yet)')
+        self.assertEqual(ev['status'], 'MEASURED')
+        self.assertEqual(ev['summary'], 'MEASURED: DOES_NOT_BEAT_STOCK (40/40 validated)')
 
     def test_checker_rejects_a_non_git_directory(self):
         with tempfile.TemporaryDirectory() as folder:

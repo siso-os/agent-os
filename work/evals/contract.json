@@ -2,10 +2,13 @@
   "schema": "siso.beat-stock/1",
   "suite_id": "siso.eval-suite/3",
   "suite_version": 3,
-  "status": "not_run",
+  "status": "measured",
   "claim": "Our setup finishes the same jobs for at least 20% less than the stock tool.",
   "jobs": 40,
   "jobs_file": "jobs.jsonl",
+  "results_file": "results.jsonl",
+  "jobs_completed": 40,
+  "measured_at": "2026-12-29T21:34:46Z",
   "arms": {
     "ours": "the stock tool with Agent OS switched on",
     "stock": "the stock tool as it installs, nothing of ours"
@@ -65,5 +68,63 @@
     "where": "a private repository; never here",
     "proof": "on the planted tree every fail-to-pass check fails and every pass-to-pass check passes; with the reference fix all pass",
     "jobs_proved": 40
+  },
+  "result": {
+    "verdict": "DOES_NOT_BEAT_STOCK",
+    "cheaper_by": -0.2663,
+    "arms": {
+      "ours": {
+        "cost": 3.9453908,
+        "passed": 40,
+        "cost_per_passed_job": 0.09863477000000001
+      },
+      "stock": {
+        "cost": 3.1155851,
+        "passed": 40,
+        "cost_per_passed_job": 0.0778896275
+      }
+    },
+    "model": "claude-sonnet-5-6",
+    "effort": "medium",
+    "measured": "the hooks only, both profiles. AGENTS.md, the skills and the command line tools were not loaded.",
+    "hooks_commit": "0575b668315577d1a1d934db7cc1b19609a1168b",
+    "inputs_sha256": "aa2a8b7c4464109a97b5b5d58deda3090bbff411f9cd204d8e79cf712a18cc38",
+    "other_readings": [
+      {
+        "cheaper_by": -0.1771,
+        "reading": "both tries of agency-os-04 stock are charged to stock"
+      },
+      {
+        "cheaper_by": -0.2231,
+        "reading": "try 1 of agency-os-04 stock replaces try 2. Try 1 was never graded; this assumes it would have passed."
+      }
+    ],
+    "reruns": [
+      {
+        "job": "agency-os-04",
+        "arm": "stock",
+        "why": "Try 1 hit the 900 s limit. It had reported $0.2363374, but the harness of that day threw the cost away, so the job was run once more. The row is try 2."
+      },
+      {
+        "job": "agent-os-06",
+        "arm": "ours",
+        "why": "The run was cut from outside when its parent session closed. Its spend is unknown and not counted."
+      },
+      {
+        "job": "agency-os-07",
+        "arm": "ours",
+        "why": "Cut at the same moment. Spend unknown and not counted."
+      },
+      {
+        "job": "agent-os-07",
+        "arm": "ours",
+        "why": "Cut at the same moment. Spend unknown and not counted."
+      }
+    ],
+    "limits": [
+      "Every job passed in both arms, so this run cannot show a hook preventing a failure. It measures cost.",
+      "One run per job and arm.",
+      "The hooks have changed since. The result speaks for hooks_commit only."
+    ]
   }
 }

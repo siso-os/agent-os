@@ -329,6 +329,11 @@ def eval_receipt(tree):
             "summary": f"PENDING ({completed}/{target} validated)",
         }
 
+    # The score is worked out from the rows, never typed in, and the words beside it must agree with them.
+    result = contract.get("result") or {}
+    measured_inputs = result.get("inputs_sha256")
+    require(contract.get("status") == "measured" and contract.get("score") is None and contract.get("value") is None
+            and result.get("verdict") == verdict and EVAL_SHA256.fullmatch(str(measured_inputs)), "eval-evidence")
     return {
         "status": "MEASURED",
         "site_status": "measured",
@@ -341,6 +346,7 @@ def eval_receipt(tree):
         "results_receipt": results_rel,
         "results_sha256": digest(raw_results),
         "measured_at": measured_at,
+        "measured_inputs_sha256": measured_inputs,
         "min_improvement_pct": round(contract["min_improvement"] * 100),
         "verdict": verdict,
         "summary": f"MEASURED: {verdict} ({completed}/{target} validated)",
@@ -611,7 +617,7 @@ def collect(tree):
                      "value": ev["score"] if measured_ok else None,
                      "receipt": ev["results_receipt"] if measured_ok else None,
                      "sha256": ev["results_sha256"] if measured_ok else None,
-                     "measuredInputsSha256": inspection["inputsSha256"] if measured_ok else None,
+                     "measuredInputsSha256": ev["measured_inputs_sha256"] if measured_ok else None,
                      "measuredAt": ev.get("measured_at") if measured_ok else None, "evidence": ref(EVALS, "/status")}],
     }
     outputs = {"AGENTS.md": boot, "README.md": readme, "site-facts.json": encode(facts),

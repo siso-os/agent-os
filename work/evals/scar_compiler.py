@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compile, verify, and export the frozen 40-job scar-to-eval suite (work/evals/jobs.jsonl).
 
-Stdlib-only Python 3.12+. Never fabricates benchmark results: live LLM runs stay
-honestly marked status='not_run' / measured_runs=0 until two-arm results exist.
+Stdlib-only Python 3.12+. Never makes up a result: status comes from contract.json, and
+measured_runs counts the rows of its results_file (0 when it names none).
 
 Usage:
     python3 work/evals/scar_compiler.py --verify [--json]
@@ -297,6 +297,14 @@ def verify_bases(
     return checked, findings
 
 
+def measured_runs(contract: dict[str, Any]) -> int:
+    """Rows of the published run. score.py says whether they count."""
+    name = contract.get("results_file")
+    if not name:
+        return 0
+    return sum(1 for line in (HERE / name).read_text(encoding="utf-8").splitlines() if line.strip())
+
+
 def verify_jobs(
     jobs_path: Path,
     *,
@@ -466,7 +474,7 @@ def verify_jobs(
         **({"bases_checked": bases_checked} if bases_checked else {}),
         "suite_sha256": suite_sha,
         "eval_status": str(contract.get("status", "not_run")),
-        "measured_runs": 0,
+        "measured_runs": measured_runs(contract),
         "findings": findings,
     }
 
@@ -500,7 +508,7 @@ def export_harbor(jobs: list[dict[str, Any]], contract: dict[str, Any]) -> dict[
         "format_license": "Apache-2.0",
         "dataset_license": "MIT",
         "eval_status": str(contract.get("status", "not_run")),
-        "measured_runs": 0,
+        "measured_runs": measured_runs(contract),
         "task_count": len(tasks),
         "tasks": tasks,
     }
@@ -534,7 +542,7 @@ def export_inspect(jobs: list[dict[str, Any]], contract: dict[str, Any]) -> dict
         "format_license": "MIT",
         "dataset_license": "MIT",
         "eval_status": str(contract.get("status", "not_run")),
-        "measured_runs": 0,
+        "measured_runs": measured_runs(contract),
         "sample_count": len(samples),
         "samples": samples,
     }

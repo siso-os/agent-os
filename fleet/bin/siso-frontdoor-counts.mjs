@@ -199,10 +199,7 @@ export function renderFrontdoorBlock(counts) {
   const crateSuffix = counts.rustCrateNames.length
     ? ` (${counts.rustCrateNames.map((name) => `\`${name}\``).join(', ')})`
     : '';
-  const evalSuffix =
-    counts.evalStatus === 'UNPROVEN'
-      ? ` (\`UNPROVEN\`: ${counts.evalCompleted}/${counts.evalTasks} live runs)`
-      : ` (${counts.evalCompleted}/${counts.evalTasks} live runs)`;
+  const evalSuffix = ` (\`${counts.evalStatus}\`: ${counts.evalCompleted}/${counts.evalTasks} live runs)`;
 
   const bedrockLinks =
     counts.bedrockSource === 'ECOSYSTEM.json'

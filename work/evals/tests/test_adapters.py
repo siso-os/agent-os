@@ -474,7 +474,7 @@ class TestAdaptersEndToEnd(unittest.TestCase):
         # No per-row schema or parity errors for the 3 completed jobs.
         self.assertFalse(any("bedrock-01" in g or "bedrock-02" in g or "bedrock-03" in g for g in verdict["gaps"]))
 
-        # Checked-in repo live benchmark verdict MUST remain honestly UNPROVEN / not_run.
+        # A suite with no rows is UNPROVEN, whatever the published run said.
         repo_verdict = score.judge(CONTRACT, JOBS, [])
         self.assertEqual(repo_verdict["verdict"], "UNPROVEN")
         self.assertEqual(repo_verdict["status"], "not_run")
