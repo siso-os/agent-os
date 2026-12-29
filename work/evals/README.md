@@ -21,6 +21,37 @@ the eval tests and check both Bedrock pins and the [eval shard](offline.shard.js
 [Bedrock v3.42.0 checkout](https://github.com/siso-os/siso-ecosystem/tree/v3.42.0) (MIT), run
 `node /path/to/bedrock/bin/siso-ci.ts run --clock pr` from the Agent OS root.
 
+## Run both arms
+
+`python3 -B work/evals/run_ab.py --plan` (also `--dry-run`) checks the 40 frozen jobs, pins, paired inputs
+and scorer schema offline. It writes nothing. `--jobs` accepts a copy of the frozen suite.
+The live verdict stays **UNPROVEN** until all 80 real attempts have independent hidden-test results.
+
+```sh
+python3 -B work/evals/run_ab.py --model MODEL --effort EFFORT --agent-os-cmd agent-adapter --stock-cmd stock-adapter --hidden-test-cmd test-adapter --results results.jsonl
+```
+
+Supply trusted external adapters. Commands run without a shell, read one JSON object on stdin and write one
+JSON object on stdout. Exit zero for a completed operation, including a failing hidden test. A command error
+or inconsistent report stops the run with `UNPROVEN` and exit 2.
+
+1. Each arm receives `run_id`, `suite_id`, `job`, `arm` (`ours` for Agent OS or `stock`), `repo`, `base_sha`,
+   `model`, `effort` and `task`. Start a fresh isolated checkout at the verified commit. Keep tests, other
+   attempts and ledgers out of the agent's environment. Use `(run_id, job, arm)` as an idempotency key
+   so an interrupted call returns the same work and total spend on retry.
+2. Report the actual inputs, replacing `task` with `task_sha256` of its exact UTF-8 bytes. Include positive
+   `cost`, integer `tokens`, `checkout_sha256` of the clean starting tree and `artifact_sha256` identifying
+   the saved patch. Use the same tree digest convention in all adapters.
+3. The hidden-test command receives only `job`, `repo`, `base_sha` and `artifact_sha256`. Verify the patch,
+   apply it to a fresh base, run the private tests and return those four fields plus the starting
+   `checkout_sha256`, the frozen specification hash `test_bundle_sha256` and boolean `passed`.
+   The runner checks these reports. Isolation and accurate measurement depend on the adapters.
+
+Keep both files outside the repo. The runner saves run metadata and usage in `results.jsonl.attempts`
+before testing each patch. Replace `--results` with `--resume` and the same filename to validate both files,
+skip completed pairs or individual arms and retry interrupted tests on saved patches. The runner invokes
+`score.py` immediately after the final row and uses its exit code.
+
 ## Live scoring
 
 - **Jobs:** 40 frozen fixtures in `jobs.jsonl` across four domains.
