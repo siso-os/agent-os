@@ -71,7 +71,7 @@ class Runner(unittest.TestCase):
 
     def test_full_run_matches_score_and_resumes_without_repeating(self):
         with mock.patch.object(run_ab, "invoke", self.adapter):
-            verdict = self.cli(self.start)
+            verdict = self.cli([*self.start, "--max-jobs", "40"])
             self.assertEqual(verdict["verdict"], "BEATS_STOCK")
             self.assertEqual(len(self.calls), 160)
             self.assertEqual(self.cli(self.resume), verdict)
@@ -85,6 +85,50 @@ class Runner(unittest.TestCase):
             self.assertEqual((ours.pop("arm"), stock.pop("arm")), ("ours", "stock"))
             self.assertEqual(ours, stock)
             self.assertEqual(ours["task"], job["task"])
+
+    def test_batches_resume_in_frozen_order_and_only_score_the_last_row(self):
+        with mock.patch.object(run_ab, "invoke", self.adapter):
+            with mock.patch.object(score, "main", side_effect=AssertionError):
+                first = self.cli(self.start)
+                self.assertEqual((first["verdict"], first["jobs_completed"], len(self.calls)), ("UNPROVEN", 1, 4))
+                before = self.file.read_bytes(), self.journal.read_bytes()
+                preview = self.cli([*self.resume, "--dry-run", "--max-jobs", "2"])
+                self.assertEqual(preview["batch_jobs"], [j["id"] for j in JOBS[1:3]])
+                self.assertEqual((preview["batch_rows"], preview["provider_calls"], len(self.calls)), (4, 4, 4))
+                self.assertEqual((self.file.read_bytes(), self.journal.read_bytes()), before)
+                next_batch = self.cli([*self.resume, "--max-jobs", "2"])
+                self.assertEqual((next_batch["jobs_completed"], next_batch["measured_runs"]), (3, 6))
+            self.assertEqual(self.cli([*self.resume, "--max-jobs", "37"])["jobs_completed"], 40)
+        self.assertEqual([(p["job"], stage) for stage, p in self.calls if stage != "hidden test"],
+                         [(j["id"], arm) for j in JOBS for arm in run_ab.ARMS])
+
+    def test_invalid_limits_do_not_create_files_or_invoke_commands(self):
+        with mock.patch.object(run_ab, "invoke", side_effect=AssertionError):
+            for flag, value in (("--max-jobs", "0"), ("--max-jobs", "-1"), ("--max-jobs", "41"),
+                                ("--max-cost", "0"), ("--max-cost", "inf"), ("--max-cost", "nan")):
+                self.assertEqual(self.cli([*self.start, flag, value], 2)["verdict"], "UNPROVEN")
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_cost_ceiling_persists_across_resume_and_counts_partial_pairs(self):
+        with mock.patch.object(run_ab, "invoke", self.adapter):
+            self.cli([*self.start, "--max-cost", "8"], 2)
+            self.assertEqual(self.calls[0][1]["remaining_cost"], "8.0")
+            self.assertNotIn("remaining_cost", self.calls[1][1])
+            self.assertIn("exhausted", self.cli(self.resume, 2)["error"])
+            self.assertEqual(len(self.calls), 2)
+            resumed = self.cli([*self.resume, "--max-cost", "18"])
+            self.assertEqual((self.calls[2][0], self.calls[2][1]["remaining_cost"]), ("stock", "10.0"))
+            self.assertEqual((resumed["jobs_completed"], len(self.calls)), (1, 4))
+
+    def test_over_budget_attempt_is_saved_before_stopping(self):
+        with mock.patch.object(run_ab, "invoke", self.adapter):
+            self.assertIn("exceeded", self.cli([*self.start, "--max-cost", "7"], 2)["error"])
+            self.cli(self.resume, 2)
+            self.assertEqual(len(self.calls), 1)
+            self.assertEqual(score.rows(self.journal)[1]["cost"], 8)
+            self.assertEqual(self.file.read_bytes(), b"")
+            self.cli([*self.resume, "--max-cost", "18"])
+            self.assertEqual([s for s, _ in self.calls], ["ours", "hidden test", "stock", "hidden test"])
 
     def test_hidden_failure_counts_and_interruption_reuses_paid_attempt(self):
         def interrupted(cmd, payload, stage):
@@ -100,7 +144,7 @@ class Runner(unittest.TestCase):
         self.assertEqual(len(score.rows(self.file)), 1)
         self.assertEqual(len(score.rows(self.journal)[1:]), 2)
         with mock.patch.object(run_ab, "invoke", self.adapter):
-            result = self.cli(self.resume, 1)
+            result = self.cli([*self.resume, "--max-jobs", "40"], 1)
         self.assertEqual(self.calls[4][0], "hidden test")
         self.assertEqual(result["verdict"], "DOES_NOT_BEAT_STOCK")
         self.assertEqual(result["arms"]["ours"]["passed"], 39)

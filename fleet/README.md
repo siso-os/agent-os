@@ -48,18 +48,18 @@ requires Bedrock's `packages/formal/prove-core.sh` on Linux x86-64.
 
 ## Versions and return receipts
 
-Run `bin/siso-versions --repos .. --latest bedrock=v3.42.0` or
+Run `bin/siso-versions --repos .. --latest bedrock=v3.42.1` or
 `bin/siso-versions --manifest fleet.json --json --fail-behind`. Paths are relative to the manifest.
 
 ```json
 {
   "targets": [{"name": "example", "path": "snapshots/app"}],
-  "latest": {"bedrock": "v3.42.0", "agent-os": "hooks-v0.6.0", "agency-os": "v1.2.0"},
-  "history": {"bedrock": ["v3.42.0", "v3.41.1", "v3.41.0"]}
+  "latest": {"bedrock": "v3.42.1", "agent-os": "hooks-v0.6.0", "agency-os": "v1.2.0"},
+  "history": {"bedrock": ["v3.42.1", "v3.42.0", "v3.41.1", "v3.41.0"]}
 }
 ```
 
-The scanner reads Bedrock workflow calls and refs in `basics.yml` and `.github/workflows/{basics,ci}.yml`,
+The scanner reads Bedrock workflow calls and refs in `basics.yml` and all `.github/workflows/` YAML files, `wiring-gate.config.json` (`pins.latest`),
 `bedrock-ci.json`, root or `.siso/` ecosystem locks, `kit/agent-os.lock`, `package.json` and `RELEASE.json`.
 App versions default to Agency OS unless the package or directory names another component.
 Use stable tags and optionally map full commit IDs to tags in a `releases` object. For exact release counts

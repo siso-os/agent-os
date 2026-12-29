@@ -18,7 +18,7 @@ These checks make no model calls, run no hidden tests and leave the live verdict
 
 The [Bedrock contract](../../bedrock-ci.json) runs the compiler on edit. Pull requests, merge groups and main pushes also run
 the eval tests and check both Bedrock pins and the [eval shard](offline.shard.json). To reproduce CI with a local
-[Bedrock v3.42.0 checkout](https://github.com/siso-os/siso-ecosystem/tree/v3.42.0) (MIT), run
+[Bedrock v3.42.1 checkout](https://github.com/siso-os/siso-ecosystem/tree/v3.42.1) (MIT), run
 `node /path/to/bedrock/bin/siso-ci.ts run --clock pr` from the Agent OS root.
 
 ## Run both arms
@@ -28,8 +28,21 @@ and scorer schema offline. It writes nothing. `--jobs` accepts a copy of the fro
 The live verdict stays **UNPROVEN** until all 80 real attempts have independent hidden-test results.
 
 ```sh
-python3 -B work/evals/run_ab.py --model MODEL --effort EFFORT --agent-os-cmd agent-adapter --stock-cmd stock-adapter --hidden-test-cmd test-adapter --results results.jsonl
+python3 -B work/evals/run_ab.py --model MODEL --effort EFFORT --max-jobs 2 --max-cost 10 \
+  --agent-os-cmd agent-adapter --stock-cmd stock-adapter --hidden-test-cmd test-adapter --results results.jsonl
+python3 -B work/evals/run_ab.py --model MODEL --effort EFFORT --max-jobs 2 --resume results.jsonl --dry-run
 ```
+
+Each invocation takes the next `--max-jobs` unfinished jobs in frozen order (1 by default, up to 40).
+A partially finished pair counts as one job. A successful partial batch exits 0 with `UNPROVEN`.
+Use `--dry-run` to see the next job IDs and planned provider calls without running commands or writing files.
+
+Set `--max-cost` to cap cumulative cost in the adapters' common unit. The initial ceiling carries over
+on resume. An explicit override applies to that invocation only. Journaled attempts count even when
+testing was interrupted. Before each new attempt the provider receives the remaining allowance as
+the decimal string `remaining_cost`. **The provider must enforce this limit before spending.** The runner
+can only record an overrun and stop further calls once the provider reports it. A depleted budget
+blocks new attempts with exit 2. Resume with a larger ceiling to continue.
 
 Supply trusted external adapters. Commands run without a shell, read one JSON object on stdin and write one
 JSON object on stdout. Exit zero for a completed operation, including a failing hidden test. A command error

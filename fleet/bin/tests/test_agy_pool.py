@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import signal
 import socket
 import subprocess
 import sys
@@ -56,6 +55,7 @@ for line in sys.stdin:
         say({"method": "session/update", "params": {"sessionId": s, "text": "echo " + p["text"]}})
         say({"id": i, "result": {"stopReason": "end_turn"}})
     else: log(method, s or p.get("requestId")); i is not None and say({"id": i, "result": {}})
+log("eof")
 '''
 
 
@@ -95,10 +95,14 @@ class Agent:
 
 class AgyPool(unittest.TestCase):
     def setUp(self):
+        self.start_pool()
+
+    def start_pool(self):
         home = tempfile.TemporaryDirectory(dir="/tmp" if sys.platform == "darwin" else None)  # a socket path holds 104 characters
         self.addCleanup(home.cleanup)
         self.home, self.log = Path(home.name), Path(home.name, "log")
         Path(home.name, "agy.py").write_text(AGY)
+        self.addCleanup(self.check_reaped)
         self.serve()
 
     def serve(self, per=3, idle=30):
@@ -106,9 +110,24 @@ class AgyPool(unittest.TestCase):
         self.server = subprocess.Popen(
             [sys.executable, str(POOL), "serve", str(self.sock), sys.executable, str(self.home / "agy.py")],
             env={**os.environ, "FAKE_LOG": str(self.log), "AGY_POOL_PER": str(per), "AGY_POOL_IDLE": str(idle)})
-        self.addCleanup(self.server.wait, 10)
-        self.addCleanup(self.server.send_signal, signal.SIGKILL)
+        self.addCleanup(self.stop, self.server, self.sock)
         self.until(self.listening)
+
+    def stop(self, server, sock):
+        server.terminate()
+        try:
+            self.assertEqual(server.wait(10), 0)
+        except subprocess.TimeoutExpired:
+            server.kill()
+            server.wait()
+            raise
+        self.assertFalse(sock.exists())
+
+    def check_reaped(self):
+        # Cleanup runs after the servers exit and before TemporaryDirectory removes the log.
+        for pid, *_ in self.logged("start"):
+            with self.assertRaises(ProcessLookupError, msg=f"worker {pid} survived the pool"):
+                os.kill(pid, 0)
 
     def listening(self):
         with socket.socket(socket.AF_UNIX) as s:
@@ -279,13 +298,29 @@ class AgyPool(unittest.TestCase):
         self.assertEqual(b.ask("session/prompt", sessionId=b.session, text="on")[0], {"stopReason": "end_turn"})
 
     def test_when_the_shared_process_dies_its_agents_are_told_and_the_next_one_works(self):
-        a, b = self.agent(), self.agent()
-        a.send(id=3, method="session/prompt", params={"sessionId": a.session, "text": "die"})
-        self.assertEqual([a.lines.readline(), b.lines.readline()], ["", ""])
-        self.assertTrue(self.agent().session)
+        for i in range(10):
+            with self.subTest(iteration=i):
+                if i:
+                    self.start_pool()
+                a, b = self.agent(), self.agent()
+                a.send(id=3, method="session/prompt", params={"sessionId": a.session, "text": "die"})
+                self.assertEqual([a.lines.readline(), b.lines.readline()], ["", ""])
+                replacement = self.agent()
+                self.assertNotEqual(a.session.split("-")[0], replacement.session.split("-")[0])
+                self.assertEqual(len(self.logged("start")), 2)
+                self.assertTrue(self.doCleanups())
+                self.assertFalse(self.home.exists())
 
     def test_agents_that_introduce_themselves_differently_do_not_share(self):
         self.assertNotEqual(*(self.agent(hello=h).session.split("-")[0] for h in ("t3", "other")))
+
+    def test_shutdown_reaps_worker_that_hangs_after_eof_with_client_connected(self):
+        (self.home / "agy.py").write_text(AGY + "\nimport signal\nsignal.pause()\n")
+        agent = self.agent()
+        self.server.terminate()
+        self.assertEqual(self.server.wait(10), 0)
+        self.assertEqual(agent.lines.readline(), "")
+        self.assertEqual(self.logged("eof"), [[int(agent.session.split("-")[0]), "eof"]])
 
     def test_the_server_ends_when_nobody_is_left(self):
         self.serve(per=2, idle=.5)
