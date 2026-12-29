@@ -456,8 +456,8 @@ class LaptopCapGuardParityTests(NativeFixture):
         root = tempfile.mkdtemp(prefix="siso-guard-parity-")
         self.addCleanup(shutil.rmtree, root, True)
         proc = os.path.join(root, "proc")
-        watch = os.path.join(root, "app.slice")
-        agents = os.path.join(watch, "app-t3code.slice", "app-t3code-agents.slice")
+        watch = os.path.join(root, "session.slice")
+        agents = os.path.join(root, "app.slice", "app-t3code.slice", "app-t3code-agents.slice")
         os.makedirs(watch, exist_ok=True)
         with open(os.path.join(watch, "memory.pressure"), "w") as f:
             f.write(f"some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total={pressure_us}\n")
@@ -499,9 +499,14 @@ class LaptopCapGuardParityTests(NativeFixture):
             10: ("claude", 3000, 500),
             11: ("node", 400, 400),
             12: ("codex", 2500, 0),
-            13: ("chrome", 600, 300),
+            13: ("chrome", 724, 300),
+            14: ("agy", 4000, 0),
+            15: ("antigravity", 4000, 0),
+            16: ("agy-pool", 4000, 0),
+            17: ("siso-mcp-gateway", 4000, 0),
+            18: ("siso-mcp-gatewa", 4000, 0),
         })
-        self.assertEqual(self.compare_pick(root, proc), "chrome pid 13 900 MB; worth ending: True")
+        self.assertEqual(self.compare_pick(root, proc), "chrome pid 13 1024 MB; worth ending: True")
 
         # Small process left alone unless near cap
         root2, proc2, _ = self.make_world({10: ("claude", 300, 0), 11: ("node", 120, 0)}, cur=1000 * MB)
@@ -517,9 +522,18 @@ class LaptopCapGuardParityTests(NativeFixture):
         root5, proc5, _ = self.make_world({10: ("claude", 300, 0), 11: ("node", 120, 0)}, cur=5400 * MB, cap="max")
         self.assertEqual(self.compare_pick(root5, proc5), "node pid 11 120 MB; worth ending: False")
 
+    def test_interpreted_services_and_below_threshold(self):
+        root, proc, _ = self.make_world({
+            10: ("node", 3000, 0), 11: ("python3", 3200, 0), 12: ("node", 1023, 0),
+        }, cur=5399 * MB)
+        for pid, cmd in [(10, b"node\0/bin/siso-mcp-gateway.mjs\0"), (11, b"python3\0-B\0/bin/agy-pool\0")]:
+            with open(os.path.join(proc, str(pid), "cmdline"), "wb") as f:
+                f.write(cmd)
+        self.assertEqual(self.compare_pick(root, proc), "node pid 12 1023 MB; worth ending: False")
+
     def test_daemon_dry_run_triggers_after_ticks_and_logs(self):
         root, proc, watch = self.make_world(
-            {10: ("claude", 3000, 0), 11: ("chrome", 900, 0)}, cur=1000 * MB, pressure_us=0
+            {10: ("claude", 3000, 0), 11: ("chrome", 1200, 0)}, cur=1000 * MB, pressure_us=0
         )
         pressure_file = os.path.join(watch, "memory.pressure")
         env = self.base_env(
@@ -527,8 +541,6 @@ class LaptopCapGuardParityTests(NativeFixture):
             LAPTOP_CAP_CGROUP=root,
             LAPTOP_CAP_GUARD_PROC=proc,
             LAPTOP_CAP_GUARD_INTERVAL="0.05",
-            LAPTOP_CAP_GUARD_TICKS="3",
-            LAPTOP_CAP_GUARD_PRESSURE="25",
             LAPTOP_CAP_GUARD_COOLDOWN="0.05",
             LAPTOP_CAP_GUARD_DRY="1",
             HOME=root,
@@ -550,9 +562,11 @@ class LaptopCapGuardParityTests(NativeFixture):
         t = threading.Thread(target=bump_pressure, daemon=True)
         t.start()
         try:
+            import select
+            self.assertTrue(select.select([p.stdout], [], [], 5)[0], "no dry-run decision")
             line = p.stdout.readline()
-            self.assertIn("DRY RUN, would have app.slice fully stalled on memory", line)
-            self.assertIn("chrome (pid 11, 900 MB) 'chrome --flag'", line)
+            self.assertIn("DRY RUN, would have session.slice fully stalled on memory", line)
+            self.assertIn("chrome (pid 11, 1200 MB) 'chrome --flag'", line)
             log_path = os.path.join(root, ".local", "state", "machines", "laptop-feel.log")
             self.assertTrue(os.path.isfile(log_path))
             with open(log_path) as lf:

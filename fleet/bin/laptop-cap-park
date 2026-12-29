@@ -7,11 +7,12 @@ shared 6 GB. They hit that limit and stalled for ten minutes, and no process the
 An entry moves when it holds MIN_MB or more, nothing in it changed for IDLE_MIN minutes, it is ours, and no process has it as
 folder, open file, program or argument. The copy is compared with the original before the original goes. The path keeps
 working through the link. When the link is gone (its owner removed it, or /tmp aged it out after a day), so is the reason to
-keep the copy, and the next run removes it.
+keep the copy, and the next run removes it. A linked copy expires only after the link and the entire tree have
+been idle for EXPIRE_HOURS (zero disables expiry). Reads of directory entries can refresh atime under relatime.
 
   laptop-cap-park            say what would move
   laptop-cap-park --go       move it (agent-tmp-age.service, every 15 min)
-Settings (env): LAPTOP_CAP_PARK_FROM=/tmp, _TO=~/.cache/tmp-parked, _MIN_MB=5, _IDLE_MIN=20
+Settings (env): LAPTOP_CAP_PARK_FROM=/tmp, _TO=~/.cache/tmp-parked, _MIN_MB=5, _IDLE_MIN=20, _EXPIRE_HOURS=24
 """
 import filecmp, os, shutil, subprocess, sys, time
 
@@ -20,11 +21,13 @@ FROM = env("FROM", "/tmp")
 TO = os.path.expanduser(env("TO", "~/.cache/tmp-parked"))
 MIN = float(env("MIN_MB", "5")) * 1e6
 IDLE = float(env("IDLE_MIN", "20")) * 60
+EXPIRE = float(env("EXPIRE_HOURS", "24")) * 3600
 
 
 def used():
     """The entries of FROM that some process works in, has open, runs from, or was given by name."""
-    names, pre = set(), FROM.rstrip("/") + "/"
+    names = set()
+    prefixes = (FROM.rstrip("/") + "/", TO.rstrip("/") + "/")
     for p in filter(str.isdigit, os.listdir("/proc")):
         seen = []
         for link in ("cwd", "exe"):
@@ -36,8 +39,9 @@ def used():
             try: seen += open(f"/proc/{p}/{name}", errors="replace").read().replace("\0", "\n").split()
             except OSError: pass
         for text in seen:
-            at = text.find(pre)
-            if at >= 0: names.add(text[at + len(pre):].split("/")[0].strip("'\";,)"))
+            for pre in prefixes:
+                at = text.find(pre)
+                if at >= 0: names.add(text[at + len(pre):].split("/")[0].strip("'\";,)"))
     return names
 
 
@@ -80,6 +84,16 @@ def park(name):
     return True
 
 
+def newest_mtime(path):
+    """Newest mtime of `path` and everything beneath it. Raises OSError when unreadable."""
+    def fail(error): raise error
+    new = os.lstat(path).st_mtime
+    for folder, dirs, files in os.walk(path, onerror=fail) if os.path.isdir(path) and not os.path.islink(path) else ():
+        for name in dirs + files:
+            new = max(new, os.lstat(os.path.join(folder, name)).st_mtime)
+    return new
+
+
 def main(go):
     os.makedirs(TO, exist_ok=True)
     busy, moved, gone = used(), 0.0, 0
@@ -93,13 +107,34 @@ def main(go):
             if not go or park(e.name): moved += size
         except OSError as error:
             print(f"left {e.path}: {error}")
+    if go and moved:
+        busy = used()
+    now = time.time()
     for e in list(os.scandir(TO)):
         link = os.path.join(FROM, e.name)
-        if os.path.islink(link) and os.readlink(link) == e.path or e.name in busy: continue
-        if not go: print(f"would remove {e.path}, its link is gone")
-        else: drop(e.path)
+        if e.name in busy: continue
+        linked = os.path.islink(link) and os.readlink(link) == e.path
+        expired = False
+        if linked and EXPIRE > 0:
+            try:
+                link_mtime = os.lstat(link).st_mtime
+                copy_mtime = newest_mtime(e.path)
+                expired = (now - max(link_mtime, copy_mtime)) >= EXPIRE
+            except OSError:
+                expired = False
+        if linked and not expired: continue
+        reason = f"idle >={EXPIRE / 3600:g}h" if expired else "its link is gone"
+        if not go: print(f"would remove {e.path}, {reason}")
+        else:
+            if expired:
+                try:
+                    if os.readlink(link) != e.path: continue
+                    os.unlink(link)
+                except OSError:
+                    continue
+            drop(e.path)
         gone += 1
-    print(f"laptop-cap-park: {moved / 1e6:.0f} MB from memory to disk, {gone} copies without a link{'' if go else ' (nothing done)'}")
+    print(f"laptop-cap-park: {moved / 1e6:.0f} MB from memory to disk, {gone} copies expired/unlinked{'' if go else ' (nothing done)'}")
 
 
 if __name__ == "__main__":

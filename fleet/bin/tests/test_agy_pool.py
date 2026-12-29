@@ -17,6 +17,7 @@ def say(m): print(json.dumps(m), flush=True)
 def log(*what): open(os.environ["FAKE_LOG"], "a").write(json.dumps([os.getpid(), *what]) + "\\n")
 log("start", sorted(os.environ))
 n = 0
+deferred = []
 for line in sys.stdin:
     m = json.loads(line); method, i, p = m.get("method"), m.get("id"), m.get("params") or {}
     s = p.get("sessionId")
@@ -27,13 +28,31 @@ for line in sys.stdin:
     elif method == "session/new":
         n += 1; s = f"{os.getpid()}-{n}"
         say({"method": "session/update", "params": {"sessionId": s, "text": "before the answer"}})
+        if p.get("interleave"):
+            deferred.append((i, s))
+            if len(deferred) == 2:
+                for rid, sid in reversed(deferred):
+                    say({"id": rid, "result": {"sessionId": sid}})
+            continue
         say({"id": i, "result": {"sessionId": s}})
-    elif method == "session/resume": say({"method": "session/update", "params": {"sessionId": s, "text": "history"}}); say({"id": i, "result": {}})
+    elif method in ("session/load", "session/resume"):
+        log(method, s)
+        if p.get("wait"): continue
+        if p.get("fail"):
+            say({"id": i, "error": {"code": -32602, "message": "missing session"}})
+            continue
+        say({"method": "session/update", "params": {"sessionId": s, "text": "history"}})
+        say({"id": i, "result": {}})
     elif method == "session/prompt":
         if p["text"] == "die": os._exit(1)
         if p["text"] == "stay": continue
         if p["text"] == "ask for a stranger": say({"id": "perm-2", "method": "session/request_permission", "params": {"sessionId": "gone"}})
         if p["text"] == "ask": say({"id": "perm-1", "method": "session/request_permission", "params": {"sessionId": s}})
+        if p["text"] == "late":
+            say({"method": "session/update", "params": {"sessionId": p["gone"], "text": "stale"}})
+            say({"id": "late", "method": "session/request_permission", "params": {"sessionId": p["gone"]}})
+        if p["text"] == "unscoped": say({"id": "term", "method": "terminal/create", "params": {}})
+        if p["text"] == "cancel question": say({"method": "$/cancel_request", "params": {"requestId": "perm-1"}})
         say({"method": "session/update", "params": {"sessionId": s, "text": "echo " + p["text"]}})
         say({"id": i, "result": {"stopReason": "end_turn"}})
     else: log(method, s or p.get("requestId")); i is not None and say({"id": i, "result": {}})
@@ -128,6 +147,19 @@ class AgyPool(unittest.TestCase):
         for a in (self.agent(), self.agent()):
             self.assertEqual([m["params"] for m in a.early], [{"sessionId": a.session, "text": "before the answer"}])
 
+    def test_simultaneous_session_opens_match_early_notifications_in_reverse_reply_order(self):
+        clients = [self.agent(), self.agent()]
+        for c in clients:
+            c.send(method="session/new", id=8, params={"interleave": True})
+        sessions = []
+        for c in clients:
+            pair = [json.loads(c.lines.readline()) for _ in range(2)]
+            answer = next(m for m in pair if m.get("id") == 8)
+            early = next(m for m in pair if m.get("method") == "session/update")
+            sessions.append(answer["result"]["sessionId"])
+            self.assertEqual(early["params"]["sessionId"], sessions[-1])
+        self.assertNotEqual(*sessions)
+
     def test_a_resumed_session_sends_its_history_to_the_agent_that_resumed_it(self):
         self.agent()
         b = Agent(self.sock)
@@ -149,6 +181,82 @@ class AgyPool(unittest.TestCase):
         b.ask("session/prompt", sessionId=b.session, text="ask for a stranger")
         self.until(lambda: self.logged("answered"))
         self.assertEqual(self.logged("answered")[0][2:], ["perm-2", None])
+
+    def test_late_requests_and_updates_never_reach_the_survivor(self):
+        a, b = self.agent(), self.agent()
+        a.close()
+        self.until(lambda: self.logged("session/close"))
+        _, seen = b.ask("session/prompt", sessionId=b.session, text="late", gone=a.session)
+        self.assertEqual([m["params"]["sessionId"] for m in seen], [b.session])
+        self.until(lambda: self.logged("answered"))
+        self.assertEqual(self.logged("answered")[0][2:], ["late", None])
+
+    def test_unscoped_terminal_request_is_refused(self):
+        a, b = self.agent(), self.agent()
+        for client in (a, b):
+            _, seen = client.ask("session/prompt", sessionId=client.session,
+                                 text="unscoped" if client is a else "ok")
+            self.assertEqual([m["method"] for m in seen], ["session/update"])
+        self.until(lambda: self.logged("answered"))
+        self.assertEqual(self.logged("answered")[0][2:], ["term", None])
+
+    def test_other_client_cannot_claim_prompt_cancel_or_close_a_live_session(self):
+        a, b = self.agent(), self.agent()
+        for method in ("session/load", "session/resume", "session/prompt", "session/close"):
+            with self.subTest(method=method):
+                self.assertEqual(b.ask(method, sessionId=a.session, text="x"), (None, []))
+        b.send(method="session/cancel", params={"sessionId": a.session})
+        b.close()
+        self.until(lambda: self.logged("session/close"))
+        self.assertEqual([r[2] for r in self.logged("session/cancel")], [b.session])
+        self.assertEqual([r[2] for r in self.logged("session/close")], [b.session])
+        self.assertEqual(a.ask("session/prompt", sessionId=a.session, text="mine")[1][-1]["params"]["text"], "echo mine")
+
+    def test_failed_load_does_not_reserve_or_close_the_requested_session(self):
+        a, b = self.agent(), self.agent()
+        self.assertEqual(a.ask("session/load", sessionId="old", fail=True), (None, []))
+        a.close()
+        self.until(lambda: self.logged("session/close"))
+        self.assertEqual([r[2] for r in self.logged("session/close")], [a.session])
+        self.assertEqual(b.ask("session/resume", sessionId="old")[1][0]["params"]["text"], "history")
+
+    def test_pending_load_reserves_the_session_only_until_disconnect(self):
+        a, b = self.agent(), self.agent()
+        a.send(method="session/load", id=9, params={"sessionId": "old", "wait": True})
+        self.until(lambda: self.logged("session/load"))
+        self.assertEqual(b.ask("session/resume", sessionId="old"), (None, []))
+        a.close()
+        self.until(lambda: self.logged("session/close"))
+        self.assertEqual(b.ask("session/resume", sessionId="old")[1][0]["params"]["text"], "history")
+
+    def test_disconnecting_refuses_a_pending_permission(self):
+        a, b = self.agent(), self.agent()
+        a.ask("session/prompt", sessionId=a.session, text="ask")
+        a.close()
+        self.until(lambda: self.logged("session/close"))
+        b.send(id="perm-1", result={"for": b.session})
+        b.ask("session/prompt", sessionId=b.session, text="sync")
+        self.assertEqual([r[2:] for r in self.logged("answered")], [["perm-1", None]])
+
+    def test_only_the_recipient_can_reply_to_a_permission_once(self):
+        a, b = self.agent(), self.agent()
+        b.ask("session/prompt", sessionId=b.session, text="ask")
+        a.send(id="perm-1", result={"for": a.session})
+        a.ask("session/prompt", sessionId=a.session, text="sync")
+        b.send(id="perm-1", result={"for": b.session})
+        b.send(id="perm-1", result={"for": b.session})
+        b.ask("session/prompt", sessionId=b.session, text="sync")
+        self.assertEqual([r[2:] for r in self.logged("answered")], [["perm-1", {"for": b.session}]])
+
+    def test_server_cancel_goes_only_to_pending_request_owner(self):
+        a, b = self.agent(), self.agent()
+        a.ask("session/prompt", sessionId=a.session, text="ask")
+        _, seen = a.ask("session/prompt", sessionId=a.session, text="cancel question")
+        self.assertEqual(seen[0]["method"], "$/cancel_request")
+        a.send(id="perm-1", result={"for": a.session})
+        a.ask("session/prompt", sessionId=a.session, text="sync")
+        self.assertFalse(self.logged("answered"))
+        self.assertEqual(len(b.ask("session/prompt", sessionId=b.session, text="sync")[1]), 1)
 
     def test_cancelling_a_request_cancels_that_agents_request(self):
         a, b = self.agent(), self.agent()

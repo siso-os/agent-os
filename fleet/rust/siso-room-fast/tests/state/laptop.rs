@@ -77,12 +77,41 @@ fn the_desktops_pressure_and_job_policy_decide() {
 }
 
 #[test]
+fn disabled_early_reclaim_still_respects_the_hard_limit_and_host_reserve() {
+    let laptop = Laptop::new();
+    // 2 GiB in use, 5 GiB soft and 6 GiB hard, with 8 GiB available on the host.
+    assert_eq!(laptop.desktop().unwrap().budget_mib, 3072);
+    laptop.user(&format!("{AGENTS}/memory.high"), "max\n");
+    assert_eq!(laptop.desktop().unwrap().budget_mib, 4096);
+    laptop.user(&format!("{AGENTS}/memory.max"), &(12 * GIB).to_string());
+    assert_eq!(laptop.desktop().unwrap().budget_mib, 6144);
+    laptop.user(&format!("{AGENTS}/memory.max"), "max");
+    assert_eq!(laptop.desktop().unwrap_err(), PROBE_ERROR);
+}
+
+#[test]
+fn a_machine_that_runs_t3_as_a_service_is_measured_too() {
+    let server = Laptop::new();
+    let units = server.root("user/app.slice");
+    fs::rename(units.join("app-com.t3tools.T3Code-1.scope"), units.join("t3code.service")).unwrap();
+    assert_eq!(server.desktop().unwrap(), Laptop::new().desktop().unwrap());
+    fs::remove_dir_all(server.root("user/session.slice")).unwrap();
+    fs::remove_dir_all(units.join("app-graphical.slice")).unwrap();
+    fs::remove_dir_all(units.join("app-t3code.slice")).unwrap();
+    assert_eq!(server.desktop().unwrap().budget_mib, 6144);
+    server.user("app.slice/t3code.service/memory.pressure", &stalls(3.0));
+    assert_eq!(server.desktop().unwrap().memory_pct, 3.0, "the service's own stalls count");
+}
+
+#[test]
 fn a_missing_desktop_reading_is_unknown() {
     let agents = |name: &str| format!("user/{AGENTS}/{name}");
     for (path, code) in [
         ("user/app.slice/app-com.t3tools.T3Code-1.scope".to_owned(), PROBE_ERROR),
         ("user/session.slice/cpu.pressure".to_owned(), Fail("probe-missing")),
         (agents("memory.current"), Fail("probe-missing")),
+        (agents("memory.high"), Fail("probe-missing")),
+        (agents("memory.max"), Fail("probe-missing")),
         (agents("memory.events"), Fail("probe-missing")),
         ("proc/meminfo".to_owned(), INCOMPLETE),
     ] {
@@ -92,7 +121,7 @@ fn a_missing_desktop_reading_is_unknown() {
         assert_eq!(laptop.desktop().unwrap_err(), code, "{}", path.display());
     }
     let laptop = Laptop::new();
-    laptop.user(&format!("{AGENTS}/memory.high"), "max");
+    laptop.user(&format!("{AGENTS}/memory.high"), "?");
     assert_eq!(laptop.desktop().unwrap_err(), PROBE_ERROR);
     laptop.user(&format!("{AGENTS}/memory.high"), "1");
     assert_eq!(laptop.desktop().unwrap().budget_mib, 0);

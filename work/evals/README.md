@@ -18,7 +18,7 @@ These checks make no model calls, run no hidden tests and leave the live verdict
 
 The [Bedrock contract](../../bedrock-ci.json) runs the compiler on edit. Pull requests, merge groups and main pushes also run
 the eval tests and check both Bedrock pins and the [eval shard](offline.shard.json). To reproduce CI with a local
-[Bedrock v3.40.0 checkout](https://github.com/siso-os/siso-ecosystem/tree/v3.40.0) (MIT), run
+[Bedrock v3.41.0 checkout](https://github.com/siso-os/siso-ecosystem/tree/v3.41.0) (MIT), run
 `node /path/to/bedrock/bin/siso-ci.ts run --clock pr` from the Agent OS root.
 
 ## Live scoring

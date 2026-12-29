@@ -1,0 +1,1 @@
+{"id":"FLEET-PROOF-MUTANTS","title":"Fleet proof mutations defined","domain":"fleet","unit":"count","direction":"higher_is_better","run":{"repo":"agent-os","cmd":"cat fleet/proofs/claims-core/mistakes.txt fleet/proofs/merge-core/mistakes.txt | wc -l"}}

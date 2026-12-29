@@ -17,7 +17,8 @@ would collide, and answers `initialize` from the first answer. A session belongs
 When an agent goes, its sessions are cancelled and closed. An agy with nobody left is stopped after IDLE seconds.
 
 Only the SHARED variables reach the shared process, never the first agent's thread id or T3 login: every later agent
-would act as that thread. T3 sends each session its own login in `session/new`.
+would act as that thread. The Gemini account belongs to the process. T3 sends each session
+its own MCP servers and working directory in `session/new`.
 """
 import asyncio
 import hashlib
@@ -36,6 +37,12 @@ HOME = Path(os.environ.get("AGY_POOL_HOME", Path.home() / ".local/state/agy-pool
 SHARED = re.compile(r"(HOME|USER|LOGNAME|SHELL|PATH|TMPDIR|LANG|SSH_AUTH_SOCK|GEMINI_HOME)$|(LC|AGY|MISE)_")
 LABEL = "com.siso.agy-pool."
 LINE = 256 * 1024 * 1024  # one ACP line may hold a file or an image
+LOAD = ("session/load", "session/resume")
+NEW = ("session/new", "session/fork")
+
+
+def refused(request_id):
+    return {"jsonrpc": "2.0", "id": request_id, "error": {"code": -32602, "message": "session unavailable"}}
 
 
 class Agy:
@@ -44,6 +51,8 @@ class Agy:
     def __init__(self, pool, hello):
         self.pool, self.hello, self.clients, self.waiting = pool, hello, set(), {}
         self.owner, self.early, self.count, self.answer = {}, {}, 0, None
+        self.loading = {}  # history can arrive before load/resume succeeds
+        self.questions = {}  # server request id -> (recipient, session)
         self.greeting = asyncio.Event()
 
     async def start(self):
@@ -54,7 +63,7 @@ class Agy:
 
     def ask(self, client, theirs, method, params):
         self.count += 1
-        self.waiting[self.count] = (client, theirs, method, params)
+        self.waiting[self.count] = (client, theirs, method, (params or {}).get("sessionId"))
         self.write({"jsonrpc": "2.0", "id": self.count, "method": method, "params": params})
 
     def write(self, message):
@@ -77,51 +86,90 @@ class Agy:
             if self.proc.returncode is None:
                 self.proc.kill()
 
+    def claimed(self, session):
+        return any(session in a.owner or session in a.loading for a in self.pool.agys)
+
+    def opening(self):
+        return any(method in NEW for _, _, method, _ in self.waiting.values())
+
+    def answer_request(self, message):
+        request = self.waiting.pop(message.get("id"), None)
+        if request is None:
+            return
+        client, theirs, method, target = request
+        if method == "initialize":
+            self.answer = message
+            self.greeting.set()
+            return
+        ok = "result" in message
+        session = None
+        if method in LOAD:
+            self.loading.pop(target, None)
+            if ok:
+                session = target
+            else:
+                self.end_questions(target)
+        elif method in NEW and ok:
+            session = (message["result"] or {}).get("sessionId")
+        elif method == "session/close" and ok and client is not None and self.owner.get(target) is client:
+            self.owner.pop(target, None)
+            self.end_questions(target)
+        if session and self.claimed(session):
+            message, session = refused(theirs), None
+        if client in self.clients:
+            if session:
+                self.owner[session] = client
+            client.send({**message, "id": theirs})
+            for update in self.early.pop(session, []):
+                client.send(update)
+        elif session:  # the agent left while its session opened
+            self.drop(session)
+        if method in NEW and not self.opening():
+            self.early.clear()
+
     def route(self, message):
         if "method" not in message:
-            client, theirs, method, params = self.waiting.pop(message.get("id"), (None, None, None, None))
-            if theirs == "hello" and client is None:
-                self.answer = message
-                self.greeting.set()
-                return
-            session = (message.get("result") or {}).get("sessionId") or (
-                params.get("sessionId") if method in ("session/load", "session/resume") and "result" in message else None)
-            if session and client in self.clients:
-                self.own(session, client, {**message, "id": theirs})
-            elif client in self.clients:
-                client.send({**message, "id": theirs})
-            elif session:  # the agent left while its session opened
-                self.drop(session)
+            return self.answer_request(message)
+        params = message.get("params") or {}
+        if message["method"] == "$/cancel_request":
+            pending = self.questions.pop(params.get("requestId"), None)
+            if pending:
+                pending[0].send(message)
             return
-        session = (message.get("params") or {}).get("sessionId")
-        client = self.owner.get(session)
-        if client is None and len(self.clients) == 1:
-            client = next(iter(self.clients))
-        if client is not None:
+        session = params.get("sessionId")
+        client = self.owner.get(session) or self.loading.get(session)
+        if client in self.clients:
+            if "id" in message:
+                self.questions[message["id"]] = (client, session)
             client.send(message)
-        elif session is None:
-            for each in self.clients:
-                each.send(message)
-        elif any(method in ("session/new", "session/fork") for _, _, method, _ in self.waiting.values()):
-            self.early.setdefault(session, []).append(message)  # that session has not been answered yet
-        elif "id" in message:  # its agent has left: agy must not wait for an answer
-            self.write({"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32602, "message": "session is closed"}})
+        elif "id" in message:
+            self.write(refused(message["id"]))
+        elif session and self.opening():
+            self.early.setdefault(session, []).append(message)
 
-    def own(self, session, client, answer=None):
-        self.owner[session] = client
-        if answer:
-            client.send(answer)
-        for message in self.early.pop(session, []):
-            client.send(message)
+    def end_questions(self, session):
+        for i, (_, target) in list(self.questions.items()):
+            if target == session:
+                del self.questions[i]
+                self.write(refused(i))
 
     def drop(self, session):
         self.owner.pop(session, None)
+        self.end_questions(session)
         self.early.pop(session, None)
         self.write({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": session}})
         self.ask(None, None, "session/close", {"sessionId": session})
 
     def leave(self, client):
         self.clients.discard(client)
+        for i, (sender, _, method, session) in list(self.waiting.items()):
+            if sender is not client or method in NEW:
+                continue  # late session/new and session/fork results need closing
+            del self.waiting[i]
+            if method in LOAD:
+                del self.loading[session]
+                self.end_questions(session)
+                self.write({"jsonrpc": "2.0", "method": "$/cancel_request", "params": {"requestId": i}})
         for session in [s for s, c in self.owner.items() if c is client]:
             self.drop(session)
         self.empty_since = time.monotonic()
@@ -148,25 +196,16 @@ class Client:
                 except ValueError:
                     continue
                 if message.get("method") == "initialize":
+                    if self.agy is not None:
+                        return
                     self.agy = await self.pool.place(self, message.get("params"))
                     if self.agy.answer is None:
                         return
                     self.send({**self.agy.answer, "id": message.get("id")})
                 elif self.agy is None:
                     return
-                elif "method" in message and "id" in message:
-                    params = message.get("params") or {}
-                    if message["method"] in ("session/load", "session/resume") and params.get("sessionId"):
-                        self.agy.own(params["sessionId"], self)  # its history comes before the answer
-                    self.agy.ask(self, message["id"], message["method"], params)
                 else:
-                    if message.get("method") == "$/cancel_request":
-                        theirs = message["params"]["requestId"]
-                        ours = [i for i, (c, t, _, _) in self.agy.waiting.items() if c is self and t == theirs]
-                        if not ours:
-                            continue
-                        message["params"]["requestId"] = ours[0]
-                    self.agy.write(message)
+                    self.forward(message)
                     await self.agy.proc.stdin.drain()
         except (ConnectionError, OSError):
             pass
@@ -174,6 +213,37 @@ class Client:
             if self.agy:
                 self.agy.leave(self)
             self.close()
+
+    def forward(self, message):
+        agy = self.agy
+        if "method" not in message:
+            i = message.get("id")
+            if i in agy.questions and agy.questions[i][0] is self:
+                del agy.questions[i]
+                agy.write(message)
+            return
+        method, params = message["method"], message.get("params") or {}
+        session = params.get("sessionId")
+        if method in LOAD:
+            if "id" not in message:
+                return
+            if not session or agy.claimed(session):
+                return self.send(refused(message["id"]))
+            agy.loading[session] = self
+        elif (session is not None or method in ("session/prompt", "session/close", "session/cancel", "session/fork")) and agy.owner.get(session) is not self:
+            if "id" in message:
+                self.send(refused(message["id"]))
+            return
+        if method == "$/cancel_request":
+            theirs = params.get("requestId")
+            ours = next((i for i, (c, t, _, _) in agy.waiting.items() if c is self and t == theirs), None)
+            if ours is None:
+                return
+            params["requestId"] = ours
+        if "id" in message:
+            agy.ask(self, message["id"], method, params)
+        else:
+            agy.write(message)
 
 
 class Pool:
@@ -229,7 +299,8 @@ def join(real, args):
     """Become `nc` on the pool's socket, starting the pool first when needed. Returns only when that failed."""
     env = {k: v for k, v in os.environ.items() if SHARED.match(k)}
     HOME.mkdir(parents=True, mode=0o700, exist_ok=True)
-    version = os.stat(real).st_mtime_ns  # an updated agy gets a new pool, and the old one ends with its last agent
+    # Updates to either program get a fresh socket. Existing clients drain on their original pool.
+    version = (os.stat(real).st_mtime_ns, hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     name = hashlib.sha256(json.dumps([real, version, args, sorted(env.items())]).encode()).hexdigest()[:12]
     sock, label = HOME / f"{name}.sock", LABEL + name
     if not reachable(sock):

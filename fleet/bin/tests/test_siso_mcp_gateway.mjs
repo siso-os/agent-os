@@ -167,7 +167,11 @@ describe('siso-mcp-gateway Streamable HTTP multiplexer', () => {
     mkdirSync(join(fakeHome, 'Projects', 'siso-ui-bank', 'bin'), { recursive: true });
     writeFileSync(join(fakeHome, 'Projects', 'siso-ui-bank', 'bin', 'siso-ui-bank-mcp.ts'), '// stub\n');
 
+    const hostsBin = join(fakeHome, 'SISO_Workspace', '_data', 'worktrees', 'siso-hosts', 'main', 'bin');
+    mkdirSync(hostsBin, { recursive: true });
+    writeFileSync(join(hostsBin, 'siso-control-mcp'), '#!/bin/sh\\nexit 0\\n', { mode: 0o755 });
     const backends = defaultBackends(fakeHome);
+    assert.equal(backends.control.command, join(hostsBin, 'siso-control-mcp'));
     assert.deepEqual(Object.keys(backends), [...CANONICAL_BACKENDS]);
     assert.equal(backends.codegraph.command, join(fakeHome, '.local', 'bin', 'siso-codegraph-mcp'));
     assert.equal(backends['ui-hub'].command, join(fakeHome, 'SISO_Workspace', '_data', 'worktrees', 'siso', 'live', 'packages', 'ui', 'bin', 'uihub-mcp'));

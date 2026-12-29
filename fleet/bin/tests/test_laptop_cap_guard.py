@@ -1,5 +1,5 @@
-"""laptop-cap-guard: under memory stall it ends the agents' biggest process, never an agent's own claude/codex process, and
-ends nothing when no process is big enough (23 Dec: oomd was ending whole agent sessions, one holding 59 MB)."""
+"""laptop-cap-guard: under real desktop (session.slice) memory stall it ends the agents' biggest process,
+never an agent's own claude/codex/agy/antigravity/gateway process, and ends nothing when no process is big enough."""
 import importlib.machinery, importlib.util, os, signal, tempfile, unittest
 from unittest import mock
 
@@ -9,7 +9,7 @@ MB = 2 ** 20
 
 def load(root, proc, **env):
     env = {"LAPTOP_CAP_CGROUP": root, "LAPTOP_CAP_GUARD_PROC": proc, "LAPTOP_CAP_GUARD_INTERVAL": "1",
-           "LAPTOP_CAP_GUARD_COOLDOWN": "0", "HOME": root, **env}
+           "HOME": root, **env}
     with mock.patch.dict(os.environ, env):
         loader = importlib.machinery.SourceFileLoader("guard", PATH)
         mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("guard", loader))
@@ -17,7 +17,7 @@ def load(root, proc, **env):
     return mod
 
 
-def world(procs, cur=1000 * MB, cap=6000 * MB):
+def world(procs, cur=1000 * MB, cap=12000 * MB):
     """procs: {pid: (comm, MB)} placed in two agent scopes of the agents' slice."""
     root = tempfile.mkdtemp(); proc = os.path.join(root, "proc")
     agents = os.path.join(root, "app.slice/app-t3code.slice/app-t3code-agents.slice")
@@ -36,25 +36,38 @@ def world(procs, cur=1000 * MB, cap=6000 * MB):
 
 
 class Pick(unittest.TestCase):
-    def test_never_an_agents_own_process_even_when_it_is_the_biggest(self):
-        root, proc = world({10: ("claude", 3000), 11: ("node", 700), 12: ("codex", 2500), 13: ("chrome", 900)})
+    def test_defaults_watch_session_slice_not_agents_app_slice(self):
+        root, proc = world({})
+        g = load(root, proc)
+        self.assertTrue(g.WATCH.endswith("/session.slice"), g.WATCH)
+        self.assertEqual(g.PRESSURE, 40.0)
+        self.assertEqual(g.TICKS, 5)
+        self.assertEqual(g.FLOOR, 1024 * MB)
+        self.assertEqual(g.NEAR_CAP, 0.90)
+        self.assertEqual(g.COOLDOWN, 10)
+
+    def test_never_an_agents_own_process_including_agy_and_antigravity(self):
+        root, proc = world({
+            10: ("claude", 3000), 11: ("node", 1200), 12: ("codex", 2500),
+            13: ("chrome", 1500), 14: ("agy", 2800), 15: ("antigravity", 2600),
+        })
         g = load(root, proc)
         self.assertEqual(g.pick()[0], 13)
 
     def test_only_agents_are_looked_at(self):
-        root, proc = world({10: ("claude", 300), 11: ("node", 500)})
+        root, proc = world({10: ("claude", 300), 11: ("node", 1500)})
         os.makedirs(os.path.join(proc, "99")); open(os.path.join(proc, "99", "comm"), "w").write("zen\n")
         open(os.path.join(proc, "99", "status"), "w").write("RssAnon:\t9000000 kB\nVmSwap:\t0 kB\n")
         self.assertEqual(load(root, proc).pick()[0], 11)
 
     def test_small_processes_are_left_alone_unless_the_slice_is_near_its_cap(self):
-        root, proc = world({10: ("claude", 300), 11: ("node", 120)}, cur=1000 * MB)
+        root, proc = world({10: ("claude", 300), 11: ("node", 500)}, cur=1000 * MB, cap=12000 * MB)
         g = load(root, proc); self.assertFalse(g.worth_ending(g.pick()))
-        root, proc = world({10: ("claude", 300), 11: ("node", 120)}, cur=5400 * MB)
+        root, proc = world({10: ("claude", 300), 11: ("node", 500)}, cur=11000 * MB, cap=12000 * MB)
         g = load(root, proc); self.assertTrue(g.worth_ending(g.pick()))
 
     def test_nothing_but_agents_is_nothing_to_end(self):
-        root, proc = world({10: ("claude", 3000), 12: ("codex", 2500)}, cur=5900 * MB)
+        root, proc = world({10: ("claude", 3000), 12: ("codex", 2500), 14: ("agy", 2200)}, cur=11500 * MB, cap=12000 * MB)
         g = load(root, proc); self.assertIsNone(g.pick()); self.assertFalse(g.worth_ending(g.pick()))
 
 
@@ -78,17 +91,17 @@ class Loop(unittest.TestCase):
                 pass
         return sent
 
-    def test_three_stalled_looks_in_a_row_end_the_biggest_process_only(self):
-        # 1 s looks: 600000 us stalled per look = 60%
-        s = self.drive([0, 6e5, 12e5, 18e5, 18e5], {10: ("claude", 3000), 11: ("node", 900), 12: ("chrome", 500)})
+    def test_five_stalled_looks_in_a_row_end_the_biggest_process_only(self):
+        # 1 s looks: 600000 us stalled per look = 60% (>= 40%)
+        s = self.drive([0, 6e5, 12e5, 18e5, 24e5, 30e5, 30e5], {10: ("claude", 3000), 11: ("node", 1400), 12: ("chrome", 1100)})
         self.assertEqual(s, [(11, signal.SIGKILL)])
 
     def test_a_short_stall_ends_nothing(self):
-        s = self.drive([0, 6e5, 12e5, 12e5, 18e5, 18e5], {10: ("claude", 3000), 11: ("node", 900)})
+        s = self.drive([0, 6e5, 12e5, 18e5, 18e5, 24e5, 24e5], {10: ("claude", 3000), 11: ("node", 1400)})
         self.assertEqual(s, [])
 
     def test_a_stall_with_no_big_process_ends_nothing(self):
-        s = self.drive([0, 6e5, 12e5, 18e5, 24e5], {10: ("claude", 3000), 11: ("node", 90)})
+        s = self.drive([0, 6e5, 12e5, 18e5, 24e5, 30e5, 36e5], {10: ("claude", 3000), 11: ("node", 500)})
         self.assertEqual(s, [])
 
 

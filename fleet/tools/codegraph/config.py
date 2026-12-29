@@ -67,7 +67,7 @@ def _first_dir(*paths, marker=None):
 # A client's repos, trunk names and aliases come from the private overlay (filters.PRIVATE).
 TRUNK_BRANCHES = ('main', 'master', 'trunk', *PRIVATE['trunk_branches'])
 # Old or alternate names accepted in --repos and repo:relpath targets. Never alias one repo to another distinct one.
-ALIASES = {'siso-omarchy': 'siso-os', 'omarchy': 'siso-os', 't3': 't3code', 'siso-live-core': 'siso', **PRIVATE['aliases']}
+ALIASES = {'siso-hosts': 'siso-os', 'siso-omarchy': 'siso-os', 'omarchy': 'siso-os', 't3': 't3code', 'siso-live-core': 'siso', **PRIVATE['aliases']}
 # Auto-discovered repos under ~/Projects and the overlay's worktree folders skip data dumps, archives and private trees.
 SKIP_DISCOVER_RE = re.compile(
     r'(^|[-_])(data|archive|archived|backup|backups|dump|dumps|private|personal|credentials|secrets|clients|'
@@ -295,11 +295,12 @@ def default_registry():
                 seen_common.add(cd)
             out.append({'name': name, 'root': rp, 'include': include or []})
 
-    # siso-os is the example-org/siso-omarchy repo (alias siso-omarchy); siso-os-live is its deployed tree.
+    # siso-os is the example-org/siso-hosts repo (aliases siso-hosts, siso-omarchy); siso-os-live is its deployed tree.
     add('siso-os', pick_trunk(
-        _lanes('siso-os', os.path.join(WT, 'siso-omarchy', 'main'), os.path.join(HOME, 'Projects', 'siso-omarchy'),
+        _lanes('siso-os', os.path.join(WT, 'siso-hosts', 'main'), os.path.join(HOME, 'Projects', 'siso-hosts'),
+               os.path.join(WT, 'siso-omarchy', 'main'), os.path.join(HOME, 'Projects', 'siso-omarchy'),
                os.path.join(HOME, '.local', 'share', 'siso-os-live')),
-        [os.path.join(WT, 'siso-os'), os.path.join(WT, 'siso-omarchy')]))
+        [os.path.join(WT, 'siso-os'), os.path.join(WT, 'siso-hosts'), os.path.join(WT, 'siso-omarchy')]))
     add('siso-ecosystem', pick_trunk(_lanes('siso-ecosystem'), [os.path.join(WT, 'siso-ecosystem')],
                                      [os.path.join(WT, 'siso-ecosystem', 'owner-bedrock-1213')]))
     add('siso-world-graph', pick_trunk(_lanes('siso-world-graph'), [os.path.join(WT, 'siso-world-graph')]))

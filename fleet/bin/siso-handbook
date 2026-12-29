@@ -49,7 +49,9 @@ def find_roots(repo_override: Path | None = None) -> dict[str, Path | None]:
     script_repo = Path(__file__).resolve().parents[1]
     siso_os = repo_override or first_dir([
         script_repo,
+        HOME / "SISO_Workspace" / "_data" / "worktrees" / "siso-hosts" / "main",
         HOME / "SISO_Workspace" / "_data" / "worktrees" / "siso-omarchy" / "main",
+        HOME / "Projects" / "siso-hosts",
         HOME / "Projects" / "siso-os",
         HOME / ".local" / "share" / "siso-os-live",
     ], marker="factory/TOOLS.md")
@@ -186,7 +188,7 @@ def generate_markdown(roots: dict[str, Path | None], gw: dict, now: str) -> str:
         f"- **Host role:** {role}",
         f"- **Shared MCP Gateway:** `{gw['url']}` (status: `{'UP' if gw['ok'] is True else ('OFFLINE' if gw['ok'] is False else 'SKIPPED')}`"
         + (f", backends: `{', '.join(gw['backends'])}`" if gw.get("backends") else "") + ")",
-        f"- **siso-omarchy (SISO OS):** `{roots['siso_os'] or '~/Projects/siso-os'}`",
+        f"- **siso-hosts (SISO OS):** `{roots['siso_os'] or '~/Projects/siso-os'}`",
         f"- **siso-ecosystem (Bedrock):** `{roots['bedrock'] or '~/SISO_Workspace/_data/worktrees/siso-ecosystem/main'}`",
         f"- **siso (Disk OS + Agent Stack):** `{roots['siso'] or '~/SISO_Workspace/_data/worktrees/siso/main'}`",
         *(f"- **{row['label']}:** " + " · ".join(f"`{roots[name] or row['usual'][name]}`" for name in row["roots"])
@@ -239,7 +241,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Auto-generate the on-demand SISO Supercharged Agent Handbook.")
     ap.add_argument("--write", action="store_true", help=f"Write atomically to {DEFAULT_OUT}")
     ap.add_argument("--out", default=None, help="Write atomically to custom path")
-    ap.add_argument("--repo", default=None, help="Override siso-omarchy repo root")
+    ap.add_argument("--repo", default=None, help="Override siso-hosts repo root")
     ap.add_argument("--quiet", action="store_true", help="Suppress confirmation message on write")
     ap.add_argument("--json", action="store_true", help="Print JSON summary instead of markdown")
     args = ap.parse_args(argv)

@@ -51,10 +51,10 @@ from control_plane.leases import repo_key  # noqa: E402
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, 'factory', 'ci-profile.json')
 CONFIG = fleet_overlay.load('ci-profile')
-SISO_ORG, _ = repo_key('siso-omarchy')
+SISO_ORG, _ = repo_key('siso-hosts')
 REPOS = CONFIG.get('repos', [f'{SISO_ORG}/siso'])   # bin/ship-times.py HOUSES
 # Read for the 60-second table with a small sample and no trunk reading, which costs two GitHub calls a commit.
-BENCH = ['siso-os/siso-ecosystem', f'{SISO_ORG}/siso-omarchy', f'{SISO_ORG}/siso-world-graph', f'{SISO_ORG}/siso-token-factory',
+BENCH = ['siso-os/siso-ecosystem', f'{SISO_ORG}/siso-hosts', f'{SISO_ORG}/siso-world-graph', f'{SISO_ORG}/siso-token-factory',
          'siso-os/siso-agent-stack', 'siso-os/siso-ui-bank', f'{SISO_ORG}/siso-people-graph-data']
 BENCH_SAMPLE = 12
 TARGET_S = 60

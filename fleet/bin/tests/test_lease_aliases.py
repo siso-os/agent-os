@@ -10,6 +10,8 @@ from control_plane.leases import LeaseError, LeaseStore, paths_overlap  # noqa: 
 FULL = "example-org/siso-omarchy"
 SHORT = "siso-omarchy"
 LEGACY = "siso-os"
+RENAMED = "siso-hosts"   # the same repo after its rename (27 Dec 2026)
+RENAMED_FULL = "example-org/siso-hosts"
 
 
 class Aliases(unittest.TestCase):
@@ -26,6 +28,28 @@ class Aliases(unittest.TestCase):
                 self.assertEqual(self.store.claim("b", "two", dst, "bin/tool", "other")["status"], "conflict")
                 self.assertEqual(self.store.list(repo=dst)["leases"][0]["id"], first["id"])
                 self.assertEqual(self.store.release(owner="a", repo=dst)["released"], 1)
+
+    def test_the_renamed_repo_is_the_same_repo_under_every_name(self):
+        """siso-hosts is the canonical stored name (canonical form); legacy siso-os and siso-omarchy clash, list and release with it."""
+        names = [FULL, SHORT, LEGACY, RENAMED_FULL, RENAMED, "example-org/Siso-Hosts", "https://github.com/example-org/siso-hosts.git",
+                 "git@github.com:example-org/siso-hosts.git", "/tmp/work/siso-hosts/"]
+        for src in names:
+            for dst in names:
+                with self.subTest(src=src, dst=dst):
+                    first = self.store.claim("a", "one", src, "bin/*", "own tools")["lease"]
+                    self.assertEqual(first["repo"], RENAMED_FULL)
+                    self.assertEqual(self.store.check(dst, "bin/tool", owner="b")["status"], "conflict")
+                    self.assertEqual(self.store.claim("b", "two", dst, "bin/tool", "other")["status"], "conflict")
+                    self.assertEqual(self.store.claim("a", "one", dst, "bin/*", "own tools")["lease"]["id"], first["id"])
+                    self.assertEqual(self.store.list(repo=dst)["leases"][0]["id"], first["id"])
+                    self.assertEqual(self.store.release(owner="a", repo=dst)["released"], 1)
+
+    def test_a_repo_of_another_owner_with_the_name_is_not_ours(self):
+        for other in ("acme/siso-hosts", "acme/siso-omarchy"):
+            with self.subTest(other=other):
+                mine = self.store.claim("a", "one", RENAMED_FULL, "bin/*", "own tools")["lease"]
+                self.assertEqual(self.store.check(other, "bin/tool", owner="b")["status"], "ok")
+                self.store.release(lease_id=mine["id"])
 
     def test_old_rows_renew_without_copy_and_expire_normally(self):
         old = self.store.claim("a", "one", SHORT, "bin/tool", "own", now=100)["lease"]
@@ -57,8 +81,10 @@ class Aliases(unittest.TestCase):
             ("https://github.com/ACME/Demo.git", "acme/demo"),
             ("git@github.com:ACME/Demo.git", "acme/demo"),
             ("ACME/Demo/", "acme/demo"),
-            ("siso-os", "example-org/siso-omarchy"),
-            ("siso-omarchy", "example-org/siso-omarchy"),
+            ("siso-os", "example-org/siso-hosts"),
+            ("siso-omarchy", "example-org/siso-hosts"),
+            ("siso-hosts", "example-org/siso-hosts"),
+            ("example-org/siso-hosts", "example-org/siso-hosts"),
             ("/tmp/work/demo-app/", "demo-app"),
         ]
         for raw, expected in cases:

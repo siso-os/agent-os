@@ -140,6 +140,11 @@ def default_db_path():
     return os.path.expanduser("~/.local/state/siso-control/leases.sqlite")
 
 
+# Old leases and new claims must agree across both repository renames.
+HOSTS_REPO_NAMES = ("siso-os", "siso-omarchy", "siso-hosts")
+HOSTS_STORED = ("example-org", "siso-hosts")
+
+
 @functools.lru_cache(maxsize=1024)
 def repo_key(repo):
     """(org, name) in lower case. org is "" when the spelling does not say, as in "acme-app" or a folder path."""
@@ -147,8 +152,8 @@ def repo_key(repo):
     parts = r.replace(":", "/").lower().split("/")
     name = parts[-1]
     org = parts[-2] if len(parts) > 1 and not r.startswith(("/", "~", ".")) else ""
-    if name in ("siso-os", "siso-omarchy") and org in ("", "example-org"):
-        return "example-org", "siso-omarchy"
+    if name in HOSTS_REPO_NAMES and org in ("", "example-org"):
+        return HOSTS_STORED
     return org, name
 
 
@@ -162,7 +167,7 @@ def norm_repo(repo):
 
 def canonical_repo(repo):
     name = repo_key(repo)[1]
-    return "siso-omarchy" if name == "siso-os" else name
+    return HOSTS_STORED[1] if name in HOSTS_REPO_NAMES else name
 
 
 def same_repo(a, b):

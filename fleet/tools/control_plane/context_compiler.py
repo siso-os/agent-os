@@ -53,7 +53,8 @@ MAX_DEFS, MAX_CALLERS, MAX_CALLEES, MAX_TESTS, MAX_LEASES = 4, 12, 12, 6, 12
 FRAME_LINES = 10
 FROZEN_RE = _F.FROZEN_RE if _F else re.compile(r"(?!)")   # trees that never enter a bundle, by path or branch
 WORKTREE_ROOTS = _F.PRIVATE["worktree_roots"] if _F else []
-REPO_ALIASES = {"siso-omarchy": "siso-os", "example-org/siso-omarchy": "siso-os"}
+REPO_ALIASES = {"siso-omarchy": "siso-os", "example-org/siso-omarchy": "siso-os",
+                "siso-hosts": "siso-os", "example-org/siso-hosts": "siso-os"}   # siso-hosts: the repo's name from 27 Dec 2026
 
 _SECRET_LINE_RE = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bsk-ant-[A-Za-z0-9_\-]{20,}|\bsk-(?:proj-)?[A-Za-z0-9]{32,}|"

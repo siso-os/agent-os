@@ -59,7 +59,7 @@ class Gone(unittest.TestCase):
             land({"bin/old": "", "bin/old-er": "", "bin/run": "exec bin/old --now\n", "notes.md": "bin/old\n"})
             land({}, drop=["bin/old"])
             self.assertEqual(gone(), (1, "bin/old: GONE in HEAD, and bin/run:1 still calls it\n"))
-            land({"bin/run": "exec bin/old-er\n"})
+            land({"bin/run": "exec bin/old-er\n~/x/agents/harness/bin/old\n"})
             subprocess.run(["git", "-C", repo, "reset", "-q", "--soft", "HEAD~2"], check=True)
             land({})
             self.assertEqual(gone()[0], 0)

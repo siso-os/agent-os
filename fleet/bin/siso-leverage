@@ -13,6 +13,8 @@ Commands:
   siso-leverage render [--write]
   siso-leverage check [--no-render-check] [--json]
   siso-leverage outcomes [--month YYYY-MM] [--json]   (exit 1 unless every product has a complete row)
+  siso-leverage measure [--domain D] [--id ID,...] [--at "3 days ago"] [--dry]   runs every benchmark's own command, keeps the answers
+  siso-leverage board [--domain D] [--md] [--json]   baseline, now, multiplier, up or down, and who is up to date
 """
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ ROOT = Path(os.path.realpath(__file__)).parent.parent
 sys.path.insert(0, os.path.join(str(ROOT), "tools"))
 
 from control_plane import leverage as LV  # noqa: E402
+from control_plane import scoreboard as SB  # noqa: E402
 
 
 def _csv(val: str | None) -> list[str]:
@@ -119,6 +122,10 @@ def _print_outcomes(res: dict) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    command = argv[2:] if argv[:1] == ["--dir"] else argv[1:] if argv and argv[0].startswith("--dir=") else argv
+    if command and command[0] in ("measure", "board"):
+        return SB.main(argv)
     ap = argparse.ArgumentParser(prog="siso-leverage")
     ap.add_argument("--dir", dest="root", help="Override leverage/ directory")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -155,7 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--effort", default="M", choices=LV.EFFORTS)
     p.add_argument("--stacks-on", default="")
     p.add_argument("--scout", default="manual")
-    p.add_argument("--repo", default="siso-omarchy")
+    p.add_argument("--repo", default="siso-hosts")
     p.add_argument("--paths", default="*")
     p.add_argument("--evidence", default="")
     p.add_argument("--boundary", default="")
@@ -194,6 +201,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("check")
     p.add_argument("--no-render-check", action="store_true")
     p.add_argument("--json", action="store_true")
+
+    sub.add_parser("measure", help="run every benchmark's own command and keep the answers")
+    sub.add_parser("board", help="baseline, now, multiplier, up or down, who is up to date")
 
     p = sub.add_parser("outcomes")
     p.add_argument("--month", help="YYYY-MM (default: last full calendar month)")

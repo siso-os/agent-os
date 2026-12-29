@@ -21,3 +21,17 @@ queuesWhatFailed~if failed { 1 }~if failed && !may_queue { 1 }
 neverQueues~else if may_queue { 2 } else { 3 }~else { 3 }
 queuesAnywhere~else if may_queue { 2 } else { 3 }~else { 2 }
 failedIsNotLookedAt~let failed = any_failed(all);~let failed = any_failed(marks);
+failureScanReversed~    seen\n}\n\n/// The scan~    !seen\n}\n\n/// The scan
+answerScanReversed~    seen\n}\n\n#[total]~    !seen\n}\n\n#[total]
+requirementsReversed~    good\n}~    !good\n}
+goodIsFailure~else if good { 0 }~else if good { 1 }
+unknownWord~else { 3 }\n}~else { 4 }\n}
+ignoreFailedChecks~word(failed, good, may_queue)~word(false, good, may_queue)
+ignoreMissingChecks~word(failed, good, may_queue)~word(failed, true, may_queue)
+reportFalseFailure~word(failed, good, may_queue)~word(true, good, may_queue)
+queueWithoutPermission~word(failed, good, may_queue)~word(failed, good, true)
+waitWhenReady~word(failed, good, may_queue)~word(failed, false, false)
+unknownVerdict~word(failed, good, may_queue)~4
+mergeDespiteFailure~    word(failed, good, may_queue)~    if failed && good { return 0; }\n    word(failed, good, may_queue)
+mergeWithUnmetRequirements~    word(failed, good, may_queue)~    if !failed && !good { return 0; }\n    word(failed, good, may_queue)
+queueWhenForbidden~    word(failed, good, may_queue)~    if !failed && !good && !may_queue { return 2; }\n    word(failed, good, may_queue)

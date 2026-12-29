@@ -219,7 +219,7 @@ def detect_profile(repo_dir: Path) -> str:
         or any(repo_dir.glob("*.py"))
     ):
         return "python"
-    if base in ("siso-os", "siso-omarchy"):
+    if base in ("siso-os", "siso-hosts", "siso-omarchy"):
         return "siso-os"
     return "shell"
 

@@ -437,7 +437,7 @@ def ingest_scout(
                     "status": "proposed",
                     "scout": scout,
                     "created_at": at,
-                    "repo": str(it.get("repo") or "siso-omarchy"),
+                    "repo": str(it.get("repo") or "siso-hosts"),
                     "paths": [str(p) for p in (it.get("paths") or ["*"])],
                     "mechanism": str(it.get("mechanism") or title).strip(),
                     "est_multiplier_x": None if unmeasured else round(mult, 2),
@@ -820,7 +820,7 @@ def build_handoff(
         return packet
     status = idea.get("status")
     packet.update({
-        "repo": idea.get("repo") or "siso-omarchy",
+        "repo": idea.get("repo") or "siso-hosts",
         "paths": list(idea.get("paths") or ["*"]),
         "target_benchmark": idea.get("target_benchmark") or None,
         "falsifier": idea.get("falsifier") or None,

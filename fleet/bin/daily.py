@@ -532,7 +532,7 @@ def access_line(read=None):
     return [f"- **Logins agents cannot use:** {'; '.join(bad)}. `siso access <name>` shows how each should work."] if bad else []
 
 
-AUDITED = ('example-org/siso-omarchy', 'example-org/siso', 'siso-os/siso-ecosystem', *CONFIG.get('audited', []))
+AUDITED = ('example-org/siso-hosts', 'example-org/siso', 'siso-os/siso-ecosystem', *CONFIG.get('audited', []))
 
 
 def red_merges_line(read=None, now=None):
@@ -584,7 +584,7 @@ def corrections_line(run=True):
         return f'- **Corrections:** not counted today (tools/score/score.py failed: {type(e).__name__}).'
 
 
-MISTAKES = ('-R', 'example-org/siso-omarchy', '--label', 'repeated-mistake')
+MISTAKES = ('-R', 'example-org/siso-hosts', '--label', 'repeated-mistake')
 
 
 def mistake_text(score, rows, group, count, of):
@@ -615,7 +615,7 @@ def hand_on_mistake(rows=None, gh=None):
             count = now['by_group'].get(group, 0)
             if group:
                 gh('issue', 'edit', str(live['number']), *MISTAKES[:2], '--body', mistake_text(score, rows, group, count, now['prompts']))
-            return f"- **Being fixed:** {live['title'].split(': ', 1)[-1]}, {count} of the last {now['prompts']} messages (siso-omarchy #{live['number']})."
+            return f"- **Being fixed:** {live['title'].split(': ', 1)[-1]}, {count} of the last {now['prompts']} messages (siso-hosts #{live['number']})."
         fresh = (NOW - timedelta(days=14)).strftime('%Y-%m-%dT%H:%M:%SZ')
         rest = {i['title'] for i in seen if (i.get('closedAt') or '') >= fresh}
         top = next((t for t in now['top3'] if t['count'] >= 5 and title.get(t['group']) not in (None, *rest)), None)

@@ -1,5 +1,6 @@
 """Offline tests for personal fleet reconciliation."""
 import datetime
+import io
 import json
 import os
 import plistlib
@@ -206,6 +207,11 @@ class FleetUpdate(unittest.TestCase):
         self.assertEqual(m["clear_stale_index_lock"](dest), "")
         self.assertFalse(lock.exists())
         self.assertEqual(len(kept()), 2)
+
+    def test_a_failure_printed_as_an_object_is_reported_by_its_first_line(self):
+        said = "ERROR: ConfigError: bad T3CODE_TRACE_MIN_LEVEL\n  [cause]: SchemaError {\n}\n"
+        self.assertEqual(self.m["error_tail"](Mock(stderr=said, stdout="")), "ERROR: ConfigError: bad T3CODE_TRACE_MIN_LEVEL")
+        self.assertEqual(self.m["error_tail"](Mock(stderr="hint\nfatal: no", stdout="")), "fatal: no")
 
     def test_an_error_that_stands_for_30_minutes_is_told_once(self):
         m, sent, down = self.m, [], [False]
@@ -430,8 +436,8 @@ class FleetUpdate(unittest.TestCase):
 
     def test_a_cancelled_run_is_red_only_when_that_check_never_passed_here(self):
         ok, stop, bad = ["ci", "success"], ["ci", "cancelled"], ["ci", "failure"]
-        for runs, held in (([ok, stop], None), ([stop, ok], None), ([stop], "red: ci"), ([ok, bad], "red: ci"),
-                           ([["lint", "success"], stop], "red: ci"),
+        for runs, held in (([ok, stop], None), ([stop, ok], None), ([stop], "cancelled: ci"), ([ok, bad], "red: ci"),
+                           ([["lint", "success"], stop], "cancelled: ci"), ([bad, ["lint", "cancelled"]], "red: ci"),
                            ([ok, ["revert", "skipped"], ["revert", "cancelled"]], None),
                            ([ok, ["revert", "skipped"], ["revert", "failure"]], "red: revert")):
             self.m["run"] = Mock(return_value=json.dumps(runs))
@@ -606,7 +612,7 @@ class FleetUpdate(unittest.TestCase):
         for why, rc in (("waiting: checks running", 0), ("red: ci", 1)):
             (m["STATE"] / "probe.json").unlink(missing_ok=True)
             def advance(*a, behind, why=why, **k):
-                behind["example-org/siso-omarchy"] = why
+                behind["example-org/siso-hosts"] = why
                 return SHA
             m.update(run=lambda *a, **k: f"{SHA}\trefs/heads/main", git=lambda *a: "", advance=advance,
                      update_seats=Mock(return_value="ok"), sync_runtime=Mock(return_value={}),
@@ -614,8 +620,59 @@ class FleetUpdate(unittest.TestCase):
             self.assertEqual(m["reconcile"](False, True), rc)
             report = json.loads((m["STATE"] / "latest.json").read_text())
             self.assertEqual((report["os"], report["errors"], report["ok"]), (SHA, {"os": why}, not rc))
-            m["sync_runtime"].assert_called_once()
+            m["sync_runtime"].assert_called_once_with(SHA)  # the commit it did move to
             self.assertEqual((m["STATE"] / "probe.json").exists(), bool(rc))
+
+    def test_the_os_tree_is_gated_under_the_name_its_origin_says(self):
+        """siso-omarchy was renamed siso-hosts (27 Dec 2026): before the rename only the old name exists on GitHub, after it either
+        works, and a checkout that nobody can read keeps the old one."""
+        m = self.m
+        for origin, gated in (("https://github.com/example-org/siso-hosts.git", "example-org/siso-hosts"),
+                              ("git@github.com:example-org/siso-hosts.git", "example-org/siso-hosts"),
+                              ("https://github.com/example-org/siso-hosts/", "example-org/siso-hosts"),
+                              ("https://github.com/example-org/siso-omarchy.git", "example-org/siso-omarchy"),
+                              ("git@github.com:example-org/siso-omarchy.git", "example-org/siso-omarchy"),
+                              ("https://github.com/example-org/siso-os.git", "example-org/siso-hosts"),
+                              ("https://github.com/acme/siso-hosts.git", "example-org/siso-hosts"), ("", "example-org/siso-hosts")):
+            m["git"] = lambda path, *a, origin=origin: origin
+            self.assertEqual(m["hosts_repo"](Path("/x")), gated, origin)
+        m["git"] = Mock(side_effect=m["Hold"]("git exit 2"))
+        self.assertEqual(m["hosts_repo"](Path("/x")), "example-org/siso-hosts")
+
+    def test_the_os_tree_advances_from_an_origin_of_either_name_and_says_why_it_waits_under_it(self):
+        m = self.m
+        m["APP"].mkdir(parents=True)
+        (m["APP"] / "run").write_text("test")
+        self.assertEqual(m["HOSTS"], ("siso-hosts", "siso-omarchy", "siso-os"))
+        for name in ("siso-hosts", "siso-omarchy"):
+            (m["STATE"] / "probe.json").unlink(missing_ok=True)
+            seen = {}
+            def advance(path, names, *a, behind, gated, **k):
+                seen.update(names=names, gated=gated)
+                behind[gated] = "waiting: checks running"
+                return SHA
+            m.update(run=lambda *a, **k: f"{SHA}\trefs/heads/main", advance=advance, update_seats=Mock(return_value="ok"),
+                     sync_runtime=Mock(return_value={}), reschedule=Mock(return_value=False),
+                     git=lambda *a, name=name: f"https://github.com/example-org/{name}.git" if "get-url" in a else "")
+            self.assertEqual(m["reconcile"](False, True), 0)
+            self.assertEqual((seen["names"], seen["gated"]), (m["HOSTS"], f"example-org/{name}"))
+            report = json.loads((m["STATE"] / "latest.json").read_text())
+            self.assertEqual(report["errors"], {"os": "waiting: checks running"}, name)
+
+    def test_checkout_accepts_an_origin_of_either_name_and_no_other(self):
+        m = self.m
+        for url, ok in (("https://github.com/example-org/siso-hosts.git", True), ("git@github.com:example-org/siso-hosts", True),
+                        ("ssh://git@github.com/example-org/siso-omarchy.git", True), ("https://github.com/example-org/siso-os", True),
+                        ("https://github.com/acme/siso-hosts.git", False), ("https://github.com/example-org/siso-hosts-fork.git", False)):
+            calls = {"remote": url, "status": f"# branch.oid {SHA}\n# branch.head main"}
+            m["git"] = lambda path, *a, calls=calls: calls["remote"] if a[:1] == ("remote",) else calls["status"]
+            with tempfile.TemporaryDirectory() as d:
+                (Path(d) / ".git").mkdir()
+                if ok:
+                    self.assertEqual(m["checkout"](Path(d), m["HOSTS"]), ("main", SHA), url)
+                else:
+                    with self.assertRaisesRegex(m["Hold"], "unexpected origin"):
+                        m["checkout"](Path(d), m["HOSTS"])
 
     def test_pull_runner_rewrites_and_reloads_a_stale_schedule_once(self):
         m = self.m
@@ -645,7 +702,7 @@ class FleetUpdate(unittest.TestCase):
         m.update(run=lambda *a, **k: f"{SHA}\trefs/heads/main", git=lambda *a: "os-tip" if "ls-remote" in a else "",
                  advance=advance, update_seats=Mock(return_value="ok"), sync_runtime=Mock())
         self.assertEqual(m["reconcile"](False, True), 0)
-        self.assertEqual(advance.call_args.kwargs["gated"], "example-org/siso-omarchy")
+        self.assertEqual(advance.call_args.kwargs["gated"], "example-org/siso-hosts")
         report = json.loads((m["STATE"] / "latest.json").read_text())
         self.assertEqual((report["errors"]["os"], report["ok"]), ("waiting: checks running", True))
         m["sync_runtime"].assert_not_called()
@@ -675,6 +732,98 @@ class FleetUpdate(unittest.TestCase):
         self.assertEqual(waiting["checks"]["os"]["status"], "waiting")
         self.assertEqual(waiting["turn_health"]["counts"]["zombie_unclosed"], 1)
         self.assertEqual(m["verify_outcome_receipt"](waiting), (True, "ok"))
+
+    def snapshot(self, age=10, **fields):
+        end = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(seconds=age)
+        report = {"role": "consumer", "started": (end - datetime.timedelta(seconds=2)).isoformat(),
+                  "finished": end.isoformat(), "ok": True, "errors": {}, "os": SHA, **fields}
+        waiting = [k for k, v in report["errors"].items() if v.startswith("waiting")]
+        report["outcome_receipt"] = self.m["build_outcome_receipt"](report, waiting)
+        return report
+
+    def check_info(self, verdict, report=None):
+        path = self.m["STATE"] / "latest.json"
+        if report is not None:
+            path.write_text(json.dumps(report))
+        with (patch("sys.argv", ["siso-fleet-update", "info"]),
+              patch("sys.stdout", new_callable=io.StringIO) as out,
+              patch("sys.stderr", new_callable=io.StringIO) as err,
+              patch("fcntl.flock", side_effect=AssertionError("lock")),
+              patch("subprocess.Popen", side_effect=AssertionError("spawn")),
+              patch.object(Path, "mkdir", side_effect=AssertionError("mkdir")),
+              patch.object(Path, "open", autospec=True, side_effect=Path.open) as opened):
+            code = self.m["main"]()
+        self.assertEqual(opened.call_count, 1)
+        self.assertEqual(opened.call_args.args[0], path)
+        self.assertEqual(opened.call_args.kwargs.get("mode", "r"), "r")
+        self.assertEqual(err.getvalue(), "")
+        self.assertNotIn("CANARY", out.getvalue())
+        self.assertEqual(len(out.getvalue().splitlines()), 1)
+        info = json.loads(out.getvalue())
+        self.assertEqual((code, info["verdict"], info["ready"]), (int(verdict != "ready"), verdict, verdict == "ready"))
+        return info
+
+    def test_info_counts_without_exposing_local_details(self):
+        projects = {f"CANARY-key-{i}": f"{i:012x}" for i in range(11)}
+        projects.update({"CANARY-one": "tracked changes", "/CANARY/two": "tracked changes"})
+        info = self.check_info("ready", self.snapshot(projects=projects, profile={
+            "/CANARY/profile": "unchanged", "CANARY-file": "written", "private": "CANARY-status"}))
+        self.assertEqual(info["projects"], {"revision_reported": 11, "local_edits": 2, "waiting": 0, "held": 0})
+        self.assertEqual(info["profile"], {"unchanged": 1, "written": 1, "other": 1})
+        self.assertEqual(info["os_sha"], SHA)
+        self.assertTrue(info["receipt_verified"])
+        self.assertFalse(info["counts_in_receipt_digest"])
+        self.assertGreaterEqual(info["age_s"], 10)
+        projects.update({"a": "CANARY-reason", "b": "A" * 12, "c": "tracked changes "})
+        info = self.check_info("ready", self.snapshot(projects=projects, os=SHA + "CANARY"))
+        self.assertEqual(info["projects"]["held"], 3)
+        self.assertIsNone(info["os_sha"])
+        self.assertIsNone(info["profile"])
+
+    def test_info_distinguishes_waiting_and_failure(self):
+        self.check_info("waiting", self.snapshot(errors={"CANARY-step": "waiting: CANARY-error"}))
+        info = self.check_info("waiting", self.snapshot(projects={"CANARY": "waiting for CANARY"}))
+        self.assertEqual(info["projects"]["waiting"], 1)
+        self.check_info("failed", self.snapshot(ok=False, errors={"os": "/CANARY/error"}))
+
+    def test_info_rejects_invalid_snapshots(self):
+        self.check_info("stale", self.snapshot(age=5401))
+        for report in (self.snapshot(age=-60), self.snapshot(started=None), self.snapshot(finished="CANARY"),
+                       self.snapshot(role="CANARY"), self.snapshot(ok=1), self.snapshot(projects=[]), {}):
+            self.assertIsNone(self.check_info("invalid", report)["age_s"])
+        for key, value in (("started", None), ("finished", self.snapshot(age=100)["finished"]),
+                           ("role", "publisher"), ("ok", False), ("outcome_receipt", "CANARY")):
+            self.check_info("invalid", {**self.snapshot(), key: value})
+        report = self.snapshot()
+        report["outcome_receipt"]["status"] = "waiting"
+        self.assertFalse(self.check_info("invalid", report)["receipt_verified"])
+        del report["outcome_receipt"]
+        self.check_info("invalid", report)
+        (self.m["STATE"] / "latest.json").write_text("{CANARY")
+        self.check_info("invalid")
+
+    def test_info_read_only_and_legacy_cli_output(self):
+        state = self.m["STATE"]
+        state.rmdir()
+        self.check_info("missing")
+        self.assertFalse(state.exists())
+        state.mkdir()
+        path = state / "latest.json"
+        report = self.snapshot(errors={"os": "waiting: CANARY"})
+        body = json.dumps(report)
+        path.write_text(body)
+        path.chmod(0o400)
+        state.chmod(0o500)
+        self.addCleanup(state.chmod, 0o700)
+        info = self.check_info("waiting")
+        self.assertIsNone(info["projects"])
+        self.assertEqual(list(state.iterdir()), [path])
+        self.assertEqual(path.read_text(), body)
+        for command, expected in (("status", json.dumps(report, indent=2)),
+                                  ("verify-receipt", json.dumps({"ok": True, "reason": "ok", "path": str(path)}))):
+            result = subprocess.run(["python3", "-B", str(BIN / "siso-fleet-update"), command],
+                                    env=dict(os.environ, HOME=str(self.home)), text=True, capture_output=True)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, expected + "\n", ""))
 
     def test_verify_receipt_cli(self):
         m = self.m
@@ -1063,6 +1212,20 @@ class DiskOsSource(unittest.TestCase):
         self.checks["siso-task-os"] = green
         self.assertEqual(m["advance_projects"](found)["siso-task-os"], new[self.tasks][:12])
         self.assertEqual(self.sh("-C", self.tasks, "rev-parse", "HEAD"), new[self.tasks])
+
+    def test_canonical_bedrock_machine_is_preferred_over_legacy_siso_disk_os(self):
+        self.public()
+        bedrock = self.home / "Projects/bedrock-machine"
+        self.clone(bedrock, {"bin/siso-disk": "bedrock 1\n", "core/disk_os/house.py": "engine\n"})
+        self.monorepo()
+        tree = self.sh("-C", bedrock, "rev-parse", "HEAD^{tree}")
+        said, last = self.deploy(source=self.siso)
+        self.assertEqual(said, {"tree": tree[:12], "deployed": True})
+        self.assertEqual(self.deploys[0][1]["bin/siso-disk"], "bedrock 1\n")
+        self.assertEqual(self.deploys[0][1]["house.json"], self.HOUSE)
+        self.assertFalse((bedrock / "house.json").exists())
+        (bedrock / "bin/siso-disk").write_text("dirty\n")
+        self.assertEqual(self.deploy(last, source=self.siso), ({"kept": True, "held": "tracked changes"}, last))
 
 
 if __name__ == "__main__":
