@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "siso.fleet-org/1",
+  "title": "Fleet org registry: one standing owner for every domain, repo and path",
+  "type": "object",
+  "required": ["schema", "hosts", "domains", "repos", "owners"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "enum": ["siso.fleet-org/1"] },
+    "about": { "type": "string" },
+    "hosts": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" } },
+    "domains": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" } },
+    "repos": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" } },
+    "owners": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "domains", "host", "claims"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+          "role": { "type": "string" },
+          "domains": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "string" } },
+          "host": { "type": "string" },
+          "claims": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["repo", "path"],
+              "additionalProperties": false,
+              "properties": {
+                "repo": { "type": "string" },
+                "path": { "type": "string", "pattern": "^(?!(.*/)?\\.\\.?(/|$))(\\*\\*|[^*?\\[\\]/\\\\]+(/[^*?\\[\\]/\\\\]+)*(/\\*\\*)?)$" },
+                "except": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": { "type": "string", "pattern": "^(?!(.*/)?\\.\\.?(/|$))[^*?\\[\\]/\\\\]+(/[^*?\\[\\]/\\\\]+)*(/\\*\\*)?$" }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

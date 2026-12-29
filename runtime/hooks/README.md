@@ -82,6 +82,17 @@ that repo holds `kit/agent-os.lock`, lays the pinned release of these hooks over
   someone else's with that name is left alone. `install`, `update` and `status` fail when a login shell cannot find it.
 - `siso-seats back`: one command back; nothing newer is installed until `update --retry` (or `install`) goes forward.
 
+## Retiring a machine's own copy
+
+```sh
+python3 runtime/hooks/parity_check.py path/to/host-kit
+```
+
+It compares the `hooks/` and `bin/` folders there with this checkout, byte for byte, and deletes nothing. `only_in_host` and
+`diverged_hash` have to be moved here or dropped first. `still_needed` files are the same as ours, but a file that stays names
+them. `ready_to_retire` files can go once the release is installed. Exit 0 means the whole kit can. It finds uses by file name
+inside the kit only, so search the machine's own settings for the path before you delete.
+
 ## Seat releases
 
 To rehearse `hooks-v0.7.0` locally, run the following from the repository root.

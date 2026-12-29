@@ -210,6 +210,12 @@ class AgentOs(unittest.TestCase):
             done = subprocess.run([str(BIN / command[0]), *command[1:], '--help'], capture_output=True, text=True)
             self.assertEqual((done.returncode, done.stdout[:6]), (0, 'usage:'), done.stderr)
 
+    def test_siso_org_reaches_the_registry(self):
+        done = subprocess.run([str(BIN / 'siso-org'), 'who', 'example-org/bedrock'], capture_output=True, text=True,
+                              env={k: v for k, v in os.environ.items() if k != 'SISO_FLEET_ORG'})
+        self.assertEqual((done.returncode, done.stdout.split()[0]), (0, 'bedrock-owner'), done.stderr)
+        self.assertIn('made-up example', done.stderr)
+
     def test_an_unknown_part_is_refused(self):
         self.assertEqual(subprocess.run([str(BIN / 'agent-os'), 'nope'], capture_output=True).returncode, 2)
 

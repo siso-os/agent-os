@@ -157,6 +157,10 @@
     {
       "path": "work/evals",
       "what": "the 40-job contract and its scorer, written here"
+    },
+    {
+      "path": "work/review_gate",
+      "what": "accepts a commit only when another model family reviewed exactly that commit"
     }
   ],
   "external": [
