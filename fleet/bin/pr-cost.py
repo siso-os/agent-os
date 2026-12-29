@@ -39,15 +39,29 @@ STALE_H = 36
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import fleet_overlay  # noqa: E402
 
+DEFAULT_SISO_REPOS = ("example-org/siso", "example-org/siso-hosts")
 CONFIG = fleet_overlay.load("pr-cost")
-OTHERS = {house: tuple(repos) for house, repos in CONFIG.get("houses", {}).items()}
-HOUSES = {**OTHERS, "SISO": ("example-org/siso", "example-org/siso-hosts")}
+_RAW_HOUSES = {house: tuple(repos) for house, repos in CONFIG.get("houses", {}).items()}
+OTHERS = {house: repos for house, repos in _RAW_HOUSES.items() if house != "SISO"}
+SISO_REPOS = _RAW_HOUSES.get("SISO") or tuple(CONFIG.get("siso_repos") or DEFAULT_SISO_REPOS)
+HOUSES = {**OTHERS, "SISO": SISO_REPOS}
+
+
+def _siso_rows(repos):
+    if len(repos) == 1:
+        return (("SISO", "SISO", repos),), {"SISO"}
+    names = [r.split("/")[-1] for r in repos]
+    labels = [f"SISO: {n}" if names.count(n) == 1 else f"SISO: {r}" for r, n in zip(repos, names)]
+    combined = "SISO: both" if len(repos) == 2 else "SISO: all"
+    rows = (*((label, "SISO", (repo,)) for label, repo in zip(labels, repos)),
+            (combined, "SISO", repos))
+    return rows, {labels[0], combined}
+
+
 # The printed rows: label, house, repos. One repo's row of a two-repo house gets no dollars per PR (spend is per house).
-ROWS = (*((house, house, repos) for house, repos in OTHERS.items()),
-        ("SISO: siso", "SISO", ("example-org/siso",)),
-        ("SISO: siso-hosts", "SISO", ("example-org/siso-hosts",)),
-        ("SISO: both", "SISO", ("example-org/siso", "example-org/siso-hosts")))
-PER_PR_ROWS = {*OTHERS, "SISO: siso", "SISO: both"}
+_SISO_ROWS, _SISO_PER_PR = _siso_rows(SISO_REPOS)
+ROWS = (*((house, house, repos) for house, repos in OTHERS.items()), *_SISO_ROWS)
+PER_PR_ROWS = {*OTHERS, *_SISO_PER_PR}
 # Codex proxy rates, USD per 1M tokens: (input, cached input, cache write, output). The ledger has no gpt-6.2 price and
 # puts those calls at $0 (review-v2-neon finding 2: unpriced in the ledger). Source: each is priced at its
 # predecessor's OpenAI list price as the ledger's own OPENAI_RATES holds it (read 15 Nov 2026 from

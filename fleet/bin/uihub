@@ -19,7 +19,41 @@ cache="${XDG_CACHE_HOME:-$HOME/.cache}/siso-ui"
 own="$cache/hub"
 hub="$own/packages/ui"
 stamp="$cache/hub.checked"
-url="${SISO_UI_REPO:-https://github.com/example-org/siso}"
+
+resolve_repo() {
+  if [ -n "${SISO_UI_REPO:-}" ]; then
+    printf '%s\n' "$SISO_UI_REPO"
+    return
+  fi
+  overlay_url="$(python3 - "$0" <<'PY'
+import json, os, sys
+
+bindir = os.path.dirname(os.path.realpath(sys.argv[1]))
+cfg = {}
+if os.path.isfile(os.path.join(bindir, "fleet_overlay.py")):
+    sys.path.insert(0, bindir)
+    import fleet_overlay
+    cfg = fleet_overlay.load("uihub")
+else:
+    place = os.environ.get("SISO_OVERLAY", "").strip()
+    if place.lower() not in ("", "0", "false", "none", "off", os.devnull):
+        place = os.path.expanduser(place)
+        for p in (place, os.path.join(place, "factory", "overlay", "bin-uihub.json"), os.path.join(place, "bin-uihub.json")):
+            if os.path.isfile(p):
+                with open(p, encoding="utf-8") as f:
+                    try:
+                        cfg = json.load(f)
+                    except ValueError as e:
+                        raise ValueError(f"{p} is not valid JSON: {e}") from e
+                break
+val = (cfg.get("repo") or cfg.get("url") or "").strip()
+if val and "://" not in val and not val.startswith(("/", "git@")):
+    val = f"https://github.com/{val}"
+print(val)
+PY
+)"
+  printf '%s\n' "${overlay_url:-https://github.com/example-org/siso}"
+}
 
 patterns() {
   cat <<'EOF'
@@ -53,6 +87,7 @@ EOF
 }
 
 if [ ! -f "$hub/bin/uihub" ]; then
+  url="$(resolve_repo)"
   echo "uihub: no SISO checkout on this machine; fetching a small copy into $own (once)" >&2
   mkdir -p "$cache"
   new="$cache/hub.new.$$"

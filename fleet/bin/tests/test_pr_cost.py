@@ -248,5 +248,53 @@ class Cli(unittest.TestCase):
             self.assertFalse(word in src, word)
 
 
+class Overlay(unittest.TestCase):
+    def _load(self, overlay):
+        sp = importlib.util.spec_from_file_location("pr_cost_overlay", os.path.join(os.path.dirname(HERE), "pr-cost.py"))
+        mod = importlib.util.module_from_spec(sp)
+        with mock.patch.dict(os.environ, SISO_OVERLAY=str(overlay)):
+            sp.loader.exec_module(mod)
+        return mod
+
+    def test_overlay_absent_preserves_neutral_defaults(self):
+        mod = self._load("0")
+        self.assertEqual(mod.HOUSES, {"SISO": ("example-org/siso", "example-org/siso-hosts")})
+        self.assertEqual(mod.ROWS, (
+            ("SISO: siso", "SISO", ("example-org/siso",)),
+            ("SISO: siso-hosts", "SISO", ("example-org/siso-hosts",)),
+            ("SISO: both", "SISO", ("example-org/siso", "example-org/siso-hosts")),
+        ))
+        self.assertEqual(mod.PER_PR_ROWS, {"SISO: siso", "SISO: both"})
+
+    def test_overlay_overrides_siso_houses_and_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = {"houses": {"ACME": ["acme-test/app"], "SISO": ["acme-test/siso", "acme-test/hosts"]}}
+            with open(os.path.join(d, "bin-pr-cost.json"), "w", encoding="utf-8") as f:
+                json.dump(cfg, f)
+            mod = self._load(d)
+        self.assertEqual(mod.HOUSES, {"ACME": ("acme-test/app",), "SISO": ("acme-test/siso", "acme-test/hosts")})
+        self.assertEqual(mod.ROWS, (
+            ("ACME", "ACME", ("acme-test/app",)),
+            ("SISO: siso", "SISO", ("acme-test/siso",)),
+            ("SISO: hosts", "SISO", ("acme-test/hosts",)),
+            ("SISO: both", "SISO", ("acme-test/siso", "acme-test/hosts")),
+        ))
+        self.assertEqual(mod.PER_PR_ROWS, {"ACME", "SISO: siso", "SISO: both"})
+        res = mod.build(
+            T0, T1, 7, ([], [], {}, lambda l, f: ""), FLEET, ({}, 1.0),
+            {"acme-test/app": prs(2), "acme-test/siso": prs(1), "acme-test/hosts": prs(1)}, home=HOME,
+        )
+        self.assertEqual(mod.check(res), (True, []))
+
+    def test_overlay_single_repo_siso_house(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "bin-pr-cost.json"), "w", encoding="utf-8") as f:
+                json.dump({"houses": {"SISO": ["acme-test/app"]}}, f)
+            mod = self._load(d)
+        self.assertEqual(mod.HOUSES, {"SISO": ("acme-test/app",)})
+        self.assertEqual(mod.ROWS, (("SISO", "SISO", ("acme-test/app",)),))
+        self.assertEqual(mod.PER_PR_ROWS, {"SISO"})
+
+
 if __name__ == "__main__":
     unittest.main()
