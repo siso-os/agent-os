@@ -57,7 +57,7 @@ Live disk component counts below are scanned directly from this checkout and enf
 Tracked repository inventory below is generated and byte-checked by [`bin/emit-site-facts.py`](bin/emit-site-facts.py):
 
 <!-- BEGIN generated inventory -->
-**Tracked inventory** · 12 modules · 25 hooks · 9 skill packs · 308 test files · 40 frozen eval jobs
+**Tracked inventory** · 13 modules · 25 hooks · 9 skill packs · 309 test files · 40 frozen eval jobs
 
 **11 CLI verbs** · `bench` · `check` · `eval` · `have` · `inspect` · `map` · `ops` · `ship` · `site` · `ui` · `where`
 <!-- END generated inventory -->
@@ -77,6 +77,7 @@ Tracked repository inventory below is generated and byte-checked by [`bin/emit-s
 | [Task OS](work/task-os/README.md) | `work` | Unified queue from chats, GitHub, and plans, plus trunk-direct FTS5 search, 7-alarm truth ledger, live-line `why` locator, and module scorecard | `bin/agent-os tasks` |
 | [Agent Kit](work/kit/README.md) | `work` | Reusable agent skills, playbooks, and installers | `bin/agent-os kit` |
 | [Token meter](work/token-meter/README.md) | `work` | Per-machine and per-project token spend tracking | `bin/agent-os tokens` |
+| [Client Pack](work/client-pack/README.md) | `work` | Ed25519-signed, leak-gated, zero-SISO-dependency client agent pack builder, verifier, `own/` policy-cage preset, and 70% BYOK governor | `bin/agent-os client-pack` |
 | [40-job A/B evals](work/evals/README.md) | `work` | Frozen 40-job beat-stock contract, scar compiler, paired runner, and scorer | `bin/agent-os evals` |
 
 The cockpit is [T3 Code](https://github.com/pingdotgg/t3code), kept upstream and pinned in [`SOURCES.json`](SOURCES.json). Nothing is vendored in.
