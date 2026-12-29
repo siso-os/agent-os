@@ -30,7 +30,7 @@ def misfits(value, rule, at='org'):
         return
     if 'enum' in rule and value not in rule['enum']:
         yield f"{at} must be one of {rule['enum']}"
-    if 'pattern' in rule and not re.search(rule['pattern'], value):
+    if 'pattern' in rule and ('\n' in value or not re.search(rule['pattern'], value)):
         yield f'{at} has a value that does not fit: {value!r}'
     if kind is dict:
         yield from (f'{at} has no {name}' for name in rule.get('required', ()) if name not in value)
@@ -88,7 +88,7 @@ def problems(org):
     found += [f"{c['owner']} claims {c['repo']}, which is not in repos" for c in claims if c['repo'] not in repos]
     for c in claims:
         for cut in c['cuts']:
-            if not under(cut, c['at']):
+            if not under(cut, c['at']) or cut == c['at']:
                 found.append(f"{c['owner']} cuts {'/'.join(cut)} out of {c['repo']} {c['path']}, which does not hold it")
     for i, a in enumerate(claims):
         for b in claims[i + 1:]:
@@ -109,7 +109,7 @@ def problems(org):
 def find(org, asked):
     """(repo, path parts) for OWNER/REPO[/path] or REPO[/path]; ValueError when no repo, or more than one, fits."""
     asked = asked.strip().strip('/')
-    if any(part in ('', '.', '..') for part in asked.split('/')):
+    if any(part in ('', '.', '..') or any(ch in part for ch in '*?[]\\') for part in asked.split('/')):
         raise ValueError(f'{asked!r} is not a repo or a plain path in one')
     hits = [(repo, asked[len(name):]) for repo in org['repos'] for name in (repo, repo.split('/')[1])
             if (asked.lower() + '/').startswith(name.lower() + '/')]
@@ -139,7 +139,7 @@ def main(argv=None):
     verbs.add_parser('roster')
     args = parser.parse_args(argv)
     path = args.org or Path(os.environ.get('SISO_FLEET_ORG') or EXAMPLE)
-    if path == EXAMPLE:
+    if not args.org and not os.environ.get('SISO_FLEET_ORG'):
         print('siso-org: no --org or SISO_FLEET_ORG, so this is the made-up example', file=sys.stderr)
     try:
         org = json.loads(path.read_text())

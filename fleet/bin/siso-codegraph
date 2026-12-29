@@ -12,7 +12,7 @@ verb='' value=no ours=yes
 for arg in "$@"; do
   if [ $value = yes ]; then value=no; continue; fi
   case $arg in
-    --json | --no-refresh | --limit=* | --kind=* | --repo=* | --cwd=* | --depth=* | --context=* | --with-callers=* | --full | --max-lines=*) ;;
+    --json | --no-refresh | --background | --limit=* | --kind=* | --repo=* | --cwd=* | --depth=* | --context=* | --with-callers=* | --full | --max-lines=*) ;;
     --limit | --kind | --repo | --cwd | --depth | --context | --with-callers | --max-lines) value=yes ;;
     --) break ;;
     -*) ours=no ;;
@@ -21,7 +21,7 @@ for arg in "$@"; do
 done
 case $verb in
   find | callers | blast | slice | status) ;;
-  index) [ $# -eq 1 ] || ours=no ;;
+  index) [ $# -eq 1 ] || { [ $# -eq 2 ] && [ "$2" = --background ]; } || ours=no ;;
   *) ours=no ;;
 esac
 
@@ -37,7 +37,10 @@ if [ $ours = yes ]; then
     *)
       if [ -x "$bin" ]; then
         export SISO_CODEGRAPH_PYTHON="$python"   # it says which repos there are
-        [ "$verb" = index ] && exec "$bin" index --every
+        if [ "$verb" = index ]; then
+          [ "${2:-}" = --background ] && exec "$bin" index --every --background
+          exec "$bin" index --every
+        fi
         exec "$bin" "$@"
       fi
       echo "siso-codegraph: no Rust build here, so Python answers (slower). Build it: siso-native ensure --id $fast" >&2

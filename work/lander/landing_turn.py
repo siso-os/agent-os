@@ -30,9 +30,10 @@ from lander.store import Store, StoreError  # noqa: E402
 
 FILE = 'landing-turns.json'
 SHA = re.compile(r'[0-9a-f]{40}')
-REPO = re.compile(r'[\w.-]+/[\w.-]+')
+REPO = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+')
 TURN_FOR = 45 * 60   # seconds one runner may hold a turn; after that the runner is taken for dead
 MAX_TRAIN = 4        # changes proven by one check
+MAX_SKEW = 60        # tolerate small backward NTP steps without handing out a second turn
 
 
 class Refused(RuntimeError):
@@ -51,15 +52,19 @@ def new_line():
 
 def request(line, pr, head, now, again=False):
     """Join the line. A new commit is a new wait, so it goes to the back. `again` forgets that this head failed (a flake)."""
+    if pr < 1:
+        raise Refused(f'pr must be 1 or more, got {pr!r}')
     sha(head)
+    if any(t['head'] == head and t['pr'] != pr for t in line['tickets']):
+        raise Refused(f'head {head[:12]} is already queued under another PR')
     if again:
         line['proofs'] = [p for p in line['proofs'] if p['passed'] or head not in p['heads']]
     if not any(t['pr'] == pr and t['head'] == head for t in line['tickets']):
         line['tickets'] = [t for t in line['tickets'] if t['pr'] != pr] + [{'pr': pr, 'head': head, 'at': now}]
 
 
-def drop(line, pr):
-    line['tickets'] = [t for t in line['tickets'] if t['pr'] != pr]
+def drop(line, pr, head=None):
+    line['tickets'] = [t for t in line['tickets'] if not (t['pr'] == pr and (head is None or t['head'] == head))]
 
 
 def verdict(line, base, heads):
@@ -122,24 +127,39 @@ def prove(line, base, heads, passed):
     if not heads or len(set(heads)) != len(heads):
         raise Refused('a proof needs one or more different heads')
     heads = [sha(head) for head in heads]
-    line['proofs'] = [p for p in line['proofs'] if (p['base'], p['heads']) != (base, heads)]
+    # A passing single-head proof clears stale prior failing single-head proofs on older bases.
+    line['proofs'] = [
+        p for p in line['proofs']
+        if (p['base'], p['heads']) != (base, heads)
+        and not (passed and len(heads) == 1 and not p['passed'] and p['heads'] == heads)
+    ]
     line['proofs'].append({'base': base, 'heads': heads, 'passed': bool(passed)})
     turn = line['turn']
     if turn and turn['action'] == 'check' and turn['base'] == base and [c['head'] for c in turn['cars']] == heads:
         line['turn'] = None
 
 
-def landed(line, pr, head, new_base, parent):
+def landed(line, pr, head, new_base, parent, now=None):
     """One change is on main. The rest of its train stays proven only if main moved by that change and nothing else."""
     sha(head), sha(new_base), sha(parent)
+    if new_base == parent:
+        raise Refused('new_base must differ from parent')
+    # Idempotent retry guard: if this exact landing was already applied, do not wipe carried proofs or live turn.
+    last = line.get('last_landed')
+    if last == {'pr': pr, 'head': head, 'new_base': new_base, 'parent': parent}:
+        return
     carried = [{'base': new_base, 'heads': p['heads'][1:], 'passed': True} for p in line['proofs']
                if p['passed'] and p['base'] == parent and p['heads'][0] == head and p['heads'][1:]]
-    drop(line, pr)
+    drop(line, pr, head=head)
     left = {t['head'] for t in line['tickets']}
     line['proofs'] = carried + [p for p in line['proofs'] if not p['passed'] and len(p['heads']) == 1 and p['heads'][0] in left]
+    line['last_landed'] = {'pr': pr, 'head': head, 'new_base': new_base, 'parent': parent}
     turn = line['turn']
     if turn and turn['action'] == 'land' and turn['base'] == parent and turn['cars'][0]['head'] == head and turn['cars'][1:]:
-        line['turn'] = {**turn, 'base': new_base, 'cars': turn['cars'][1:]}
+        updated = {**turn, 'base': new_base, 'cars': turn['cars'][1:]}
+        if now is not None:
+            updated['at'] = now
+        line['turn'] = updated
     else:
         line['turn'] = None
 
@@ -173,11 +193,13 @@ def parser():
 
 
 def run(args, now):
-    if not REPO.fullmatch(args.repo):
+    if not REPO.fullmatch(args.repo) or any(seg in ('.', '..') for seg in args.repo.split('/')):
         raise Refused(f'{args.repo!r} is not OWNER/REPO')
     store = Store(args.state_dir)
     with store.lock('landing-turns'):
         lines = store.read_json(FILE, {})
+        if not isinstance(lines, dict):
+            raise StoreError(f'{FILE} must hold a JSON object')
         line = lines.setdefault(args.repo.lower(), new_line())
         answer = None
         if args.verb == 'request':
@@ -189,7 +211,7 @@ def run(args, now):
         elif args.verb == 'proof':
             prove(line, args.base, args.heads.split(','), args.result == 'pass')
         elif args.verb == 'landed':
-            landed(line, args.pr, args.head, args.new_base, args.parent)
+            landed(line, args.pr, args.head, args.new_base, args.parent, now=now)
         elif args.verb == 'drop':
             drop(line, args.pr)
         if args.verb != 'status':

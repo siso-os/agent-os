@@ -103,6 +103,7 @@ function run(hookMode, hookInput) {
   }
 
   // stop
+  if (hookInput.stop_hook_active === true) return null;
   if (state.nudge === false) return null;
   if (!existsSync(p.pendingFile)) return null;
 

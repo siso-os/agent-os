@@ -31,8 +31,8 @@ function run(mode, payload, extraEnv = {}) {
 
 const mark = (s, tool_name, tool_input, tool_response) =>
   run('mark', { session_id: s.id, transcript_path: s.transcript, hook_event_name: 'PostToolUse', tool_name, tool_input, tool_response });
-const stop = (s, extra = {}) =>
-  run('stop', { session_id: s.id, transcript_path: s.transcript, hook_event_name: 'Stop', stop_hook_active: false, ...extra });
+const stop = (s, extra = {}, extraEnv = {}) =>
+  run('stop', { session_id: s.id, transcript_path: s.transcript, hook_event_name: 'Stop', stop_hook_active: false, ...extra }, extraEnv);
 const say = (s, text) => appendFileSync(s.transcript, `${JSON.stringify({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } })}\n`);
 const background = (s, id = 'bxeegngan') => mark(s, 'Bash',
   { command: 'npm test', description: 'Run package check', run_in_background: true },
@@ -89,14 +89,17 @@ test('a PR hint offers watch_pull_request and never a foreground wait', () => {
   assert.doesNotMatch(out.reason, /foreground wait|gh run watch/);
 });
 
-test('loop limit: three blocks while stop_hook_active, then the stop is allowed', () => {
+test('loop limit: blocks once by default while stop_hook_active, and supports env override', () => {
   const s = session();
   background(s);
   assert.equal(stop(s).decision, 'block');
-  assert.equal(stop(s, { stop_hook_active: true }).decision, 'block');
-  assert.equal(stop(s, { stop_hook_active: true }).decision, 'block');
   assert.equal(stop(s, { stop_hook_active: true }), null);
   // A new user turn resets the count: the marker is still armed.
+  assert.equal(stop(s).decision, 'block');
+  assert.equal(stop(s, { stop_hook_active: true }, { SISO_PENDING_STOP_LOOP_LIMIT: '3' }).decision, 'block');
+  assert.equal(stop(s, { stop_hook_active: true }, { SISO_PENDING_STOP_LOOP_LIMIT: '3' }).decision, 'block');
+  assert.equal(stop(s, { stop_hook_active: true }, { SISO_PENDING_STOP_LOOP_LIMIT: '3' }), null);
+  // A new user turn resets the count again.
   assert.equal(stop(s).decision, 'block');
 });
 
