@@ -169,6 +169,14 @@
     {
       "path": "work/skill_guard",
       "what": "anti-ToxicSkills executable quarantine scanner for skill packs, prompts, manifests, and bundled scripts"
+    },
+    {
+      "path": "work/taint_guard",
+      "what": "cross-tool and memory prompt-taint tracker enforcing Meta's Rule of Two, memory poisoning wall, and exec isolation"
+    },
+    {
+      "path": "work/task_grants",
+      "what": "HMAC-SHA256 signed ephemeral least-privilege per-task agent capability grants and fail-closed action verifier"
     }
   ],
   "external": [
