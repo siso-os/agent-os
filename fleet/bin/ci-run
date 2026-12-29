@@ -39,8 +39,10 @@ PRIVATE_GRADERS = {"ah-client-fence", "ah-dayshrink", "decisions-numbering", "rg
 ROWS_CMD = ["python3", "bin/check-rows.py"]
 EVAL_CMDS = [(["python3", "tools/evals/siso-eval.py", "run", "--mode", "deterministic", "--k", "2"], "FAILED: siso-eval deterministic"),
              (["python3", "tools/evals/siso-eval.py", "selfcheck"], "FAILED: siso-eval selfcheck")]
-SLOW_HINTS = ["test_property_invariants.py", "test_siso_chain.py", "test_agent_history.py",
-              "test_ci_run.py", "test_siso_spawn.py", "test_siso_patch.py", "test_siso_brief.py", "test_harness_sync.py",
+SLOW_HINTS = ["test_native_hooks_parity.py", "test_ci_run.py", "test_trunk_keep.py", "test_quiet_pass_native.py",
+              "test_fleet_update.py", "test_siso_chain.py", "test_fd37_38_39_health.py", "test_agy_pool.py",
+              "test_context_compiler.py", "test_siso_gh_hub.py", "test_property_invariants.py", "test_agent_history.py",
+              "test_siso_spawn.py", "test_siso_patch.py", "test_siso_brief.py", "test_harness_sync.py",
               "test_siso_capabilities.py", "test_quiet_pass.py", "bin/tests/siso-cert-remote.test.ts",
               "lab/lab.test.ts", "test_t3_link_renew.py", "test_t3_db_backup.py", "test_runtime_sync.py"]
 TEST_NAME = re.compile(r"(?:^|/)(?:test_[^/]+\.(?:py|mjs|cjs|js|ts|mts|sh|bash)|[^/]+[._-]test\.(?:py|mjs|cjs|js|ts|mts|sh|bash)|[^/]+_test\.py)$")
@@ -197,6 +199,28 @@ def start_order(jobs: list[Job]) -> list[Job]:
     # Equal times keep inventory order. The old hints order suites with no measurements yet.
     return sorted(jobs, key=lambda j: (0, -j.previous) if j.previous is not None else (1, rank.get(j.suite or j.key, len(rank))))
 
+def parse_shard(value: str) -> tuple[int, int]:
+    if re.fullmatch(r"[1-9][0-9]*/[1-9][0-9]*", value):
+        index, count = map(int, value.split("/"))
+        if index <= count:
+            return index, count
+    raise argparse.ArgumentTypeError("expected K/N with 1 <= K <= N")
+
+def shard_jobs(jobs: list[Job], index: int, count: int, timings: dict) -> list[Job]:
+    """Assign the longest remaining suite to the lightest shard, retaining plan order for reporting."""
+    # Only shared inputs may affect membership. Local pass caches can differ between runners.
+    hints = {name: len(SLOW_HINTS) + 1 - i for i, name in enumerate(SLOW_HINTS)}
+    def weight(j):
+        return timings.get(j.key, hints.get(j.suite or j.key, 1))
+    loads = [0] * min(count, len(jobs))
+    selected = set()
+    for j in sorted(jobs, key=lambda j: (-weight(j), j.key)):
+        target = min(range(len(loads)), key=loads.__getitem__)
+        loads[target] += weight(j)
+        if target + 1 == index:
+            selected.add(id(j))
+    return [j for j in jobs if id(j) in selected]
+
 def worker_count(requested: int | None) -> int:
     cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 2
     jobs = min(cpus, 8) if requested is None else max(1, requested)
@@ -315,8 +339,13 @@ def stop_tree(pid: int) -> None:
 def child_env(job: Job, tmpdir: str) -> dict:
     env = {**os.environ, **(job.env or {}), "TMPDIR": tmpdir, "TMP": tmpdir, "TEMP": tmpdir,
            "CI_RUN_JOB": job.key, "PYTHONDONTWRITEBYTECODE": "1", "GIT_CONFIG_SYSTEM": GIT_CONFIG}
-    if job.tracer and env.get("NODE_COMPILE_CACHE"):
-        env["NODE_COMPILE_CACHE"] = os.path.join(tmpdir, "node-compile-cache")
+    env.pop("CI_RUN_SHARD", None)   # nested runners must run their full fixtures
+    if job.tracer:
+        for key, folder in (("XDG_CACHE_HOME", "xdg-cache"), ("XDG_STATE_HOME", "xdg-state")):
+            env[key] = os.path.join(tmpdir, folder)
+            os.makedirs(env[key], exist_ok=True)
+        if env.get("NODE_COMPILE_CACHE"):
+            env["NODE_COMPILE_CACHE"] = os.path.join(tmpdir, "node-compile-cache")
     # These suites start sys.executable with an empty environment. The hook's model guard
     # uses python3 -I, which ignores PYTHON* entirely. Give those launches -B explicitly.
     clean_env = job.key in ("test_agent_turns.py", "test_seat_route.py")
@@ -387,11 +416,25 @@ def main(argv=None, out=None) -> int:
     out = out or sys.stdout
     ap = argparse.ArgumentParser(prog="ci-run", description="Every portable test suite in this repo.")
     ap.add_argument("--jobs", "-j", type=int, default=os.getenv("SISO_CI_JOBS"), help="suites run at once")
+    ap.add_argument("--shard", type=parse_shard, default=os.getenv("CI_RUN_SHARD"), metavar="K/N",
+                    help="run shard K of N (one-based, defaults to CI_RUN_SHARD)")
+    ap.add_argument("--timings", type=Path, help="shared JSON map of job keys to seconds for --shard")
     ap.add_argument("--cache-dir", help="keep passes here and reuse each while nothing its suite read has changed")
     ap.add_argument("--fresh", action="store_true", help="run every suite, but still record what each one reads")
     ap.add_argument("--inventory", action="store_true", help="print test inventory and verdict only")
     ap.add_argument("--root", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
+    timings = {}
+    if a.timings:
+        if not a.shard:
+            ap.error("--timings requires --shard")
+        try:
+            timings = json.loads(a.timings.read_text("utf-8"))
+        except (OSError, ValueError) as exc:
+            ap.error(str(exc))
+        if not isinstance(timings, dict) or any(type(v) not in (float, int) or not 0 < v <= SUITE_LIMIT
+                                                for v in timings.values()):
+            ap.error("--timings expects job keys mapped to positive seconds within the suite limit")
     jobs_n, root = worker_count(a.jobs), Path(a.root).resolve() if a.root else Path(__file__).resolve().parent.parent
     os.chdir(root)
     on_ci, tmp_parent = bool(os.environ.get("GITHUB_ACTIONS")), tempfile.gettempdir()
@@ -411,6 +454,10 @@ def main(argv=None, out=None) -> int:
     if a.inventory:
         emit(inv_job.output + ("INVENTORY PASS\n" if inv_job.ok else "INVENTORY FAIL (%d)\n" % len(problems)))
         return 0 if inv_job.ok else 1
+    if a.shard:
+        selected = shard_jobs(jobs[1:], *a.shard, timings)
+        emit("shard %d/%d: %d of %d suites\n" % (*a.shard, len(selected), len(jobs) - 1))
+        jobs = [inv_job, *selected]
     cache_dir = Path(a.cache_dir) if a.cache_dir else None
     # A pass is kept without this runner's own folders in it, so that it holds in another runner's checkout of the same files.
     ours = [(str(root), "$ROOT"), (str(Path.home()), "$HOME")]

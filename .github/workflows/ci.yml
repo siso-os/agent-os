@@ -127,14 +127,27 @@ jobs:
   fleet:   # every fleet suite; its runner fails on a test file nothing runs
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/2', '2/2']
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 1
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - id: python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
+      # Restore pass records only. Build the tracer from this checkout on each runner.
+      - id: passes
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/ci-run/*.json
+          key: fleet-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ matrix.shard }}-${{ github.base_ref || github.ref_name }}-${{ github.sha }}
+          restore-keys: |
+            fleet-${{ runner.os }}-${{ runner.arch }}-${{ steps.python.outputs.python-version }}-${{ matrix.shard }}-main-
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22'
@@ -159,7 +172,12 @@ jobs:
           NODE_COMPILE_CACHE: ${{ runner.temp }}/node-compile
           SISO_OVERLAY: '0'
           TMPDIR: /dev/shm   # some file checks need tmpfs
-        run: bin/ci-run
+        run: bin/ci-run --shard "${{ matrix.shard }}" --cache-dir "$RUNNER_TEMP/ci-run"
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.passes.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/ci-run/*.json
+          key: ${{ steps.passes.outputs.cache-primary-key }}
   fleet-rust:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -170,7 +188,11 @@ jobs:
         with:
           fetch-depth: 1
           persist-credentials: false
-      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.rustup/toolchains/${{ env.RUSTUP_TOOLCHAIN }}-*
+          key: rustup-minimal-${{ runner.os }}-${{ runner.arch }}-${{ env.RUSTUP_TOOLCHAIN }}
+      - run: rustup run "$RUSTUP_TOOLCHAIN" rustc --version || rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -215,10 +237,12 @@ jobs:
       - id: look
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
-        run: |   # a base git cannot find (a new branch) counts as a change
-          # The PR checkout is the merge commit. Compare trees using just its base and tip.
+        run: |
+          voice=yes
           if git fetch --no-tags --depth=1 origin "$BASE" &&
-             git diff --quiet "$BASE" HEAD -- runtime/voice .github/workflows/ci.yml; then voice=no; else voice=yes; fi
+             result=$(python3 bin/voice-gate.py "$BASE") && [[ "$result" == voice=no ]]; then
+            voice=no
+          fi
           echo "voice=$voice" >> "$GITHUB_OUTPUT"
   voice:   # macOS only: types, tests, plists and shell scripts
     needs: voice-touched

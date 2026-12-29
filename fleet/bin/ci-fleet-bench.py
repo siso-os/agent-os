@@ -7,6 +7,7 @@ ci-fleet-bench.py --input fleet.json --out-json today.json --out-md today.md --o
 import argparse
 import json
 import math
+import os
 import shlex
 import shutil
 import subprocess
@@ -16,6 +17,9 @@ from pathlib import Path
 
 HEALTH = "siso.fleet-ci-health/1"
 FLEET = "siso.ci-bench-fleet/1"
+# Checkout names relative to the fleet directory. Keep private names in the environment.
+DEFAULT_REPOS = ("siso-ecosystem", "agent-os", "bedrock-machine", "great-library", "siso",
+                 "siso-hosts", "siso-people-graph-data", "agency-os", "product-dev")
 METRICS = {"waitSharePct": "ec2", "queueWaitP50Sec": "ec2", "smellCount": "ec1", "computeP50Sec": "ec2", "flakeRatePct": "ec4"}
 
 
@@ -180,9 +184,9 @@ def markdown(snapshot):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    source = parser.add_mutually_exclusive_group(required=True)
+    source = parser.add_mutually_exclusive_group()
     source.add_argument("--input", type=Path)
-    source.add_argument("--repos")
+    source.add_argument("--repos", help="comma-separated checkouts (default: SISO_CI_FLEET_REPOS or nine sibling checkouts)")
     parser.add_argument("--bench-bin", help="benchmark command (default: siso-ci-bench or siso ci-bench)")
     parser.add_argument("--mode", choices=("fast", "full"), default="fast")
     parser.add_argument("--with-actions", action="store_true")
@@ -203,12 +207,18 @@ def main():
                 cmd = shlex.split(args.bench_bin)
                 if not cmd:
                     parser.error("empty benchmark command")
-            cmd.extend(["--repos", args.repos, "--mode", args.mode, "--json"])
+            names = args.repos if args.repos is not None else os.getenv("SISO_CI_FLEET_REPOS", ",".join(DEFAULT_REPOS))
+            repos = [part.strip() for part in names.split(",")]
+            if not all(repos) or len({Path(p).resolve() for p in repos}) != len(repos):
+                parser.error("expected distinct, non-empty checkout paths")
+            cmd.extend(["--repos", ",".join(repos), "--mode", args.mode, "--json"])
             if args.with_actions:
                 cmd.append("--with-actions")
             raw = subprocess.check_output(cmd, text=True)
         data = json.loads(raw)
         snapshot = health(data, prior)
+        if not args.input and len(snapshot["repos"]) != len(repos):
+            parser.error("benchmark returned an incomplete fleet")
         if args.out_actions:
             for other in (args.baseline, args.input, args.out_json, args.out_md):
                 if other and (other.resolve() == args.out_actions.resolve() or
