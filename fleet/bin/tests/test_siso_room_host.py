@@ -45,9 +45,9 @@ class HostName(unittest.TestCase):
         for name, want in cases.items():
             with scutil(name):
                 self.assertEqual(host_name({}, "darwin"), want, name)
-        with scutil("Acme-Mac-mini"):
+        with scutil("Acme-Mac-mini"), patch("socket.gethostname", return_value="desk"):   # Linux never asks scutil
             self.assertEqual(host_name({}, "linux"), "laptop")
-        self.assertEqual(host_name({"SISO_HOST": ""}, "linux"), "laptop")
+            self.assertEqual(host_name({"SISO_HOST": ""}, "linux"), "laptop")
 
     def test_scutil_missing_falls_back_to_the_hostname(self):
         with patch("subprocess.run", side_effect=OSError("no scutil")), \

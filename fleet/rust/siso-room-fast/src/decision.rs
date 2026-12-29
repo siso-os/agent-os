@@ -1,5 +1,5 @@
 //! May another agent start here now?
-use crate::host::{Room, Sample, MINI_HOLD_GIB, MINI_SYSTEM_RESERVE_GIB};
+use crate::host::{Room, Sample, LAPTOP_HOLD_GIB, MINI_HOLD_GIB, MINI_SYSTEM_RESERVE_GIB};
 use crate::state::{self, Start};
 use crate::{Result, GIB, MIB};
 use std::path::Path;
@@ -9,11 +9,14 @@ const AGENT_DISK_MIB: i128 = 256;
 const MINI_RESERVE: (i128, i128, f64) = (192, 384, 1.15);
 const RESERVE: (i128, i128, f64) = (256, 1536, 1.25);
 
+/// The admission floor that free disk is counted above: the Mini's reserve on a Mac, the Disk OS floor on Linux.
+const MEASURED_FROM_GIB: i128 = if cfg!(target_os = "macos") { MINI_SYSTEM_RESERVE_GIB } else { LAPTOP_HOLD_GIB };
+
 pub fn floor_tier(host: &str, disk_mib: i128) -> &'static str {
     // The room is counted from the admission floor, and the tiers from the line where the host holds new work.
     let margin = match host {
         "laptop" => disk_mib * MIB,
-        _ => disk_mib * MIB + (MINI_SYSTEM_RESERVE_GIB - MINI_HOLD_GIB) * GIB,
+        _ => disk_mib * MIB + (MEASURED_FROM_GIB - MINI_HOLD_GIB) * GIB,
     };
     match margin {
         m if m >= 10 * GIB => "healthy",

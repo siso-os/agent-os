@@ -138,10 +138,30 @@ class RoomTests(unittest.TestCase):
         native = runpy.run_path(str(TOOL.parent / "agent-room"))
         native.update(capacity=lambda: sample)
         with patch.object(sys, "platform", "linux"), patch("runpy.run_path", return_value=native), \
+                patch.dict(os.environ, SISO_HOST="", SISO_OVERLAY="0"), patch("socket.gethostname", return_value="desk"), \
                 patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, json.dumps({"data": data}))):
             host, ram, disk, reasons = room["capacity"]([])
         self.assertEqual((host, ram, disk), ("laptop", 512, 23 * 1024))
         self.assertEqual(reasons, ["desktop CPU stalls", "memory stalls"])
+
+    def test_a_linux_machine_is_named_by_its_hostname(self):
+        with tempfile.TemporaryDirectory() as place, patch.dict(os.environ, SISO_OVERLAY=place):
+            (Path(place) / "bin-siso-room.json").write_text(json.dumps({"workers": ["acme", "minister"]}))
+            for own, want in {"mini-omarchy": "mini", "Mini-Omarchy": "mini", "pitt-omarchy": "pitt",
+                              "acme-build-2": "acme", "minister-1": "minister", "someones-desktop": "laptop",
+                              "my-mini": "laptop", "": "laptop"}.items():
+                with self.subTest(own), patch("socket.gethostname", return_value=own):
+                    self.assertEqual(room["host_name"]({}, "linux"), want)
+                    self.assertEqual(room["host_name"]({"SISO_HOST": " Laptop "}, "linux"), "laptop")
+                    self.assertEqual(room["host_name"]({"SISO_HOST": "pitt"}, "linux"), "pitt")
+        with patch.dict(os.environ, SISO_OVERLAY="0"), patch("socket.gethostname", return_value="worker-1"):
+            self.assertEqual(room["host_name"]({}, "linux"), "worker")
+
+    def test_the_tier_counts_from_the_floor_each_system_measures_above(self):
+        # 40 GiB free is 10 above the 30 GiB hold line, whether space was counted from 4 GiB (Mac) or 20 GiB (Linux).
+        for system, space in (("darwin", 36), ("linux", 20)):
+            with patch.object(sys, "platform", system):
+                self.assertEqual(room["host_tier"]("mini", space * 1024), room["floor_tier"](10 * GIB))
 
     def test_claims_and_floor_are_never_ignored_or_counted_twice(self):
         data = dict(decision="ready", active_jobs=1, free_bytes=6*GIB, floor_bytes=4*GIB,
