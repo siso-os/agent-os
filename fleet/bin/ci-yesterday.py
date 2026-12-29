@@ -23,8 +23,12 @@ import fleet_overlay  # noqa: E402
 HERE = Path(__file__).resolve().parent
 OUT = Path.home() / '.local/state/ci-yesterday'
 CONFIG = fleet_overlay.load('ci-yesterday')
-BEDROCK, BOX_REPO = 'siso-os/siso-ecosystem', CONFIG.get('box_repo')   # BOX_REPO: the repo checked on our own test box
-REPOS = [*CONFIG.get('repos', []), BEDROCK, 'example-org/siso-hosts']
+BEDROCK = CONFIG.get('bedrock_repo') or 'siso-os/siso-ecosystem'
+BOX_REPO = CONFIG.get('box_repo')   # BOX_REPO: the repo checked on our own test box
+_OVERLAY_REPOS = list(CONFIG.get('repos', []))
+HOSTS_REPO = (CONFIG['hosts_repo'] if 'hosts_repo' in CONFIG
+              else next((r for r in _OVERLAY_REPOS if r.endswith('/siso-hosts')), 'example-org/siso-hosts'))
+REPOS = list(dict.fromkeys([*_OVERLAY_REPOS, BEDROCK, *([HOSTS_REPO] if HOSTS_REPO else [])]))
 BOX = Path.home() / '.local/state/ci-boxes/checks.jsonl'  # what each part of BOX_REPO's check took on its box
 SAMPLE = 60   # runs read job by job, as bin/ci-profile.py does
 

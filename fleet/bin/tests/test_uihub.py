@@ -88,6 +88,54 @@ class Launcher(unittest.TestCase):
         listed = text[text.index("CHECKOUTS = ["):].split("]  #")[0]
         self.assertEqual(sorted(PLACES, key=listed.index), PLACES)
 
+    def _stub_git(self):
+        stub_bin = self.tmp / "stub-bin"
+        stub_bin.mkdir(exist_ok=True)
+        log = self.tmp / "git-args.txt"
+        script = stub_bin / "git"
+        script.write_text(f"#!/usr/bin/env sh\nprintf '%s\\n' \"$@\" > {str(log)!r}\nexit 1\n", encoding="utf-8")
+        script.chmod(0o755)
+        return stub_bin, log
+
+    def test_overlay_absent_uses_neutral_default_repo(self):
+        stub_bin, log = self._stub_git()
+        env = {k: v for k, v in self.env.items() if k != "SISO_UI_REPO"}
+        env["PATH"] = f"{stub_bin}:{env['PATH']}"
+        env["SISO_OVERLAY"] = "0"
+        done = subprocess.run(["sh", str(LAUNCHER), "find"], env=env, cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 127)
+        self.assertIn("https://github.com/example-org/siso", log.read_text(encoding="utf-8"))
+
+    def test_overlay_repo_clones_and_env_var_takes_precedence(self):
+        self.publish("from-overlay")
+        overlay = self.tmp / "overlay"
+        overlay.mkdir()
+        (overlay / "bin-uihub.json").write_text(f'{{"repo": "file://{self.tmp / "origin"}"}}', encoding="utf-8")
+        env = {k: v for k, v in self.env.items() if k != "SISO_UI_REPO"}
+        env["SISO_OVERLAY"] = str(overlay)
+        done = subprocess.run(["sh", str(LAUNCHER), "find", "table"], env=env, cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(done.stdout.strip(), "from-overlay find table")
+
+    def test_overlay_shorthand_and_standalone_copy_resolve_repo(self):
+        stub_bin, log = self._stub_git()
+        overlay = self.tmp / "overlay-short"
+        overlay.mkdir()
+        (overlay / "bin-uihub.json").write_text('{"repo": "acme-test/siso"}', encoding="utf-8")
+        copied = self.tmp / "standalone-uihub"
+        copied.write_text(LAUNCHER.read_text(encoding="utf-8"), encoding="utf-8")
+        env = {k: v for k, v in self.env.items() if k != "SISO_UI_REPO"}
+        env["PATH"] = f"{stub_bin}:{env['PATH']}"
+        env["SISO_OVERLAY"] = str(overlay)
+        done = subprocess.run(["sh", str(copied), "find"], env=env, cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 127)
+        self.assertIn("https://github.com/acme-test/siso", log.read_text(encoding="utf-8"))
+        # SISO_UI_REPO wins over overlay
+        env["SISO_UI_REPO"] = "https://github.com/acme-test/override"
+        done = subprocess.run(["sh", str(copied), "find"], env=env, cwd=self.tmp, capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 127)
+        self.assertIn("https://github.com/acme-test/override", log.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

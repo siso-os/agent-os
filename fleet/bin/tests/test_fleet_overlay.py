@@ -1,5 +1,5 @@
 """bin/fleet_overlay.py: where a public script finds its private values, and what happens when there are none."""
-import json, os, sys, tempfile, unittest
+import importlib.util, json, os, sys, tempfile, unittest
 from pathlib import Path
 from unittest import mock
 
@@ -47,6 +47,33 @@ class Overlay(unittest.TestCase):
         for p in ROOT.glob('factory/overlay/bin-*.json'):
             self.assertIsInstance(json.loads(p.read_text(encoding='utf-8')), dict, p.name)
             self.assertIn(p.stem[len('bin-'):], names)
+
+
+class FixedTwiceOverlay(unittest.TestCase):
+    def _load(self, overlay):
+        sp = importlib.util.spec_from_file_location('fixed_twice_overlay', ROOT / 'bin/fixed-twice.py')
+        mod = importlib.util.module_from_spec(sp)
+        with mock.patch.dict(os.environ, SISO_OVERLAY=str(overlay)):
+            sp.loader.exec_module(mod)
+        return mod
+
+    def test_overlay_absent_preserves_neutral_default(self):
+        mod = self._load('0')
+        self.assertEqual(mod.REPOS, {'SISO': 'example-org/siso'})
+
+    def test_overlay_overrides_siso_instead_of_being_clobbered(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = {'repos': {'SISO': 'acme-test/app', 'ACME': 'acme-test/hosts'}}
+            (Path(d) / 'bin-fixed-twice.json').write_text(json.dumps(cfg), encoding='utf-8')
+            mod = self._load(d)
+        self.assertEqual(mod.REPOS, {'SISO': 'acme-test/app', 'ACME': 'acme-test/hosts'})
+
+    def test_overlay_without_siso_keeps_default_siso(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = {'repos': {'ACME': 'acme-test/app'}}
+            (Path(d) / 'bin-fixed-twice.json').write_text(json.dumps(cfg), encoding='utf-8')
+            mod = self._load(d)
+        self.assertEqual(mod.REPOS, {'SISO': 'example-org/siso', 'ACME': 'acme-test/app'})
 
 
 if __name__ == '__main__':

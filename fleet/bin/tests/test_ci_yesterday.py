@@ -67,5 +67,47 @@ class Day(unittest.TestCase):
         self.assertEqual([r['on_it'] for r in got[:3]], [[4], [6], []])
 
 
+class Overlay(unittest.TestCase):
+    def _load(self, overlay):
+        sp = importlib.util.spec_from_file_location('ci_yesterday_overlay', Path(__file__).resolve().parents[1] / 'ci-yesterday.py')
+        mod = importlib.util.module_from_spec(sp)
+        with mock.patch.dict(os.environ, SISO_OVERLAY=str(overlay)):
+            sp.loader.exec_module(mod)
+        return mod
+
+    def test_overlay_absent_preserves_neutral_defaults(self):
+        mod = self._load('0')
+        self.assertEqual(mod.BEDROCK, 'siso-os/siso-ecosystem')
+        self.assertIsNone(mod.BOX_REPO)
+        self.assertEqual(mod.HOSTS_REPO, 'example-org/siso-hosts')
+        self.assertEqual(mod.REPOS, ['siso-os/siso-ecosystem', 'example-org/siso-hosts'])
+
+    def test_overlay_overrides_repos_and_hosts_repo(self):
+        with tempfile.TemporaryDirectory() as d:
+            cfg = {'repos': ['acme-test/app', 'acme-test/app-v3'], 'box_repo': 'acme-test/app-v3', 'hosts_repo': 'acme-test/hosts'}
+            (Path(d) / 'bin-ci-yesterday.json').write_text(json.dumps(cfg), encoding='utf-8')
+            mod = self._load(d)
+        self.assertEqual(mod.BOX_REPO, 'acme-test/app-v3')
+        self.assertEqual(mod.HOSTS_REPO, 'acme-test/hosts')
+        self.assertEqual(mod.REPOS, ['acme-test/app', 'acme-test/app-v3', 'siso-os/siso-ecosystem', 'acme-test/hosts'])
+        self.assertNotIn('example-org/siso-hosts', mod.REPOS)
+
+    def test_overlay_hosts_repo_inside_repos_or_disabled(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'bin-ci-yesterday.json').write_text(
+                json.dumps({'repos': ['acme-test/app', 'acme-test/siso-hosts']}), encoding='utf-8')
+            mod = self._load(d)
+        self.assertEqual(mod.HOSTS_REPO, 'acme-test/siso-hosts')
+        self.assertEqual(mod.REPOS, ['acme-test/app', 'acme-test/siso-hosts', 'siso-os/siso-ecosystem'])
+        self.assertNotIn('example-org/siso-hosts', mod.REPOS)
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / 'bin-ci-yesterday.json').write_text(
+                json.dumps({'repos': ['acme-test/app'], 'hosts_repo': None}), encoding='utf-8')
+            mod = self._load(d)
+        self.assertIsNone(mod.HOSTS_REPO)
+        self.assertEqual(mod.REPOS, ['acme-test/app', 'siso-os/siso-ecosystem'])
+
+
 if __name__ == '__main__':
     unittest.main()
