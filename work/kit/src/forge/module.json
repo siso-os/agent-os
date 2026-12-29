@@ -1,0 +1,7 @@
+{
+  "id": "agent-os.work.kit.src.forge",
+  "kind": "package",
+  "summary": "Script forge library that generates, registers and casts deterministic scripts for work/kit",
+  "owner": "siso-agent-stack",
+  "status": "active"
+}

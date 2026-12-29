@@ -1,0 +1,7 @@
+{
+  "id": "agent-os.work.kit.src",
+  "kind": "package",
+  "summary": "Shared TypeScript library modules for work/kit CLIs, exposed through package.json exports",
+  "owner": "siso-agent-stack",
+  "status": "active"
+}

@@ -1,0 +1,7 @@
+{
+  "id": "agent-os.work.kit.src.cantrips",
+  "kind": "package",
+  "summary": "Zero-token cantrip guards and routing helpers used by work/kit CLIs",
+  "owner": "siso-agent-stack",
+  "status": "active"
+}

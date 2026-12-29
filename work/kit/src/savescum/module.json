@@ -1,0 +1,7 @@
+{
+  "id": "agent-os.work.kit.src.savescum",
+  "kind": "package",
+  "summary": "Candidate patch racer in isolated clones, used by siso-savescum-race in work/kit",
+  "owner": "siso-agent-stack",
+  "status": "active"
+}
