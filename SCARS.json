@@ -1,0 +1,60 @@
+{
+  "schema": "siso.scars/1",
+  "scars": [
+    {
+      "id": "SCAR-AOS-001",
+      "title": "Session guard told healthy chats to hand over at 120k tokens, so long work lost its context",
+      "machineGuard": "runtime/hooks/tests/session-guard.test.mjs",
+      "safeToDeleteWhen": "The host reports its own context window and the guard takes its ceilings from that.",
+      "plant": {
+        "file": "runtime/hooks/hooks/session-guard.mjs",
+        "search": "DEFAULT_HARD_TOKENS = 340_000",
+        "replace": "DEFAULT_HARD_TOKENS = 120_000"
+      }
+    },
+    {
+      "id": "SCAR-AOS-002",
+      "title": "A Linux server was taken for the laptop, so room checks used the wrong limits",
+      "machineGuard": "fleet/bin/tests/test_siso_room.py",
+      "safeToDeleteWhen": "Every machine states its own role and nothing is worked out from a hostname.",
+      "plant": {
+        "file": "fleet/bin/siso-room.py",
+        "search": "(*workers(), *LINUX_SERVERS)",
+        "replace": "workers()"
+      }
+    },
+    {
+      "id": "SCAR-AOS-003",
+      "title": "A client pack let shell commands through without checking them",
+      "machineGuard": "work/client-pack/client-pack.test.mjs",
+      "safeToDeleteWhen": "Client packs ship with no shell tool on any host.",
+      "plant": {
+        "file": "work/client-pack/client-cage.mjs",
+        "search": "const verdict = judgeCommand(command, { ...context, cwd });",
+        "replace": "const verdict = { allow: true };"
+      }
+    },
+    {
+      "id": "SCAR-AOS-004",
+      "title": "continual-learning ran on every Stop although its own file says it is not wired",
+      "machineGuard": "runtime/hooks/tests/houses.test.mjs",
+      "safeToDeleteWhen": "continual-learning.mjs is in _archive/.",
+      "plant": {
+        "file": "runtime/hooks/hooks.manifest.json",
+        "search": "{ \"hook\": \"pending-stop\", \"args\": [\"stop\"], \"timeout\": 10 }",
+        "replace": "{ \"hook\": \"pending-stop\", \"args\": [\"stop\"], \"timeout\": 10 }, { \"hook\": \"continual-learning\", \"timeout\": 10 }"
+      }
+    },
+    {
+      "id": "SCAR-AOS-005",
+      "title": "The model guard refused an old model and then recommended one this house does not use",
+      "machineGuard": "runtime/hooks/tests/hooks.test.mjs",
+      "safeToDeleteWhen": "The recommended model comes from one routing table that has its own test.",
+      "plant": {
+        "file": "runtime/hooks/hooks/safety-guard.mjs",
+        "search": "Use gpt-6.3-astra.",
+        "replace": "Use gpt-6.3-sol."
+      }
+    }
+  ]
+}

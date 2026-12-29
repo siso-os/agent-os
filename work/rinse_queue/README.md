@@ -22,3 +22,23 @@ python3 -m work.rinse_queue status --queue /tmp/rinse.json --json
 ```
 
 Exit codes: `0` pass/admit/abstention, `1` reject/fail-closed, `2` input or state error.
+
+## `siso-scar`: an edge case becomes a check
+
+`bin/siso-scar` takes a fault from "we saw it once" to a guard that is proved to catch it.
+
+```sh
+# 1. Record it. Refuses secrets and personal data, and never prints them. Run it in the checkout, or pass --ref.
+bin/siso-scar capture --class linux-host-misnamed --owner agent-os \
+  --symptom "a Linux server was read as the laptop" --repro "siso-room --json" --evidence fleet/bin/siso-room.py:142
+
+# 2. Compile what was captured. One fault class makes one gate, however many agents hit it.
+bin/siso-scar compile --out /tmp/gates --json
+
+# 3. Paste the .scar.json row into SCARS.json, fill in its TODOs, and prove it.
+bin/siso-scar verify . --json
+```
+
+Events go to `$SISO_EDGE_CASES_FILE`, or `~/.local/state/siso/edge-cases.jsonl` (mode `0600`). With `--out`, `compile` skips gates it has already written.
+
+`verify` reads `SCARS.json` (`siso.scars/1`). For each scar it copies the working tree twice, puts the bug back in one copy, and runs the `machineGuard` in both. The guard must pass on the clean copy and fail on the planted one. Your checkout is only read. It fails when `plant.search` is not found exactly once (a stale scar), when the guard still passes with the bug in (a fake guard), when the guard is red on clean code, on a timeout, or when the planted file no longer parses. Guards run without your session's variables, so every seat gets the same answer.
