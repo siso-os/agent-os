@@ -69,7 +69,7 @@ Tracked repository inventory below is generated and byte-checked by [`bin/emit-s
 | [Hooks and seats](runtime/hooks/README.md) | `runtime` | Canonical lifecycle and fleet hook kit for Claude Code, Codex, and Antigravity, with atomic seat delivery (`siso-seats`) | `bin/agent-os hooks` |
 | [Session redaction](runtime/sessions/README.md) | `runtime` | Reads saved agent sessions with private text stripped | `bin/agent-os sessions` |
 | [Outcome receipts](runtime/outcomes/README.md) | `runtime` | Append-only outcome receipts and attribution-aware quality summaries | [`runtime/outcomes`](runtime/outcomes) |
-| [Skill packs](runtime/skills) | `runtime` | MIT skill packs plus source-integrity lint and distribution verification ([`index.json`](runtime/skills/index.json)) | [`runtime/skills/verify.py`](runtime/skills/verify.py) |
+| [Skill packs](runtime/skills) | `runtime` | MIT skill packs, each signed with Ed25519 ([`index.json`](runtime/skills/index.json), [public key](runtime/skills/keyring.json)). Sign a changed pack with [`sign.py`](runtime/skills/sign.py) | [`runtime/skills/verify.py`](runtime/skills/verify.py) |
 | [Integrations](runtime/integrations/README.md) | `runtime` | Cross-runtime adapters and workstation glue | [`runtime/integrations`](runtime/integrations) |
 | [Local voice](runtime/voice/README.md) | `runtime` | Local dictation runtime (macOS suite) | [`runtime/voice`](runtime/voice) |
 | [Fleet control plane](fleet/README.md) | `fleet` | File leases ([`leases.py`](fleet/tools/control_plane/leases.py)), host headroom admission ([`siso-room-fast`](fleet/rust/siso-room-fast/README.md)), routing, context diet, code graph, MCP gateway, and CI runner | `bin/agent-os lease` · `bin/agent-os room` · `bin/agent-os route` |
