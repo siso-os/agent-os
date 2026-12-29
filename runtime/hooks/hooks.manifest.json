@@ -143,7 +143,7 @@
       "id": "session-guard",
       "profile": "fleet",
       "file": "hooks/session-guard.mjs",
-      "description": "PreToolUse on Bash: emits one handover hint when a worker chat crosses siso-session-guard context thresholds (100k and 120k tokens). Fails open; silent in helpers."
+      "description": "PreToolUse on Bash: emits one handover hint when a worker chat crosses siso-session-guard context thresholds (280k and 340k tokens). Fails open; silent in helpers."
     },
     {
       "id": "ask-check",

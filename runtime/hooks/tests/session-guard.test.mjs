@@ -27,30 +27,30 @@ function chat(t) {
 
 test('actionable auto-relay directive at each context line, and again after the chat was compacted', (t) => {
   const call = chat(t);
-  assert.deepEqual(LINES, [100_000, 120_000]);
-  assert.equal(DEFAULT_MAX_ITEMS, 500);
-  assert.equal(call(99_000), '');
-  const first = call(101_000);
+  assert.deepEqual(LINES, [280_000, 340_000]);
+  assert.equal(DEFAULT_MAX_ITEMS, 2000);
+  assert.equal(call(279_000), '');
+  const first = call(281_000);
   assert.equal(first.hookEventName, 'PreToolUse');
   assert.equal(first.permissionDecision, undefined);
-  assert.match(first.additionalContext, /AUTO-RELAY HANDOFF.*carries 101k tokens.*At the next natural break.*siso-chain relay-pack --goal/);
+  assert.match(first.additionalContext, /AUTO-RELAY HANDOFF.*carries 281k tokens.*At the next natural break.*siso-chain relay-pack --goal/);
   assert.doesNotMatch(first.additionalContext, /Advice only/);
-  assert.equal(call(110_000), '');
-  const hard = call(125_000);
+  assert.equal(call(310_000), '');
+  const hard = call(345_000);
   assert.match(hard.additionalContext, /AUTO-RELAY REQUIRED.*Finish the step you are on.*siso-chain relay-pack --goal/);
-  assert.equal(call(190_000), '');
+  assert.equal(call(410_000), '');
   assert.equal(call(30_000), '');
-  assert.match(call(100_000).additionalContext, /carries 100k/);
+  assert.match(call(280_000).additionalContext, /carries 280k/);
 });
 
-test('thread-item ceiling (<= 500 items, env configurable) enforces AUTO-RELAY REQUIRED before bloat', (t) => {
+test('thread-item ceiling (<= 2000 items, env configurable) enforces AUTO-RELAY REQUIRED before bloat', (t) => {
   const call = chat(t);
-  // 500 items total is within ceiling
-  assert.equal(call(20_000, { extraLines: 499 }), '');
-  // 501 items breaches default 500-item ceiling even at low token count
-  const breached = call(20_000, { extraLines: 500, env: { SISO_SESSION_GUARD_BIN: '/nonexistent' } });
+  // 2000 items total is within ceiling
+  assert.equal(call(20_000, { thread_items: 2000 }), '');
+  // 2001 items breaches default 2000-item ceiling even at low token count
+  const breached = call(20_000, { thread_items: 2001, env: { SISO_SESSION_GUARD_BIN: '/nonexistent' } });
   assert.equal(breached.hookEventName, 'PreToolUse');
-  assert.match(breached.additionalContext, /AUTO-RELAY REQUIRED.*501 items \(ceiling 500\).*siso-chain relay-pack --goal/);
+  assert.match(breached.additionalContext, /AUTO-RELAY REQUIRED.*2001 items \(ceiling 2000\).*siso-chain relay-pack --goal/);
   // Custom env ceilings work for both item count and token thresholds
   const custom = chat(t);
   assert.equal(custom(45_000, { env: { SISO_SESSION_MAX_TOKENS: '50000', SISO_SESSION_MAX_ITEMS: '10' } }), '');
@@ -62,10 +62,10 @@ test('thread-item ceiling (<= 500 items, env configurable) enforces AUTO-RELAY R
 
 test('silent when switched off, in a helper, and when anything is missing or broken', (t) => {
   const call = chat(t);
-  assert.equal(call(150_000, { env: { SISO_SESSION_GUARD: '0' } }), '');
-  assert.equal(call(150_000, { agent_id: 'a1' }), '');
-  assert.equal(call(150_000, { transcript_path: '/nonexistent' }), '');
-  assert.equal(call(150_000, { env: { SISO_SESSION_GUARD_BIN: '/nonexistent' } }), '');
+  assert.equal(call(360_000, { env: { SISO_SESSION_GUARD: '0' } }), '');
+  assert.equal(call(360_000, { agent_id: 'a1' }), '');
+  assert.equal(call(360_000, { transcript_path: '/nonexistent' }), '');
+  assert.equal(call(360_000, { env: { SISO_SESSION_GUARD_BIN: '/nonexistent' } }), '');
   assert.equal(execFileSync(process.execPath, [HOOK], { input: '{broken', encoding: 'utf8' }), '');
 });
 
