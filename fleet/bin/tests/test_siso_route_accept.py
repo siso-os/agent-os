@@ -17,10 +17,11 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "bin/tests")]
+sys.path[:0] = [str(ROOT.parent), str(ROOT / "tools"), str(ROOT / "bin/tests")]
 from control_plane import route as R  # noqa: E402
 from control_plane.overlay import load_overlay_json  # noqa: E402
 import inproc  # noqa: E402
+from runtime.outcomes import receipt as outcomes  # noqa: E402
 
 CLI = ROOT / "bin" / "siso-route"
 FX = ROOT / "bin" / "tests" / "fixtures" / "route"
@@ -161,6 +162,47 @@ class KnownBadControls(unittest.TestCase):
         r = self.cli("return", route, p, "--repo", repo)
         self.assertIn(r.returncode, (0, 1), r.stderr)
         return json.loads(r.stdout)
+
+    def test_outcome_ledger_on_accept_reject_and_duplicate(self):
+        route = self.route(CHECK)
+        ledger = self.tmp / "outcomes.jsonl"
+        payload = self.tmp / "result.json"
+        seen = self.tmp / "seen"
+        args = [CLI, "return", route, payload, "--seen", seen, "--record"]
+        for code in (1, 0):
+            line = R.receipt_line(T1, False, CHECK, code, 1, S1)
+            payload.write_text(json.dumps(result(PR, acceptance=line, work_id="work", attempt=1)))
+            env = clean_env(SISO_OUTCOMES_LEDGER=str(ledger if code else self.tmp / "unused"))
+            cmd = args if code else [*args, "--outcomes", ledger]
+            run = subprocess.run(cmd, capture_output=True, text=True, env=env)
+            self.assertEqual(run.returncode, code, run.stderr)
+            self.assertEqual(json.loads(run.stdout)["violation"], bool(code))
+            duplicate = subprocess.run(cmd, capture_output=True, text=True, env=env)
+            self.assertEqual(json.loads(duplicate.stdout)["codes"], ["DUPLICATE"])
+        with ledger.open("rb") as stream:
+            rows = list(outcomes.read_ledger(stream).values())
+        self.assertEqual([(row["outcome"], row["detail"]) for row in rows],
+                         [("fail", "CHECK_FAILED"), ("pass", "ACCEPTED")])
+        self.assertTrue(all(row["release_sha"] == S1 for row in rows))
+        self.assertNotIn("thread:", ledger.read_text())
+        self.assertFalse((self.tmp / "unused").exists())
+
+    def test_missing_acceptance_and_invalid_outcome_ledger(self):
+        route = self.route(CHECK)
+        ledger = self.tmp / "outcomes.jsonl"
+        payload = self.tmp / "result.json"
+        payload.write_text(json.dumps(result(PR)))
+        args = ("return", route, payload, "--outcomes", ledger)
+        same = self.cli(*args, "--seen", ledger)
+        self.assertEqual(same.returncode, 2)
+        self.assertIn("separate ledgers", same.stderr)
+        self.assertFalse(ledger.exists())
+        self.assertEqual(self.cli(*args).returncode, 1)
+        row = outcomes.validate(json.loads(ledger.read_text()))
+        self.assertEqual((row["detail"], row["signal_class"]), ("NO_ACCEPTANCE", "binding_defect"))
+        ledger.write_bytes(b"{")
+        self.assertEqual(self.cli(*args).returncode, 2)
+        self.assertEqual(ledger.read_bytes(), b"{")
 
     def test_a_runtime_sync_omission_and_c_stale_receipt(self):
         repo = self.tmp / "os"

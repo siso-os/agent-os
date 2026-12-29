@@ -3,7 +3,7 @@
   "checks": [
     { "name": "frozen-jobs", "cmd": ["python3", "-B", "work/evals/scar_compiler.py", "--verify"] },
     { "name": "proof-mutants", "cmd": ["python3", "-B", "-m", "unittest", "fleet/bin/tests/test_proof_mutants.py"] },
-    { "name": "offline-evals", "cmd": ["python3", "-B", "-m", "unittest", "work/evals/tests/test_score.py", "work/evals/tests/test_scar_compiler.py"] }
+    { "name": "offline-evals", "cmd": ["python3", "-B", "-m", "unittest", "work/evals/tests/test_score.py", "work/evals/tests/test_scar_compiler.py", "work/evals/tests/test_run_ab.py"] }
   ],
   "clocks": {
     "edit": ["frozen-jobs"],

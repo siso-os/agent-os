@@ -33,6 +33,7 @@ return  route one worker return: failures and decisions go to the lead, a clean 
         A result naming a commit needs its ACCEPT line: NO_ACCEPTANCE, STALE_PROOF (another tree), WRONG_CHECK
         and CHECK_FAILED go back to the worker. --repo resolves the returned commit's tree (default: cwd).
         Release only after verifying no effect. --record imports an already confirmed receipt.
+        --outcomes FILE (or SISO_OUTCOMES_LEDGER) records result decisions in a separate outcome ledger.
 gaps    read requirement ledgers (JSONL/JSON/TSV/CSV/Markdown table, or gh:OWNER/REPO@REF:PATH) and print the
         unowned and unproven rows per surface, owner decisions, and a DISPATCH lane plan: each row to the live lane
         that owns it or its surface (owners match lane keys, branches and --alias), the rest in at most --new-lanes
@@ -49,6 +50,7 @@ preflight one launch before it starts: siso-launch-preflight's checks plus two l
 Exit: 0 ok, 1 violation, 2 bad input, 3 model identity unknown (nothing denied; verify before use).
 """
 import argparse
+from datetime import datetime, timezone
 import fcntl
 from importlib.util import find_spec
 import json
@@ -140,20 +142,54 @@ def accept(a):
     return code
 
 
+def record_outcome(path, doc, ret, res):
+    """Record the verification decision, never the worker's text or delivery bookkeeping."""
+    if not path or res["kind"] != "result" or not res["forward"]:
+        return
+    sys.path.insert(0, os.path.dirname(os.path.dirname(BIN)))
+    try:
+        from runtime.outcomes import receipt
+    except ImportError as exc:
+        raise R.RouteError("outcome recording requires runtime/outcomes") from exc
+    finally:
+        sys.path.pop(0)
+    role = next(row for row in doc["roles"] if row["who"] == res["from"])
+    sha = R.acceptance_commit(ret.get("artifact") or role.get("artifact"))
+    if not isinstance(sha, str) or not R.SHA40.fullmatch(sha):
+        # A file-only result has no commit. Attribute the decision to the running gate.
+        rc, sha = git(BIN, "rev-parse", "--verify", "HEAD")
+        if rc:
+            raise R.RouteError("outcome needs an artifact commit or a versioned gate")
+    failed = res["violation"]
+    receipt.record(path, {
+        "schema": receipt.SCHEMA, "receipt_id": uuid.uuid4().hex,
+        "timestamp": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "pillar": "agent-os", "target_id": "route-return/" + res["role"], "release_sha": sha,
+        "signal_class": "quality" if not failed or "CHECK_FAILED" in res["codes"] else "binding_defect",
+        "cause_id": res["status_hash"] if failed else None, "attribution_granularity": 1,
+        "outcome": "fail" if failed else "pass", "detail": ",".join(res["codes"]) or "ACCEPTED",
+    })
+
+
 def route_return(a):
     doc, ret, snapshots = load(a.route), load(a.ret), rooms(a.room)
     trees = tree_resolver(a.repo)
     writing = a.record or a.claim or a.confirm is not None or a.release is not None
-    if not a.seen:
-        if writing:
-            raise R.RouteError("a claim or receipt needs --seen LEDGER")
-        return R.check_return(doc, ret, (), snapshots, trees)
-    if not isinstance(ret, dict) or not isinstance(ret.get("work_id"), str) or not ret["work_id"].strip():
-        raise R.RouteError("ledger use requires an explicit work_id")
-    if type(ret.get("attempt")) is not int or ret["attempt"] < 1:
-        raise R.RouteError("ledger use requires a positive integer attempt")
-    if not writing and not os.path.exists(a.seen):
-        return R.check_return(doc, ret, (), snapshots, trees)
+    if writing and not a.seen:
+        raise R.RouteError("a claim or receipt needs --seen LEDGER")
+    if a.seen:
+        if a.outcomes and (os.path.realpath(a.outcomes) == os.path.realpath(a.seen) or
+                           (os.path.exists(a.outcomes) and os.path.exists(a.seen)
+                            and os.path.samefile(a.outcomes, a.seen))):
+            raise R.RouteError("--outcomes and --seen need separate ledgers")
+        if not isinstance(ret, dict) or not isinstance(ret.get("work_id"), str) or not ret["work_id"].strip():
+            raise R.RouteError("ledger use requires an explicit work_id")
+        if type(ret.get("attempt")) is not int or ret["attempt"] < 1:
+            raise R.RouteError("ledger use requires a positive integer attempt")
+    if not a.seen or (not writing and not os.path.exists(a.seen)):
+        res = R.check_return(doc, ret, (), snapshots, trees)
+        record_outcome(a.outcomes, doc, ret, res)
+        return res
     # A durable pending claim is evidence to reconcile, never authority to replay on timeout.
     with open(a.seen, "a+" if writing else "r", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX if writing else fcntl.LOCK_SH)
@@ -191,6 +227,7 @@ def route_return(a):
             entry = f"claim {res['claim_id']} {code}"
         elif a.record and code not in seen:
             entry = code
+        record_outcome(a.outcomes, doc, ret, res)
         if entry:
             f.write(entry + "\n")
             f.flush()
@@ -247,6 +284,7 @@ def main(argv=None):
     r.add_argument("ret", metavar="RETURN")
     r.add_argument("--repo", default=".")
     r.add_argument("--seen")
+    r.add_argument("--outcomes", default=os.environ.get("SISO_OUTCOMES_LEDGER"), metavar="FILE")
     delivery = r.add_mutually_exclusive_group()
     delivery.add_argument("--record", action="store_true", help="import a receipt for a known completed effect")
     delivery.add_argument("--claim", action="store_true")

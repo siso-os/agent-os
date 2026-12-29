@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Show local fleet pins against declared releases. No network or remote execution."""
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+
+COMPONENTS = ("bedrock", "agent-os", "agency-os")
+VERSION = re.compile(r"(?:hooks-)?v?((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))")
+WORKFLOW = re.compile(
+    r"""^\s*(?:-\s*)?uses:\s*['"]?siso-os/(?:siso-ecosystem|bedrock)/[^@\s]+@([^\s'"]+)"""
+)
+REF = re.compile(r"""^\s*ref:\s*['"]?([^\s'"]+)""")
+SHA = re.compile(r"[a-f0-9]{40}")
+
+
+def version(value):
+    match = VERSION.fullmatch(value) if isinstance(value, str) else None
+    return "v" + match[1] if match else None
+
+
+def workflow_pins(text):
+    """Only follow ref within a Bedrock call. Keep SHAs to detect stale tag comments."""
+    indent = None
+    for line in text.splitlines():
+        code, _, comment = line.partition("#")
+        if not code.strip():
+            continue
+        depth = len(code) - len(code.lstrip())
+        if indent is not None and depth <= indent:
+            indent = None
+        match = WORKFLOW.match(code)
+        if match:
+            indent = depth
+        elif indent is not None:
+            match = REF.match(code)
+        if match:
+            ref = match[1]
+            if version(ref):
+                yield version(ref), None
+            elif SHA.fullmatch(ref):
+                yield version(comment.strip().split(" ")[0]), ref
+
+
+def inspect(root, releases):
+    tags = {key: set() for key in COMPONENTS}
+    commits = {key: set() for key in COMPONENTS}
+    for path in ("basics.yml", ".github/workflows/basics.yml", ".github/workflows/ci.yml"):
+        file = root / path
+        if file.is_file():
+            for tag, sha in workflow_pins(file.read_text(encoding="utf-8")):
+                if tag:
+                    tags["bedrock"].add(tag)
+                if sha:
+                    commits["bedrock"].add(sha)
+
+    def add(key, value):
+        if isinstance(value, dict):
+            for field in ("version", "tag", "ref", "sha", "pinned_sha"):
+                add(key, value.get(field))
+        elif version(value):
+            tags[key].add(version(value))
+        elif isinstance(value, str) and SHA.fullmatch(value):
+            commits[key].add(value)
+
+    for path, default in (
+        ("bedrock-ci.json", "bedrock"), ("ecosystem.lock.json", "bedrock"),
+        (".siso/ecosystem.lock.json", "bedrock"), ("kit/agent-os.lock", "agent-os"),
+        ("package.json", "agency-os"), ("RELEASE.json", "agency-os"),
+    ):
+        file = root / path
+        if not file.is_file():
+            continue
+        try:
+            data = json.loads(file.read_text(encoding="utf-8"))
+        except ValueError:
+            continue
+        if not isinstance(data, dict):
+            continue
+        name = str(data.get("name", root.name)).split("/")[-1]
+        if default == "agency-os" and name in COMPONENTS:
+            default = name
+        add(default, data)
+        for key in COMPONENTS:
+            add(key, data.get(key))
+        add("bedrock", data.get("kit"))
+        add("bedrock", data.get("bedrockVersion"))
+        if path.endswith("ecosystem.lock.json") and isinstance(data.get("repos"), list):
+            for repo in data["repos"]:
+                if isinstance(repo, dict) and repo.get("id") in COMPONENTS:
+                    add(repo["id"], repo)
+        if path == "package.json":
+            for group in ("dependencies", "devDependencies"):
+                deps = data.get(group)
+                if isinstance(deps, dict):
+                    for key in COMPONENTS:
+                        add(key, deps.get("@siso-os/" + key))
+    for key in COMPONENTS:
+        for sha in commits[key]:
+            if sha in releases:
+                tags[key].add(version(releases[sha]))
+    return tags, commits
+
+
+def compare(pins, latest, history, conflict):
+    if conflict or len(pins) > 1:
+        return "drift", None, None
+    if not pins or not latest:
+        return "unknown", None, None
+    current = next(iter(pins))
+    if current == latest:
+        return "current", 0, None
+    if history and current in history:
+        lag, unit = history.index(current), "release"
+    else:
+        old, new = (tuple(map(int, tag[1:].split("."))) for tag in (current, latest))
+        if old > new:
+            return "drift", None, None
+        index = next(i for i in range(3) if new[i] != old[i])
+        lag, unit = new[index] - old[index], ("major", "minor", "patch")[index]
+    return f"{lag} behind", lag, unit
+
+
+def report(args):
+    if args.manifest:
+        doc = json.loads(args.manifest.read_text(encoding="utf-8"))
+        if not isinstance(doc, dict):
+            raise ValueError("manifest must be an object")
+        base, targets = args.manifest.parent, doc.get("targets")
+    else:
+        doc, base = {}, Path(".")
+        targets = [{"name": path.resolve().name, "path": str(path)} for path in args.repos]
+    latest, history = doc.get("latest", {}), doc.get("history", {})
+    if not isinstance(latest, dict) or not isinstance(history, dict):
+        raise ValueError("latest and history must be objects")
+    releases = doc.get("releases", {})
+    if not isinstance(releases, dict) or any(not SHA.fullmatch(sha) or not version(tag)
+                                             for sha, tag in releases.items()):
+        raise ValueError("releases must map full commit IDs to tags")
+    for arg in args.latest:
+        key, _, tag = arg.partition("=")
+        latest[key] = tag
+    for key, value in latest.items():
+        if key not in COMPONENTS or not version(value):
+            raise ValueError("expected COMPONENT=vMAJOR.MINOR.PATCH")
+        latest[key] = version(value)
+    for key, values in history.items():
+        if key not in latest or not isinstance(values, list) or not values:
+            raise ValueError("history needs a latest tag and a nonempty list")
+        tags = [version(tag) for tag in values]
+        if None in tags or tags[0] != latest[key] or len(tags) != len(set(tags)):
+            raise ValueError("history must contain distinct tags starting with latest")
+        history[key] = tags
+    if not isinstance(targets, list) or not targets:
+        raise ValueError("expected nonempty targets")
+    rows = []
+    for target in targets:
+        if not isinstance(target, dict) or not all(isinstance(target.get(k), str) and target[k].strip()
+                                                   for k in ("name", "path")):
+            raise ValueError("each target needs a name and path")
+        pins, commits = inspect(base / target["path"], releases)
+        for key in COMPONENTS:
+            conflict = len(commits[key]) > 1
+            status, lag, unit = compare(pins[key], latest.get(key), history.get(key), conflict)
+            rows.append({"target": target["name"], "component": key, "pins": sorted(pins[key]),
+                         "commits": sorted(commits[key]), "latest": latest.get(key),
+                         "status": status, "lag": lag, "unit": unit})
+    return rows
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--manifest", type=Path)
+    source.add_argument("--repos", type=Path, nargs="+")
+    parser.add_argument("--latest", action="append", default=[], metavar="COMPONENT=TAG")
+    parser.add_argument("--json", action="store_true")
+    parser.add_argument("--fail-behind", action="store_true")
+    args = parser.parse_args()
+    try:
+        rows = report(args)
+    except (OSError, ValueError) as exc:
+        parser.error(str(exc))
+    if args.json:
+        print(json.dumps(rows, sort_keys=True))
+    else:
+        print(f"{'TARGET':18} {'COMPONENT':10} {'PIN':20} {'LATEST':12} STATUS")
+        for row in rows:
+            pins = ",".join(row["pins"]) or ",".join(sha[:8] for sha in row["commits"]) or "-"
+            suffix = f' ({row["unit"]})' if row["unit"] else ""
+            print(f'{row["target"]:18} {row["component"]:10} {pins:20} {row["latest"] or "-":12} '
+                  f'{row["status"]}{suffix}')
+    return int(args.fail_behind and any(row["lag"] or row["status"] == "drift" for row in rows))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

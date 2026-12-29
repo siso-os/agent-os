@@ -11,6 +11,7 @@ who may edit which files, which agent gets which job, what each agent sees, and 
 | Leases | `bin/siso-lease-plane` | Reserves files before an agent edits them, so two agents never change the same file at once. |
 | [Fleet Raid](../runtime/skills/fleet-raid/SKILL.md) | `../bin/agent-os fleet-raid` | Index a checkout, validate scout reports and flag conflicting edits before dispatch. |
 | Routing | `bin/siso-route` | Checks who a job goes to before it starts, and what came back before it is accepted. |
+| Versions | `bin/siso-versions` | Compare local machine and app snapshots with expected releases. |
 | Code graph | `bin/siso-codegraph`, `tools/codegraph/` | Finds symbols, callers, near-duplicates and the tests a change can break, across repos. Also an MCP server: `bin/siso-codegraph-mcp`. |
 | Hooks | `../runtime/hooks/` (`fleet` profile) | Canonical Node hooks installed from `runtime/hooks/hooks.manifest.json`, holding merges until checks pass and enforcing fleet walls. |
 | Seats | [`siso-seats`](../runtime/hooks/bin/siso-seats) | Installs, updates and rolls back an agent's settings and hooks as one folder. |
@@ -44,6 +45,32 @@ The scoreboard runs commands from [measured.jsonl](leverage/measured.jsonl) agai
 `SISO_SCOREBOARD_RUNS` to choose the output file. The supplied benchmark counts defined proof mutations.
 The Bedrock PR check tests that each edit applies exactly once. Checking that the prover rejects each edit
 requires Bedrock's `packages/formal/prove-core.sh` on Linux x86-64.
+
+## Versions and return receipts
+
+Run `bin/siso-versions --repos .. --latest bedrock=v3.42.0` or
+`bin/siso-versions --manifest fleet.json --json --fail-behind`. Paths are relative to the manifest.
+
+```json
+{
+  "targets": [{"name": "example", "path": "snapshots/app"}],
+  "latest": {"bedrock": "v3.42.0", "agent-os": "hooks-v0.6.0", "agency-os": "v1.2.0"},
+  "history": {"bedrock": ["v3.42.0", "v3.41.1", "v3.41.0"]}
+}
+```
+
+The scanner reads Bedrock workflow calls and refs in `basics.yml` and `.github/workflows/{basics,ci}.yml`,
+`bedrock-ci.json`, root or `.siso/` ecosystem locks, `kit/agent-os.lock`, `package.json` and `RELEASE.json`.
+App versions default to Agency OS unless the package or directory names another component.
+Use stable tags and optionally map full commit IDs to tags in a `releases` object. For exact release counts
+provide a newest-first `history`. Otherwise lag is the difference at the first unequal major, minor or patch
+component. Missing versions or baselines show as unknown. Conflicting pins and versions ahead of the target
+show as drift. `--fail-behind` exits 1 for lag or drift and 0 for current or unknown alone.
+
+Use `bin/siso-route return route.json result.json --outcomes ledger.jsonl` or set `SISO_OUTCOMES_LEDGER`
+to a separate path outside the checkout. [Outcome receipts](../runtime/outcomes/README.md) record the result
+decision by role and artifact commit (gate commit for files without a commit). Failed checks count as quality
+failures. Other rejections are binding defects. Duplicate delivery and confirmation steps add no observations.
 
 ## Your own settings
 
