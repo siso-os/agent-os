@@ -1,15 +1,95 @@
-#!/usr/bin/env python3
-"""ci-suite <test file>: `unittest discover -p <file>`, but it only ever looks at the files it needs, so ci-run can reuse its pass."""
 import sys
 sys.path.pop(0)   # this file's folder
 import os, unittest
 from importlib import machinery as m, util
+
+def zygote(door):
+    """`ci-suite --zygote FD`: load what most suites import once, then fork a child per suite. Returns only in such a child, set up as
+    `python3 ci-suite FILE` would have found itself. It never starts a thread, so no lock can be held across a fork. ci-run is at the other end."""
+    import argparse, collections, concurrent.futures, contextlib, dataclasses, datetime, hashlib, io, pathlib, re, shutil  # noqa: F401
+    import sqlite3, subprocess, tempfile, textwrap, threading, typing, unittest.mock, urllib.parse, urllib.request  # noqa: F401
+    import gc, json, selectors, signal, socket, time
+    door, (wake, woken), running = socket.socket(fileno=door), os.pipe(), {}
+    for fd in (wake, woken):
+        os.set_blocking(fd, False)
+    sigint, _ = signal.signal(signal.SIGINT, signal.SIG_IGN), signal.signal(signal.SIGCHLD, lambda *_: None)   # Ctrl-C ends the suites; ci-run ends this
+    signal.set_wakeup_fd(woken)
+    todo = selectors.DefaultSelector()
+    todo.register(door, selectors.EVENT_READ)
+    todo.register(wake, selectors.EVENT_READ)
+    gc.collect()
+    gc.freeze()   # a collection in a child would touch, and so copy, every page
+    while True:
+        for key, _ in todo.select():
+            if key.fileobj is not door:
+                os.read(wake, 4096)
+                while running:
+                    pid, status = os.waitpid(-1, os.WNOHANG)
+                    if not pid:
+                        break
+                    with contextlib.suppress(OSError), running.pop(pid) as reply:
+                        reply.sendall(b"%d\n" % os.waitstatus_to_exitcode(status))
+                continue
+            word, fds, _, _ = socket.recv_fds(door, 1, 2)
+            if not word:
+                os._exit(0)   # ci-run is done, or gone
+            out, reply = fds[0], socket.socket(fileno=fds[1])
+            try:
+                with reply.makefile("rb") as asked:
+                    ask = json.loads(asked.read())
+                pid = os.fork()
+            except (OSError, ValueError):   # no answer: ci-run starts this one itself
+                os.close(out)
+                reply.close()
+                continue
+            if pid:
+                os.close(out)
+                running[pid] = reply
+                with contextlib.suppress(OSError):
+                    reply.sendall(b"%d\n" % pid)
+                continue
+            signal.set_wakeup_fd(-1)
+            signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+            signal.signal(signal.SIGINT, sigint)
+            for ours in (todo, door, reply, *running.values()):   # closed as objects, or a later clean-up closes a number the suite has by then
+                ours.close()
+            os.dup2(out, 1)
+            os.dup2(out, 2)
+            os.closerange(3, os.sysconf("SC_OPEN_MAX"))
+            os.environ.clear()
+            os.environ.update(ask["env"])
+            time.tzset()
+            os.chdir(ask["cwd"])
+            sys.argv = ask["argv"]
+            for name, fd in (("stdout", 1), ("stderr", 2)):
+                was = getattr(sys, name)
+                now = open(fd, "w", encoding=was.encoding, errors=was.errors, closefd=False)
+                now.reconfigure(line_buffering=fd == 2, write_through=bool(os.environ.get("PYTHONUNBUFFERED")))
+                setattr(sys, name, now)
+                setattr(sys, "__%s__" % name, now)
+            return True
+
+def leave(code):
+    """End a forked child as Python ends: wait for threads, run atexit, flush. Then go at once, without taking apart what the zygote loaded."""
+    import atexit, threading
+    if code is not None and not isinstance(code, int):
+        print(code, file=sys.stderr)
+        code = 1
+    threading._shutdown()
+    atexit._run_exitfuncs()
+    try:
+        sys.stdout.flush()
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        code = 120
+    os._exit((code or 0) & 0xFF)
 
 class ByName(m.FileFinder):
     """Python lists a whole folder to find one module there, so any new file would count as a change. Ask for the names instead."""
     def _fill_cache(self):
         self._path_cache = self._relaxed_path_cache = type("Every", (), {"__contains__": lambda *_: True})()
 
+forked = sys.argv[1] == "--zygote" and zygote(int(sys.argv[2]))
 sys.path_hooks.insert(0, ByName.path_hook((m.ExtensionFileLoader, m.EXTENSION_SUFFIXES), (m.SourceFileLoader, m.SOURCE_SUFFIXES), (m.SourcelessFileLoader, m.BYTECODE_SUFFIXES)))
 path = os.path.abspath(sys.argv[1])
 folder, file = os.path.split(path)
@@ -20,4 +100,9 @@ try:
     spec.loader.exec_module(module)
 except BaseException:   # unittest has its own words for a file that won't load or skips itself
     os.execv(sys.executable, [sys.executable, "-m", "unittest", "discover", "-s", folder, "-p", file])
-unittest.main(module=module, argv=["ci-suite"])
+try:
+    unittest.main(module=module, argv=["ci-suite"])
+except SystemExit as end:
+    if not forked:
+        raise
+    leave(end.code)
