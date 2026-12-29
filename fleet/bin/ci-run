@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """ci-run: run every portable test suite in this repo with inventory/known-red gating; reuse a pass while nothing it read has changed."""
-import argparse, functools, hashlib, json, os, platform, posixpath, re, resource, shlex, shutil, signal, subprocess, sys, tempfile, threading, time
+import argparse, functools, hashlib, json, os, platform, posixpath, re, resource, shlex, shutil, signal, socket, subprocess, sys, tempfile, threading, time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from pathlib import Path
@@ -55,7 +55,7 @@ _live, _live_lock, _stopping = set(), threading.Lock(), threading.Event()
 class Job(SimpleNamespace):
     def __init__(self, key, header, cmd, fail_msg=None, suite=None, known_red=None, path=None, env=None):
         super().__init__(key=key, header=header, cmd=cmd, fail_msg=fail_msg, suite=suite, known_red=known_red,
-                         path=path, env=env, ok=None, output="", seconds=0.0, previous=None, cached=False, cache_key=None, red=None, tracer=None, saw={}, why="")
+                         path=path, env=env, ok=None, output="", seconds=0.0, previous=None, cached=False, cache_key=None, red=None, tracer=None, zygote=None, saw={}, why="")
 
 def load_inventory(root: Path) -> dict:
     """The public list plus, in a checkout that has the private overlay, the overlay's own. One test is never in both."""
@@ -359,6 +359,72 @@ def child_env(job: Job, tmpdir: str) -> dict:
             env.setdefault("SISO_MODEL_GUARD_PYTHON", str(python))
     return env
 
+# --- start a Python suite as a fork of one warm Python (`ci-suite --zygote`), not as a new one that loads the same modules again.
+# A suite whose reads are followed for --cache-dir still starts afresh: the tracer has to be there from its first step.
+FRESH = {}   # suite: why it must have a Python of its own
+
+def can_fork(job: Job) -> bool:
+    return job.cmd[:2] == ["python3", SUITE] and not job.tracer and not job.env and job.key not in FRESH
+
+class Zygote:
+    def __init__(self, root: Path):
+        self.door, theirs = socket.socketpair()
+        self.lock = threading.Lock()
+        with theirs:
+            self.proc = subprocess.Popen(["python3", SUITE, "--zygote", str(theirs.fileno())], cwd=str(root), pass_fds=[theirs.fileno()],
+                                         env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"})
+
+    def close(self) -> None:   # waited for, so that its suites' processor time is counted
+        self.door.close()
+        self.proc.wait()
+
+class Forked:
+    """The part of Popen that run_job uses, for a suite the zygote forked. OSError when it could not."""
+    def __init__(self, zygote: Zygote, cmd: list[str], cwd: str, env: dict):
+        self.returncode, (self.line, theirs), (out, into) = None, socket.socketpair(), os.pipe()
+        self.stdout, self.said = open(out, "rb"), self.line.makefile("rb")
+        try:
+            try:
+                with theirs, zygote.lock:
+                    socket.send_fds(zygote.door, [b"+"], [into, theirs.fileno()])
+            finally:
+                os.close(into)
+            self.line.sendall(json.dumps({"argv": cmd[1:], "cwd": cwd, "env": env}).encode())
+            self.line.shutdown(socket.SHUT_WR)
+            pid = self.said.readline()
+            if not pid:
+                raise OSError("the zygote did not fork")
+            self.pid = int(pid)
+        except BaseException:
+            self.close()
+            raise
+
+    def close(self) -> None:
+        for f in (self.stdout, self.said, self.line):
+            f.close()
+
+    def wait(self) -> int:
+        if self.returncode is None:
+            self.returncode = int(self.said.readline() or -signal.SIGKILL)   # no word: the zygote is gone, and nobody knows how the suite ended
+        return self.returncode
+
+    def terminate(self) -> None:
+        if self.returncode is None:
+            os.kill(self.pid, signal.SIGTERM)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.wait()
+        self.close()
+
+def start(job: Job, cmd: list[str], cwd: str, env: dict):
+    if job.zygote:
+        with suppress(OSError):
+            return Forked(job.zygote, cmd, cwd, env)
+    return subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
 def run_job(job: Job, root: Path, tmp_parent: str, stream=None) -> Job:
     t0, buf = time.monotonic(), []
     try:
@@ -368,7 +434,7 @@ def run_job(job: Job, root: Path, tmp_parent: str, stream=None) -> Job:
              tempfile.NamedTemporaryFile(prefix="ci-trace-", dir=tmp_parent) as trace:
             env = child_env(job, tmpdir)
             cmd = [job.tracer, trace.name, *job.cmd] if job.tracer else job.cmd
-            with subprocess.Popen(cmd, cwd=str(root), env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as p:
+            with start(job, cmd, str(root), env) as p:
                 with _live_lock:
                     _live.add(p)
                 late = threading.Timer(SUITE_LIMIT, stop_tree, [p.pid])
@@ -421,6 +487,7 @@ def main(argv=None, out=None) -> int:
     ap.add_argument("--timings", type=Path, help="shared JSON map of job keys to seconds for --shard")
     ap.add_argument("--cache-dir", help="keep passes here and reuse each while nothing its suite read has changed")
     ap.add_argument("--fresh", action="store_true", help="run every suite, but still record what each one reads")
+    ap.add_argument("--no-zygote", action="store_true", help="give every suite a new Python (also SISO_PY_ZYGOTE=0)")
     ap.add_argument("--inventory", action="store_true", help="print test inventory and verdict only")
     ap.add_argument("--root", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
@@ -510,7 +577,14 @@ def main(argv=None, out=None) -> int:
         if not j.ok and j.fail_msg:
             emit(j.fail_msg + "\n")
     todo = start_order([j for j in jobs if not j.cached and j.cmd is not None])
-    t0 = time.monotonic()
+    t0, zygote = time.monotonic(), None
+    forks = [j for j in todo if can_fork(j)]
+    # Not on a Mac: its system libraries, once loaded, do not survive a fork.
+    if len(forks) > 1 and not a.no_zygote and os.getenv("SISO_PY_ZYGOTE") != "0" and hasattr(os, "fork") and sys.platform != "darwin":
+        with suppress(OSError):
+            zygote = Zygote(root)
+        for j in forks:
+            j.zygote = zygote
     try:
         if jobs_n == 1 and not any(j.previous is not None for j in todo):
             for j in jobs:
@@ -537,6 +611,9 @@ def main(argv=None, out=None) -> int:
         kill_all()
         emit("\nci-run: interrupted\n")
         return 130
+    finally:
+        if zygote:
+            zygote.close()
     reds = [j for j in jobs if j.known_red is not None]
     for j in reds:
         judge_known_red(j)
