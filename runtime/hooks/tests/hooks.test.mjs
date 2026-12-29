@@ -288,7 +288,7 @@ test('safety guard denies bare builds in Codex tools and whole-disk scans anywhe
     assert.equal(result.status, 0, command);
     const decision = JSON.parse(result.stdout).hookSpecificOutput;
     assert.equal(decision.permissionDecision, 'deny', command);
-    assert.match(decision.permissionDecisionReason, /^Run it as: heavy -- |^Scope the search to a directory$/, command);
+    assert.match(decision.permissionDecisionReason, /^Run it as: heavy -- |^SISO safety guard: unanchored root-filesystem crawl blocked/, command);
   }
 });
 
