@@ -12,7 +12,7 @@ been idle for EXPIRE_HOURS (zero disables expiry). Reads of directory entries ca
 
   laptop-cap-park            say what would move
   laptop-cap-park --go       move it (agent-tmp-age.service, every 15 min)
-Settings (env): LAPTOP_CAP_PARK_FROM=/tmp, _TO=~/.cache/tmp-parked, _MIN_MB=5, _IDLE_MIN=20, _EXPIRE_HOURS=24
+Settings (env): LAPTOP_CAP_PARK_FROM=/tmp, _TO=~/.cache/tmp-parked, _MIN_MB=5, _IDLE_MIN=20, _EXPIRE_HOURS=24, _MAX_MB=1536
 """
 import filecmp, os, shutil, subprocess, sys, time
 
@@ -22,6 +22,7 @@ TO = os.path.expanduser(env("TO", "~/.cache/tmp-parked"))
 MIN = float(env("MIN_MB", "5")) * 1e6
 IDLE = float(env("IDLE_MIN", "20")) * 60
 EXPIRE = float(env("EXPIRE_HOURS", "24")) * 3600
+MAX_BYTES = float(env("MAX_MB", "1536")) * 1e6
 
 
 def used():
@@ -66,8 +67,28 @@ def same(a, b):
                                          if not os.path.islink(os.path.join(a, s)))
 
 
+def _chmod_writable(path):
+    """Ensure owned read-only dirs beneath `path` are writable so shutil.rmtree cannot choke on 0o555 trees."""
+    uid = os.getuid()
+    for root, dirs, _files in os.walk(path, topdown=True, followlinks=False):
+        for p in (root, *(os.path.join(root, d) for d in dirs)):
+            try:
+                st = os.lstat(p)
+                if st.st_uid == uid and not os.path.islink(p) and (st.st_mode & 0o700) != 0o700:
+                    os.chmod(p, st.st_mode | 0o700)
+            except OSError:
+                pass
+
+
 def drop(path):
-    shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.unlink(path)
+    if os.path.isdir(path) and not os.path.islink(path):
+        try:
+            shutil.rmtree(path)
+        except PermissionError:
+            _chmod_writable(path)
+            shutil.rmtree(path)
+    else:
+        os.unlink(path)
 
 
 def park(name):
@@ -110,30 +131,70 @@ def main(go):
     if go and moved:
         busy = used()
     now = time.time()
+    remaining = []
+    total_bytes = 0
     for e in list(os.scandir(TO)):
         link = os.path.join(FROM, e.name)
-        if e.name in busy: continue
+        is_busy = e.name in busy
         linked = os.path.islink(link) and os.readlink(link) == e.path
         expired = False
-        if linked and EXPIRE > 0:
+        activity = None
+        if not is_busy and linked and EXPIRE > 0:
             try:
                 link_mtime = os.lstat(link).st_mtime
                 copy_mtime = newest_mtime(e.path)
-                expired = (now - max(link_mtime, copy_mtime)) >= EXPIRE
+                activity = max(link_mtime, copy_mtime)
+                expired = (now - activity) >= EXPIRE
             except OSError:
                 expired = False
-        if linked and not expired: continue
-        reason = f"idle >={EXPIRE / 3600:g}h" if expired else "its link is gone"
-        if not go: print(f"would remove {e.path}, {reason}")
-        else:
-            if expired:
+        if not is_busy and (not linked or expired):
+            reason = f"idle >={EXPIRE / 3600:g}h" if expired else "its link is gone"
+            if not go: print(f"would remove {e.path}, {reason}")
+            else:
+                if expired:
+                    try:
+                        if os.readlink(link) != e.path: continue
+                        os.unlink(link)
+                    except OSError:
+                        continue
                 try:
-                    if os.readlink(link) != e.path: continue
-                    os.unlink(link)
+                    drop(e.path)
+                except OSError as error:
+                    print(f"left {e.path}: {error}")
+                    continue
+            gone += 1
+            continue
+        if MAX_BYTES > 0:
+            try:
+                sz, _ = look(e.path)
+                if activity is None:
+                    copy_mtime = newest_mtime(e.path)
+                    activity = max(os.lstat(link).st_mtime, copy_mtime) if linked else copy_mtime
+            except OSError:
+                continue
+            total_bytes += sz
+            if not is_busy:
+                remaining.append((activity, e.name, e.path, link, linked, sz))
+    if MAX_BYTES > 0 and total_bytes > MAX_BYTES and remaining:
+        remaining.sort(key=lambda row: (row[0], row[1]))
+        live_busy = used() if go else busy
+        for _activity, name, path, link, linked, sz in remaining:
+            if total_bytes <= MAX_BYTES: break
+            if name in live_busy: continue
+            if not go: print(f"would remove {path}, over {MAX_BYTES / 1e6:.0f} MB cap")
+            else:
+                if linked:
+                    try:
+                        if os.readlink(link) != path: continue
+                        os.unlink(link)
+                    except OSError:
+                        continue
+                try:
+                    drop(path)
                 except OSError:
                     continue
-            drop(e.path)
-        gone += 1
+            total_bytes -= sz
+            gone += 1
     print(f"laptop-cap-park: {moved / 1e6:.0f} MB from memory to disk, {gone} copies expired/unlinked{'' if go else ' (nothing done)'}")
 
 
