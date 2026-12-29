@@ -185,7 +185,7 @@ class AgentOs(unittest.TestCase):
         self.assertEqual(status.returncode, 0, status.stderr)
         self.assertIn('PENDING (0/40 run yet)', status.stdout)
 
-        facts = subprocess.run([str(BIN / 'agent-os'), 'facts', '--check'], capture_output=True, text=True)
+        facts = subprocess.run([str(BIN / 'agent-os'), 'facts', '--check-tree'], capture_output=True, text=True)
         self.assertEqual(facts.returncode, 0, facts.stderr)
         self.assertIn('site-facts: OK', facts.stdout)
 

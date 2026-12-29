@@ -12,7 +12,7 @@ Agent OS runs coding agents. It never goes on a client's production box ([ADR-00
 - **The 120,000-token cap is for `worker` sessions.** A session a person talks in is measured and never told to stop (`work/lander/lander/budget.py`).
 - **No claim without a measurement.** "Beats stock" stays UNPROVEN until `work/evals/score.py` says otherwise on the frozen jobs.
 
-Read `bin/siso map --json` for inventory and `bin/siso inspect --ref HEAD --json` for committed evidence. Stage new inputs, edit policy in `docs/agents.in.md`, then run `python3 -B bin/emit-site-facts.py` and commit all generated changes together.
+Read `bin/siso map --json` for inventory and `bin/siso inspect --ref HEAD --json` for committed evidence. Stage new inputs, edit policy in `docs/agents.in.md`, then run `python3 -B bin/emit-site-facts.py` and commit all generated changes together. Other changes leave the generated files alone: `--check-tree` lets their counts and digests lag, and `release/*` refreshes them for the strict `--check`.
 
 <!-- BEGIN generated inventory -->
 **Tracked inventory** · 13 modules · 25 hooks · 9 skill packs · 310 test files · 40 frozen eval jobs
