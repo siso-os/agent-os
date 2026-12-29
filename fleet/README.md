@@ -34,6 +34,7 @@ bin/laptop-cap-park                # preview moves and expiry
 bin/ci-run --inventory     # every test file, and whether something runs it
 bin/ci-run                 # run the suites
 bin/ci-run --shard 1/2 --cache-dir ../.ci-passes  # run 2/2 on a second worker
+bin/ci-run --no-zygote         # a new Python for every suite, not a fork of one warm Python (also SISO_PY_ZYGOTE=0)
 bin/siso-lease-plane --db /tmp/leases.db claim --owner me --repo org/app --paths src/login.py
 bin/siso-lease-plane --db /tmp/leases.db list
 cargo test --manifest-path rust/siso-room-fast/Cargo.toml

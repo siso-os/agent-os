@@ -207,6 +207,82 @@ class HeldConsumers(unittest.TestCase):
         for method in (world.pull, world.replace, world.deliver, world.modules, world.parts, world.push, world.land, run):
             method.assert_not_called()
 
+    def test_a_repo_put_on_hold_after_it_stopped_a_release_lets_the_others_go_on(self):
+        rows = lambda: {'repos': {'test/a': {'step': 'held', 'why': 'no lock'}, 'test/b': {'step': 'held', 'why': 'no lock'}, 'test/c': {'step': 'todo', 'why': '', 'at': {}}},
+                        'tag': 'v3.42.1', 'stopped': 'v3.42.1 stopped: test/a: no lock; test/b: no lock'}
+        conf = lambda *held: {'repos': [{'repo': r, 'required': ['x'], **({'hold': 'on purpose'} if r in held else {})} for r in ('test/a', 'test/b', 'test/c')]}
+        for held, goes in (((), []), (('test/a', 'test/b'), ['test/c']), (('test/a',), ['test/c'])):
+            state = rows()
+            kr.let_go(mock.Mock(), conf(*held), state, [])
+            self.assertEqual([r['repo'] for r, row in kr.turns(conf(*held), state) if row['step'] == 'todo'], goes, held)
+            self.assertEqual(bool(state['stopped']), not held)
+        state = rows()
+        state['repos']['test/a'] = {'step': 'landed', 'merge': 'm', 'why': ''}
+        kr.let_go(mock.Mock(), conf('test/a'), state, [])
+        self.assertIn('test/a', state['repos'], 'one whose upgrade is on main is still watched')
+
+
+class SharedWorkflows(unittest.TestCase):
+    """A repo that only calls the engine's workflows, with real git on both sides."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.world, self.where = kr.World('e/e'), Path(tmp.name) / 'repo'
+        self.world.engine = Path(tmp.name) / 'engine'
+        for d in (self.world.engine, self.where):
+            (d / '.github/workflows').mkdir(parents=True)
+            self.git(d, 'init', '-q')
+        self.shas = []
+        for tag in ('v3.2.2', 'v3.2.3', 'v3.2.4'):
+            self.git(self.world.engine, 'commit', '-q', '--allow-empty', '-m', tag)
+            self.git(self.world.engine, 'tag', tag)
+            self.shas.append(self.git(self.world.engine, 'rev-parse', 'HEAD').strip())
+
+    def git(self, d, *args):
+        return kr.run('git', '-c', 'user.name=t', '-c', 'user.email=t@localhost.invalid', '-c', 'commit.gpgsign=false', *args, cwd=d)
+
+    def test_repin_updates_sibling_with_ref_under_rewritten_workflow_call_only(self):
+        old, release, ahead = self.shas
+        yml = (
+            "jobs:\n"
+            f"  wiring:\n"
+            f"    uses: e/e/.github/workflows/ci-fast.yml@{old} # v3.2.2\n"
+            "    with:\n"
+            "      runs-on: ubuntu-24.04\n"
+            f"      ref: {old} # v3.2.2\n"
+            f"  other:\n"
+            f"    uses: someone/else/.github/workflows/x.yml@{old} # v1\n"
+            "    with:\n"
+            f"      ref: {old} # v1\n"
+            f"  future:\n"
+            f"    uses: e/e/.github/workflows/ci-fast.yml@{ahead} # v3.2.4\n"
+            "    with:\n"
+            f"      ref: {ahead} # v3.2.4\n"
+        )
+        (self.where / ".github/workflows/basics.yml").write_text(yml)
+        self.git(self.where, "add", ".")
+        self.git(self.where, "commit", "-q", "--allow-empty", "-m", "with-ref")
+        got = self.world.repin(self.where, release)
+        self.assertTrue(got["ok"], got)
+        after = self.git(self.where, "show", f"{got['branch']}:.github/workflows/basics.yml")
+        self.assertIn(f"uses: e/e/.github/workflows/ci-fast.yml@{release} # v3.2.3", after)
+        self.assertIn(f"      ref: {release} # v3.2.3", after)
+        self.assertIn(f"      ref: {old} # v1", after, "unrelated provider with.ref must stay untouched")
+        self.assertIn(f"      ref: {ahead} # v3.2.4", after, "ahead-of-release with.ref must stay untouched")
+
+    def test_why_red_passes_allow_escape_sequences_for_job_logs(self):
+        seen = []
+        job = {"id": 9, "name": "fast", "conclusion": "failure", "steps": [{"name": "Run checks", "conclusion": "failure"}]}
+        def fake_run(*a, **_):
+            seen.append(a)
+            return "##[group]Run checks\nFAIL x\n" if a[2].endswith("/logs") else kr.json.dumps({"jobs": [job]})
+        with mock.patch.object(kr, "run", fake_run):
+            kr.World("e/e").why_red(70)
+        log_calls = [a for a in seen if len(a) > 2 and a[2].endswith("/logs")]
+        self.assertEqual(len(log_calls), 1)
+        self.assertIn("--allow-escape-sequences", log_calls[0])
+
 
 if __name__ == '__main__':
     unittest.main()

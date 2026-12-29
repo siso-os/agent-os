@@ -6,12 +6,14 @@ Privacy wall: leases hold only declared metadata (owner, machine, repo, path glo
 branch, PR). No prompt, transcript, credential, or client data.
 """
 
+import bisect
 import contextlib
 import functools
 import hmac
 import http.client
 import http.server
 import ipaddress
+import itertools
 import json
 import os
 import posixpath
@@ -191,7 +193,7 @@ def split_paths(value):
     return paths
 
 
-@functools.lru_cache(maxsize=4096)
+@functools.lru_cache(maxsize=16384)
 def path_pattern(path):
     """A claim as text with only `*` (anything, `/` too) and `?` (one character). `[id]` may be a folder's own name or a set of
     letters, so it stands for anything. Capitals do not count: on a Mac `A.ts` and `a.ts` are one file."""
@@ -223,8 +225,20 @@ def _some_path_fits_both(p, q):
     return False
 
 
+@functools.lru_cache(maxsize=16384)
+def fixed_start(p):
+    """The text before the first wildcard. Every path a claim covers starts with it."""
+    return re.split(r"[*?]", p, maxsplit=1)[0]
+
+
 def patterns_clash(a, b):
-    """Proved in proofs/claims-core (Rattle): False only when no path is covered by both, for every pair of patterns."""
+    """Proved in proofs/claims-core (Rattle): False only when no path is covered by both, for every pair of patterns.
+    The two quick answers give what the search below would; test_claims_proof asks them the proved program's questions."""
+    pa, pb = fixed_start(a), fixed_start(b)
+    if not (pa.startswith(pb) or pb.startswith(pa)):
+        return False
+    if pa == a and pb == b:   # two plain names: the same one, or a folder and something in it
+        return a == b or a.startswith(b + "/") or b.startswith(a + "/")
     return any(_some_path_fits_both(p, q) for p, q in ((a, b), (a + "/*", b), (a, b + "/*")))
 
 
@@ -239,6 +253,42 @@ def paths_overlap(a, b):
 
 def overlapping_paths(pa, pb):
     return [[a, b] for a in pa for b in pb if paths_overlap(a, b)]
+
+
+class PathIndex:
+    """Many claims' paths, sorted by their fixed start, so that a path is compared only with those that could clash with it:
+    one fixed start must begin the other. A full path and a short one are always compared (see paths_overlap)."""
+
+    def __init__(self, claims):
+        self.entries = sorted(
+            (fixed_start(path_pattern(p)), i, k, p) for i, paths in enumerate(claims) for k, p in enumerate(paths)
+        )
+        self.starts = [e[0] for e in self.entries]
+        self.at, self.full, self.short = {}, set(), set()
+        for n, e in enumerate(self.entries):
+            self.at.setdefault(e[0], []).append(n)
+            (self.full if path_pattern(e[3]).startswith("/") else self.short).add(n)
+
+    def _near(self, path):
+        pattern = path_pattern(path)
+        start = fixed_start(pattern)
+        near = set(self.short if pattern.startswith("/") else self.full)
+        for n in range(bisect.bisect_left(self.starts, start), len(self.starts)):
+            if not self.starts[n].startswith(start):
+                break
+            near.add(n)
+        for size in range(len(start)):
+            near.update(self.at.get(start[:size], ()))
+        return sorted(self.entries[n][1:] for n in near)
+
+    def overlaps(self, paths, wanted, most=5):
+        """{claim number: its first `most` overlapping pairs, in the order overlapping_paths gives} for the claims in `wanted`."""
+        found = {}
+        for a in paths:
+            for i, _, b in self._near(a):
+                if i in wanted and len(found.get(i, ())) < most and paths_overlap(a, b):
+                    found.setdefault(i, []).append([a, b])
+        return found
 
 
 @functools.lru_cache(maxsize=1024)
@@ -401,10 +451,6 @@ def with_scope(res, scope):
     return res
 
 
-def _match_pair(pa, ga, pb, gb):
-    return overlapping_paths(pa, pb), (goal_similarity(ga, gb) if (ga and gb) else 0.0)
-
-
 def _is_db_busy(exc):
     msg = str(exc).lower()
     return "locked" in msg or "busy" in msg
@@ -413,14 +459,17 @@ def _is_db_busy(exc):
 # ---------------------------------------------------------------- SQLite store
 
 
+_OTHER_PROCESS = []   # connections a fork carried over, kept so that they are never closed here
+
+
 class LeaseStore:
     def __init__(self, db_path=None, coordinator_id=None, busy_timeout_s=10.0):
         self.db_path = db_path or default_db_path()
         self._lock = threading.Lock()
         self._busy_timeout_s = float(busy_timeout_s)
+        self._db = self._db_is = None
         os.makedirs(os.path.dirname(os.path.abspath(self.db_path)), exist_ok=True)
         with self._conn() as c:
-            c.executescript(SCHEMA)
             want = (coordinator_id or os.environ.get("SISO_LEASE_COORDINATOR_ID") or "").strip()
             row = c.execute("SELECT value FROM meta WHERE key='coordinator_id'").fetchone()
             if want:
@@ -438,18 +487,67 @@ class LeaseStore:
                 r2 = c.execute("SELECT value FROM meta WHERE key='coordinator_id'").fetchone()
                 self.coordinator_id = r2["value"] if r2 else cid
 
+    def _file(self):
+        """Which file the path names now, and whose connection it is: SQLite must not be carried over a fork."""
+        try:
+            st = os.stat(self.db_path)
+        except FileNotFoundError:
+            return None
+        return self.db_path, st.st_dev, st.st_ino, os.getpid()
+
+    def _open(self):
+        c = sqlite3.connect(
+            self.db_path, timeout=self._busy_timeout_s, isolation_level=None, check_same_thread=False
+        )
+        try:
+            c.row_factory = sqlite3.Row
+            c.execute(f"PRAGMA busy_timeout={int(self._busy_timeout_s * 1000)}")
+            with contextlib.suppress(sqlite3.DatabaseError):
+                # NORMAL only where WAL took: there a crash of this process loses nothing, and no claim waits for the disk
+                if c.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal":
+                    c.execute("PRAGMA synchronous=NORMAL")
+            c.executescript(SCHEMA)
+        except BaseException:
+            c.close()
+            raise
+        return c
+
+    def _drop(self):
+        c, was, self._db, self._db_is = self._db, self._db_is, None, None
+        if c is None:
+            return
+        if was and was[3] != os.getpid():
+            _OTHER_PROCESS.append(c)   # closing it here would drop the parent's file locks
+        else:
+            c.close()
+
+    def close(self):
+        """Let go of the database. The next call opens it again."""
+        with self._lock:
+            self._drop()
+
+    def __del__(self):
+        with contextlib.suppress(Exception):
+            self._drop()
+
     @contextlib.contextmanager
     def _conn(self):
+        """The one connection, kept open between calls, and opened again when the path names another file."""
         with self._lock:
-            c = sqlite3.connect(self.db_path, timeout=self._busy_timeout_s, isolation_level=None)
-            c.row_factory = sqlite3.Row
-            with contextlib.suppress(sqlite3.DatabaseError):
-                c.execute("PRAGMA journal_mode=WAL")
-            c.execute(f"PRAGMA busy_timeout={int(self._busy_timeout_s * 1000)}")
+            if self._db is None or self._db_is != self._file():
+                self._drop()
+                self._db = self._open()
+                self._db_is = self._file()
+            c = self._db
             try:
                 yield c
-            finally:
-                c.close()
+            except BaseException as e:
+                if c.in_transaction:
+                    with contextlib.suppress(sqlite3.Error):
+                        c.execute("ROLLBACK")
+                if isinstance(e, sqlite3.Error) and not _is_db_busy(e):
+                    self._drop()   # a disk or file error can stay with a connection
+                raise
 
     def scope_info(self):
         coord = {
@@ -468,28 +566,38 @@ class LeaseStore:
         }
 
     def _reap(self, c, now):
+        if not c.execute("SELECT 1 FROM leases WHERE expires_at <= ? LIMIT 1", (now,)).fetchone():
+            return 0   # the usual case writes nothing
         c.execute("DELETE FROM lease_links WHERE lease_id IN (SELECT id FROM leases WHERE expires_at <= ?)", (now,))
         return c.execute("DELETE FROM leases WHERE expires_at <= ?", (now,)).rowcount
 
+    def _spellings(self, c, repo):
+        """The stored names that mean `repo`. "app" and "acme/app" clash, so `repo = ?` alone would miss a conflict."""
+        return [r for (r,) in c.execute("SELECT DISTINCT repo FROM leases") if same_repo(r, repo)]
+
     def _active(self, c, now, repo=None):
+        where, args = "", ()
+        if repo:
+            args = self._spellings(c, repo)
+            where = f"l.repo IN ({','.join('?' * len(args))}) AND "
         rows = c.execute(
             "SELECT l.*, k.work_id, k.thread_id FROM leases l "
             "LEFT JOIN lease_links k ON k.lease_id = l.id "
-            "WHERE l.expires_at > ? ORDER BY l.created_at",
-            (now,),
+            f"WHERE {where}l.expires_at > ? ORDER BY l.created_at, l.rowid",
+            (*args, now),
         )
-        return [row_to_lease(r, now) for r in rows if not repo or same_repo(r["repo"], repo)]
+        return [row_to_lease(r, now) for r in rows]
 
     @staticmethod
     def _conflicts(active, repo, paths, goal, owner):
+        others = [x for x in active if same_repo(x["repo"], repo) and not (owner and x["owner"] == owner)]
+        clashes = PathIndex([x["paths"] for x in others]).overlaps(paths, range(len(others)))
         found = []
-        for lease in active:
-            if not same_repo(lease["repo"], repo) or (owner and lease["owner"] == owner):
-                continue
-            ov, sim = _match_pair(paths, goal, lease["paths"], lease["goal"])
+        for i, lease in enumerate(others):
+            ov, sim = clashes.get(i), goal_similarity(goal, lease["goal"])
             reasons = []
             if ov:
-                reasons.append({"type": "path", "overlap": ov[:5]})
+                reasons.append({"type": "path", "overlap": ov})
             if sim >= GOAL_THRESHOLD:
                 reasons.append({"type": "goal", "similarity": round(sim, 2)})
             if reasons:
@@ -501,12 +609,20 @@ class LeaseStore:
 
     @staticmethod
     def _overlaps(active):
-        out = []
+        out, index = [], PathIndex([x["paths"] for x in active])
+        by_name = {}
+        for j, x in enumerate(active):
+            by_name.setdefault(repo_key(x["repo"])[1], []).append(j)
         for i, a in enumerate(active):
-            for b in active[i + 1 :]:
-                if a["owner"] == b["owner"] or not same_repo(a["repo"], b["repo"]):
-                    continue
-                ov, sim = _match_pair(a["paths"], a["goal"], b["paths"], b["goal"])
+            same_name = by_name[repo_key(a["repo"])[1]]
+            others = [
+                j
+                for j in itertools.islice(same_name, bisect.bisect_right(same_name, i), None)
+                if active[j]["owner"] != a["owner"] and same_repo(a["repo"], active[j]["repo"])
+            ]
+            clashes = index.overlaps(a["paths"], frozenset(others)) if others else {}
+            for j in others:
+                b, ov, sim = active[j], clashes.get(j), goal_similarity(a["goal"], active[j]["goal"])
                 if ov or sim >= GOAL_THRESHOLD:
                     entry = {
                         "lease_ids": [a["id"], b["id"]],
@@ -515,7 +631,7 @@ class LeaseStore:
                         "repo": a["repo"],
                     }
                     if ov:
-                        entry["paths"] = ov[:5]
+                        entry["paths"] = ov
                     if sim >= GOAL_THRESHOLD:
                         entry["goal_similarity"] = round(sim, 2)
                     out.append(entry)
@@ -1017,5 +1133,9 @@ def make_server(store, host="127.0.0.1", port=DEFAULT_PORT, token=None, token_fi
         allow_reuse_address = True
         daemon_threads = True
         request_queue_size = 128
+
+        def server_close(self):
+            super().server_close()
+            store.close()
 
     return _Server((host, port), make_handler(store, token, bind_host=host))

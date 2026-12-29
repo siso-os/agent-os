@@ -1,6 +1,8 @@
 """The kit installer with a pinned release, in a throwaway home: it installs, refuses a release whose guard no longer
 refuses, keeps the old one running, and goes back."""
 import hashlib
+import importlib.machinery
+import importlib.util
 import io
 import json
 import os
@@ -9,6 +11,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -426,6 +430,28 @@ class PinnedRelease(unittest.TestCase):
         for hook_id in ("read-dedupe", *unwired):
             self.assertNotIn(hook_id, res["codex_both"])
         self.assertIn("merge-guard", res["only_ids"])
+
+
+class Probes(unittest.TestCase):
+    def test_probes_run_side_by_side_and_the_first_bad_one_in_the_list_is_named(self):
+        was, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        self.addCleanup(setattr, sys, "dont_write_bytecode", was)
+        loader = importlib.machinery.SourceFileLoader("siso_seats_probes", str(SEATS))
+        seats = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        sys.modules[loader.name] = seats
+        self.addCleanup(sys.modules.pop, loader.name)
+        loader.exec_module(seats)
+        gate = threading.Barrier(seats.PROBES, timeout=20)   # passes only when that many probes are running at once
+
+        def check(item):
+            if item < seats.PROBES:
+                gate.wait()
+            time.sleep(0.2 if item == 1 else 0)   # the first bad one answers last
+            return ("broken", str(item)) if item in (1, 3, 9) else ("ok", "")
+
+        self.assertEqual(seats.first_bad(check, list(range(12))), ("broken", "1"))
+        self.assertEqual(seats.first_bad(check, [4, 5, 6]), ("ok", ""))
+        self.assertEqual(seats.first_bad(check, []), ("ok", ""))
 
 
 if __name__ == "__main__":

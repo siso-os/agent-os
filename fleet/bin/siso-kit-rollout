@@ -311,6 +311,8 @@ def once_more(world, repo, row, lost, why, unlike):
 WORKFLOW_CALL = re.compile(
     r"""^(?P<uses>[ \t]*(?:-[ \t]+)?uses:[ \t]*)(?P<quote>["']?)(?P<provider>[\w.-]+/[\w.-]+)/"""
     r"""(?P<workflow>\.github/workflows/[\w.-]+)@(?P<pin>[^\s"'#]+)(?P=quote)[ \t]*(?:#[^\n]*)?$""", re.MULTILINE)
+WORKFLOW_REF = re.compile(
+    r"""^(?P<prefix>[ \t]+ref:[ \t]*)(?P<quote>["']?)(?P<pin>[0-9a-f]{40})(?P=quote)[ \t]*(?:#[^\n]*)?$""")
 
 
 def release_pin(pin):
@@ -558,7 +560,7 @@ class World:
             steps = [s['name'] for s in j['steps'] if s['conclusion'] == 'failure']
             # The set-up steps passed on the pull request with the same pins. No failed step at all: the runner went away.
             late = j['conclusion'] == 'timed_out'
-            log = run('gh', 'api', f"{where}/jobs/{j['id']}/logs", timeout=60) if steps or late else ''
+            log = run('gh', 'api', f"{where}/jobs/{j['id']}/logs", '--allow-escape-sequences', timeout=60) if steps or late else ''
             machine = machine and not late and (all(s.startswith(('Set up job', 'Install ', 'Run actions/')) for s in steps) or refused(last_words(log))
                                                     or last_words(log).startswith('FAIL releases-ahead: '))  # the release before it, or the queue's rule
             said.append(f"**{j['name']}**: {'it ran into its time limit' if late else steps[0] if steps else 'the runner went away'}\n\n````text\n{last_words(log)}\n````")
@@ -669,8 +671,39 @@ class World:
 
         branch = f'kit/edge-{sha[:7]}'
         run('git', 'checkout', '-q', '-B', branch, cwd=where)
+        def repin_text(text, path):
+            out, active_indent, active_pin, in_with = [], None, None, False
+            for line in text.splitlines(keepends=True):
+                body = line.rstrip('\r\n')
+                eol = line[len(body):]
+                m = WORKFLOW_CALL.fullmatch(body)
+                if m:
+                    replaced = replace(m, path)
+                    out.append(replaced + eol)
+                    if replaced != body:
+                        active_indent = len(m['uses']) - len(m['uses'].lstrip(' \t'))
+                        active_pin, in_with = m['pin'], False
+                    else:
+                        active_indent, active_pin, in_with = None, None, False
+                    continue
+                if active_pin is not None:
+                    stripped = body.lstrip(' \t')
+                    if stripped and not stripped.startswith('#'):
+                        indent = len(body) - len(stripped)
+                        if indent == active_indent and stripped.split('#', 1)[0].strip() == 'with:':
+                            in_with = True
+                        elif indent <= active_indent:
+                            active_indent, active_pin, in_with = None, None, False
+                        elif in_with:
+                            rm = WORKFLOW_REF.fullmatch(body)
+                            if rm and rm['pin'] == active_pin:
+                                out.append(f"{rm['prefix']}{rm['quote']}{sha}{rm['quote']} # {tag}" + eol)
+                                continue
+                out.append(line)
+            return ''.join(out)
+
         for f, text in files.items():
-            changed = WORKFLOW_CALL.sub(lambda m: replace(m, f), text)
+            changed = repin_text(text, f)
             if changed != text:
                 f.write_text(changed)
         run('git', '-c', 'user.name=siso-ecosystem', '-c', 'user.email=ecosystem@localhost.invalid',
@@ -1393,7 +1426,10 @@ def see_the_stop(state, first):
 
 
 def let_go(world, conf, state, trouble):
-    """A repo held for a red main is done once that same commit is green after all. A newer commit says nothing: the upgrade may be reverted in it."""
+    """A repo held for a red main is done once that same commit is green after all. A newer commit says nothing: the upgrade may be reverted in it.
+    One that a person set aside since (`hold`, `archived`) no longer speaks for this release, or it would keep the release stopped."""
+    for repo in [r['repo'] for r in conf['repos'] if not active(r) and state['repos'].get(r['repo'], {}).get('step') == 'held']:
+        del state['repos'][repo]
     for r in conf['repos']:
         row = state['repos'].get(r['repo'], {})
         if row.get('step') != 'held' or not row.get('merge') or not active(r):
