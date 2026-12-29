@@ -31,10 +31,19 @@ bin/laptop-cap-guard pick          # show the candidate without sending a signal
 bin/laptop-cap-park                # preview moves and expiry
 bin/ci-run --inventory     # every test file, and whether something runs it
 bin/ci-run                 # run the suites
+bin/ci-run --shard 1/2 --cache-dir ../.ci-passes  # run 2/2 on a second worker
 bin/siso-lease-plane --db /tmp/leases.db claim --owner me --repo org/app --paths src/login.py
 bin/siso-lease-plane --db /tmp/leases.db list
 cargo test --manifest-path rust/siso-room-fast/Cargo.toml
 ```
+
+Use `--shard K/N` or `CI_RUN_SHARD=K/N` for all K from 1 through N. Every worker checks
+the full inventory. Give all workers the same checkout and optional `--timings FILE`
+(JSON job keys to positive seconds, e.g. `{"test_ci_run.py": 12}`). Local caches never decide membership.
+Keep pass records outside the checkout and only restore records from trusted runs.
+
+From the parent of nine sibling checkouts, run `agent-os/fleet/bin/ci-fleet-bench.py --with-actions`.
+Set `SISO_CI_FLEET_REPOS` or pass `--repos path-a,path-b` to override the checkout list.
 
 The guard reads desktop pressure from `session.slice` while looking for large children in the agent slice.
 Parked files expire after 24 hours without a write to the link or its contents. Set

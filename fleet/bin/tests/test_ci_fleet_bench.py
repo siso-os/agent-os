@@ -187,9 +187,35 @@ class FleetBench(unittest.TestCase):
             subprocess.run([sys.executable, DRIVER, "--repos", "one", *flags], cwd=self.root,
                            env=dict(os.environ, PATH=str(self.root)), check=True)
 
+    def test_nine_defaults_and_expanded_override(self):
+        bench = self.root / "bench.py"
+        bench.write_text("import json, sys\n"
+                         "repos = sys.argv[2].split(',')\n"
+                         f"template = {report('example')!r}\n"
+                         "print(json.dumps({'schema':'siso.ci-bench-fleet/1',"
+                         "'reports':[dict(template, repo=r) for r in repos]}))\n")
+        env = os.environ.copy()
+        env.pop("SISO_CI_FLEET_REPOS", None)
+        def collect(*args, status=0):
+            run = subprocess.run([DRIVER, "--bench-bin", "python3 bench.py", "--out-json", self.output, *args],
+                                 cwd=self.root, env=env, capture_output=True, text=True)
+            self.assertEqual(run.returncode, status, run.stderr)
+            return {row["repo"] for row in json.loads(self.output.read_text())["repos"]}
+        defaults = collect()
+        self.assertEqual(len(defaults), 9)
+        self.assertTrue({"agent-os", "siso-hosts", "siso-ecosystem"} <= defaults)
+        expanded = [f"project-{n}" for n in range(12)]
+        env["SISO_CI_FLEET_REPOS"] = ", ".join(expanded)
+        self.assertEqual(collect(), set(expanded))
+        self.assertEqual(collect("--repos", "a, b"), {"a", "b"})
+        for bad in ("a, ./a", "a,,b", ""):
+            collect("--repos", bad, status=2)
+        bench.write_text(bench.read_text().replace("for r in repos]", "for r in repos[:-1]]"))
+        self.assertEqual(collect(status=2), {"a", "b"})  # incomplete results cannot replace the snapshot
+
     def test_live_arguments_and_nulls(self):
         bench = self.root / "bench"
-        data = {"schema": "siso.ci-bench-fleet/1", "reports": [report("one", None, 1, None, None)]}
+        data = {"schema": "siso.ci-bench-fleet/1", "reports": [report("one", None, 1, None, None), report("two", None, 1, None, None)]}
         bench.write_text("#!/usr/bin/env python3\nimport sys\n"
                          "assert sys.argv[1:] == ['--repos', 'one,two', '--mode', 'full', '--json', '--with-actions']\n"
                          f"print({json.dumps(data)!r})\n")

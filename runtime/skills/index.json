@@ -103,8 +103,8 @@
       "domain": "bedrock",
       "summary": "Benchmark any repository's CI across 7 edge cases (static smells, GHA queue vs compute, cold/warm/RSS clocks, N-run flake variance, commit fanout, test value, and physical speedup floor) and execute safe 10x CI cuts with mutation/proof parity.",
       "install_hint": "python3 runtime/skills/verify.py --pack siso-ci-bench",
-      "content_sha256": "19fd91471a38dfae213c4dd080716baa32fc9f4b804a34d735709b2b6b0ebd65",
-      "skill_lines": 40
+      "content_sha256": "0799e0b8bd39ba7e7ddca50ec3245191be9848bfb7da07158239bfa8627ab7f4",
+      "skill_lines": 59
     }
   ]
 }

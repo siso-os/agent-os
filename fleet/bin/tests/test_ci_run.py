@@ -405,6 +405,62 @@ class CiRunTest(unittest.TestCase):
         self.assertEqual(order[0], "test_slow_b.py")
         self.assertEqual([j.key for j in jobs][:2], ["inventory", "rows"])
 
+    def test_shards_run_each_job_once_and_gate_failures_in_every_shard(self):
+        self.known_red(red=["test_red.T.test_x"])
+        for i in range(9):
+            self.suite("plant%d" % i, "self.fail('planted')")
+        expected = [j.key for j in self.mod.plan(self.root) if j.cmd]
+        executed = []
+        for index in range(1, 4):
+            with patch.object(self.mod, "run_job", wraps=self.mod.run_job) as run:
+                rc, out, _ = self.run_ci("--shard", f"{index}/3", "--jobs", "3")
+            self.assertEqual(rc, 1, out)
+            self.assertIn("FAILED: test_plant", out)
+            self.assertNotIn("NEW FAILURE in known-red", out)
+            self.assertIn("0 unwired", out)
+            executed.extend(call.args[0].key for call in run.call_args_list)
+        self.assertCountEqual(executed, expected)
+        self.assertEqual(len(set(executed)), len(expected))
+
+    def test_shard_uses_shared_weights_and_checks_the_whole_inventory(self):
+        jobs = [self.mod.Job(k, k, [k]) for k in ("a", "b", "c", "d")]
+        times = {"a": 2, "b": 2, "c": 10, "d": 3}
+        self.assertEqual(self.mod.shard_jobs(jobs, 1, 2, times), [jobs[2]])
+        for j in jobs:
+            j.previous = 100 if j.key == "a" else None
+        self.assertEqual(self.mod.shard_jobs(jobs, 2, 2, times), [jobs[0], jobs[1], jobs[3]])
+        timing_file = self.td / "times.json"
+        timing_file.write_text(json.dumps({"test_fixed.py": 500}))
+        w(self.root, "unwired.test.sh", "exit 1")
+        rc, out, _ = self.run_ci("--timings", str(timing_file), extra_env={"CI_RUN_SHARD": "2/2"})
+        self.assertEqual(rc, 1)
+        self.assertIn("UNWIRED test unwired.test.sh", out)
+        self.assertNotIn("unittest test_fixed.py", out)
+        rc, out, _ = self.run_ci("--shard", "1/2", "--timings", str(timing_file),
+                                 extra_env={"CI_RUN_SHARD": "2/2"})
+        self.assertEqual(rc, 1)
+        self.assertIn("NOW GREEN but still in known_red: test_fixed.py", out)
+        for bad in ("0/2", "3/2", "1/0", "-1/2", "1", "a/b"):
+            with self.assertRaises(self.mod.argparse.ArgumentTypeError):
+                self.mod.parse_shard(bad)
+
+    @linux
+    def test_traced_xdg_writes_are_private_and_reusable(self):
+        self.env.update(XDG_CACHE_HOME=str(self.td / "cache-home"), XDG_STATE_HOME=str(self.td / "state-home"))
+        name = self.suite("xdg", """from pathlib import Path
+        for key, directory in (("XDG_CACHE_HOME", "xdg-cache"), ("XDG_STATE_HOME", "xdg-state")):
+            folder = Path(os.environ[key])
+            self.assertEqual(folder, Path(os.environ["TMPDIR"]) / directory)
+            (folder / "probe").write_text("ok")""")
+        self.assertNotIn(name, self.cached())
+        self.assertIn(name, self.cached())
+        for key in ("XDG_CACHE_HOME", "XDG_STATE_HOME"):
+            self.assertFalse(Path(self.env[key]).exists())
+        self.suite("xdg", "self.fail('edited input')")
+        rc, out, _ = self.run_ci("--cache-dir", str(self.cache))
+        self.assertEqual(rc, 1)
+        self.assertIn("FAILED: test_xdg.py", out)
+
     @linux
     def test_fresh_uses_uncached_times_and_breaks_ties_in_plan_order(self):
         self.cached()

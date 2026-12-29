@@ -530,5 +530,66 @@ class CiProofPlanTest(unittest.TestCase):
         self.assertEqual(no_env_plan["suites"]["fleet"]["reason"], "missing_signing_key")
 
 
+class VoiceGateTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.workflow = self.root / ".github/workflows/ci.yml"
+        self.workflow.parent.mkdir(parents=True)
+        self.original = (REPO / ".github/workflows/ci.yml").read_bytes()
+        self.workflow.write_bytes(self.original)
+        self.git("init", "-q")
+        self.base = self.commit()
+
+    def git(self, *args):
+        return subprocess.check_output(["git", "-c", "user.name=test", "-c", "user.email=test",
+                                        "-c", "commit.gpgsign=false", *args], cwd=self.root).decode().strip()
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def gate(self, base):
+        return subprocess.check_output([sys.executable, BIN / "voice-gate.py", base],
+                                       cwd=self.root, text=True).strip()
+
+    def test_only_the_reusable_workflow_pin_changed(self):
+        pin = b"ci-fast.yml@"
+        self.assertIn(pin, self.original)
+        start = self.original.index(pin) + len(pin)
+        old = self.original[start:start + 40]
+        self.workflow.write_bytes(self.original.replace(old, b"f" * 40))
+        self.commit()
+        self.assertEqual(self.gate(self.base), "voice=no")
+
+    def test_voice_jobs_globals_and_ambiguous_blocks_require_voice(self):
+        for before, after in [(b"make -C runtime/voice check", b"make -C runtime/voice build"),
+                              (b"voice-touched:", b"voice-touched: # edit"),
+                              (b"TZ: UTC", b"TZ: GMT"), (b"merge_group:", b"workflow_dispatch:"),
+                              (b"\n  voice:", b"\n  renamed:"), (b"\n  voice:", b"\n  voice:\n  voice:"),
+                              (b"\n  voice:", b"\n   voice:")]:
+            with self.subTest(before=before, after=after):
+                self.assertIn(before, self.original)
+                self.workflow.write_bytes(self.original.replace(before, after, 1))
+                self.commit()
+                self.assertEqual(self.gate(self.base), "voice=yes")
+
+    def test_direct_inputs_require_voice(self):
+        for rel in ("runtime/voice/main.swift", "layers.json", "SOURCES.json", "bin/voice-gate.py"):
+            with self.subTest(rel=rel):
+                path = self.root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("changed")
+                head = self.commit()
+                self.assertEqual(self.gate(self.base), "voice=yes")
+                self.base = head
+
+    def test_missing_or_invalid_base_requires_voice(self):
+        for base in ("", "no-such-base", "0" * 40):
+            self.assertEqual(self.gate(base), "voice=yes")
+
+
 if __name__ == "__main__":
     unittest.main()

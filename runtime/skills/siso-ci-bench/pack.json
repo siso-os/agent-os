@@ -7,8 +7,8 @@
   "summary": "Benchmark any repository's CI across 7 edge cases (static smells, GHA queue vs compute, cold/warm/RSS clocks, N-run flake variance, commit fanout, test value, and physical speedup floor) and execute safe 10x CI cuts with mutation/proof parity.",
   "install_hint": "python3 runtime/skills/verify.py --pack siso-ci-bench",
   "files": {
-    "SKILL.md": "b0546bcb62851b64fda95f0e0186655ccec44c0b7431b28430b0eed22367bac2"
+    "SKILL.md": "d081858da423bc4a1891b2dff7c155e7e30ccf6b6e66f1b4f732e2f08a1f4d0f"
   },
-  "content_sha256": "19fd91471a38dfae213c4dd080716baa32fc9f4b804a34d735709b2b6b0ebd65",
+  "content_sha256": "0799e0b8bd39ba7e7ddca50ec3245191be9848bfb7da07158239bfa8627ab7f4",
   "signatures": []
 }
