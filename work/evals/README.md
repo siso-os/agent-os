@@ -55,10 +55,13 @@ can execute both arms and grade patches end-to-end with zero manual glue:
   `remaining_cost` pre-flight before model invocation, computes one shared canonical `checkout_sha256`
   tree digest and `task_sha256`, captures binary git patches, and stores content-addressed patches plus
   idempotent `(run_id, job, arm)` receipts atomically outside the repo.
-- [arm_adapter.py](adapters/arm_adapter.py): serves both `--arm ours` (mounts Agent OS hooks and
-  instructions in the isolated sandbox `HOME`, outside the repo tree) and `--arm stock` (clean stock
-  sandbox) via `--backend-cmd` (invoked directly without a shell) or `--backend-mode offline-mock` for
-  offline tests.
+- [arm_adapter.py](adapters/arm_adapter.py): serves both `--arm ours` (mounts the full `runtime/hooks/`
+  tree including `hooks/`, `hooks/lib/`, and `hooks.manifest.json` into the isolated sandbox `HOME`,
+  emits canonical `.claude/settings.json`, `.codex/hooks.json`, and `.gemini/config/hooks.json`
+  hook configs, and validates pre-flight that every configured hook script and relative `hooks/lib/`
+  module is present and loadable by Node) and `--arm stock` (verified clean stock sandbox with zero
+  Agent OS hook configs) via `--backend-cmd` (invoked directly without a shell) or `--backend-mode offline-mock`
+  for offline tests.
 - [cli_backend.py](adapters/cli_backend.py): zero-dependency CLI model backend driver for
   `arm_adapter.py --backend-cmd` supporting three built-in non-interactive provider profiles
   (`--provider codex | claude | gemini`, plus `--bin PATH` for overrides). Delivers prompts via stdin
