@@ -683,6 +683,55 @@ def drift(tree, outputs):
     return errors
 
 
+def committed_problems(root, tree):
+    """Do the committed outputs agree with each other? Freshness is `drift`'s job, not this one's."""
+    problems = []
+
+    def expect(ok, detail):
+        if not ok:
+            problems.append("INCONSISTENT " + detail)
+
+    missing = [path for path in OUTPUTS if path not in tree.files]
+    if missing:
+        return ["MISSING " + path for path in missing]
+    for path in OUTPUTS:
+        # README.md is also written by hand, so an unstaged edit to it is normal.
+        if path != "README.md":
+            expect(git(root, "show", ":" + path) == tree.read(path), f"{path}: the index differs from the worktree")
+    agents, document, facts = tree.read("AGENTS.md"), tree.json("ECOSYSTEM.json"), tree.json("site-facts.json")
+    for path, data in (("ECOSYSTEM.json", document), ("site-facts.json", facts)):
+        expect(tree.read(path) == encode(data), f"{path}: not canonical JSON")
+    expect(set(document) == {"schema", "inspection"} and document["schema"] == "siso.ecosystem/1",
+           "ECOSYSTEM.json: schema")
+    record = document["inspection"]
+    require(set(tree.json("docs/inspection-v1.json")["required"]) == record.keys(), "contract-fields")
+    validate(record)
+    expect(record["id"] == ID and record["status"] == "verified" and record["outputs"] == list(OUTPUTS),
+           "ECOSYSTEM.json: identity, status or outputs")
+    expect(record["boot_bytes"] == boot_size(agents),
+           f"ECOSYSTEM.json: boot_bytes {record['boot_bytes']}, AGENTS.md has {len(agents)}")
+    expect(facts["schema"] == "siso.site-facts/2" and facts["id"] == facts["domain"] == ID, "site-facts.json: schema or identity")
+    expect(facts["inventorySha256"] == digest(encode(record)), "site-facts.json: inventorySha256")
+    expect(facts["inputsSha256"] == record["inputsSha256"], "site-facts.json: inputsSha256 differs from ECOSYSTEM.json")
+    expect({row["id"]: row["value"] for row in facts["counts"]} == record["counts"], "site-facts.json: counts")
+    # Counts may lag, but policy prose may not: an edit to the boot template must ship its page.
+    expect(replace_inventory(agents, b"") == replace_inventory(tree.read(TEMPLATE), b""),
+           f"AGENTS.md: text differs from {TEMPLATE}")
+    blocks = [data.partition(START)[2].partition(END)[0] for data in (agents, tree.read("README.md"))]
+    expect(blocks[0] == blocks[1], "README.md: inventory differs from AGENTS.md")
+    return problems
+
+
+def check_tree(root, tree, outputs):
+    """For routine PRs: the tree renders, twice alike, and the committed outputs agree with each other.
+
+    Counts and the whole-tree digest may be out of date, so two PRs need not edit the same generated line.
+    """
+    again = collect(Tree(root))[1]
+    unstable = [f"UNSTABLE {path}: two renders differ" for path in OUTPUTS if again[path] != outputs[path]]
+    return unstable + committed_problems(root, tree)
+
+
 def probe_gateway(list_tools):
     """Count a complete direct MCP tools/list sequence. Search is never discovery."""
     unknown = {"status": "unknown", "verified_tools": 0}
@@ -791,12 +840,13 @@ def main(argv=None):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--write", action="store_true", help="regenerate all four tracked inspection outputs")
     mode.add_argument("--check", action="store_true", help="verify all four tracked outputs byte for byte")
+    mode.add_argument("--check-tree", action="store_true", help="render the tree and check the committed outputs agree")
     args = parser.parse_args(argv)
     try:
         tree = Tree(args.root)
         facts, outputs = collect(tree)
-        if args.check:
-            problems = drift(tree, outputs)
+        if args.check or args.check_tree:
+            problems = drift(tree, outputs) if args.check else check_tree(args.root, tree, outputs)
             if problems:
                 print(*problems, "Run python3 bin/inspect_ecosystem.py --write to refresh.", sep="\n", file=sys.stderr)
                 return 1
@@ -805,7 +855,7 @@ def main(argv=None):
                 if tree.files.get(path) != outputs[path]:
                     (args.root / path).write_bytes(outputs[path])
         counts = facts["counts"]
-        print(f"inspect-ecosystem: {'OK' if args.check else 'wrote'} ({len(outputs)} outputs, "
+        print(f"inspect-ecosystem: {'OK' if args.check or args.check_tree else 'wrote'} ({len(outputs)} outputs, "
               f"{counts['tracked_files']} files, {counts['cli_verbs']} verbs, evals={facts['evals_status']})")
         return 0
     except InspectionError as exc:

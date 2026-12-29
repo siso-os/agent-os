@@ -20,7 +20,7 @@ class Contract(unittest.TestCase):
         self.assertCountEqual([v["id"] for v in examples], reader.DOMAINS)
         self.assertEqual(len(set(reader.DOMAINS.values())), 4)
         self.assertEqual(reader.DOMAINS["bedrock-machine"], "bedrock")
-        inventory = reader.decode((ROOT / "ECOSYSTEM.json").read_bytes())["inspection"]
+        inventory = reader.decode(reader.collect(reader.Tree(ROOT))[1]["ECOSYSTEM.json"])["inspection"]
         for v in examples + [inventory]:
             with self.subTest(repo=v["id"], status=v["status"]):
                 self.assertEqual(set(v), set(doc["required"]))
@@ -49,8 +49,10 @@ class Contract(unittest.TestCase):
                     self.assertEqual(raised.exception.code, vector["error"])
 
     def test_public_projection_and_pending_evaluation(self):
-        info = reader.decode((ROOT / "ECOSYSTEM.json").read_bytes())["inspection"]
-        facts = reader.decode((ROOT / "site-facts.json").read_bytes())
+        # The live render: the committed copies may be older than this tree until a release.
+        _, outputs = reader.collect(reader.Tree(ROOT))
+        info = reader.decode(outputs["ECOSYSTEM.json"])["inspection"]
+        facts = reader.decode(outputs["site-facts.json"])
         defs = reader.decode((ROOT / "docs/inspection-v1.json").read_bytes())["$defs"]
         for kind, rows in (("facts", [facts]), ("count", facts["counts"]), ("result", facts["results"]),
                            ("capability", info["capabilities"]), ("component", info["components"]),
@@ -59,7 +61,7 @@ class Contract(unittest.TestCase):
             for row in rows:
                 self.assertEqual(set(row), set(defs[kind]["required"]), kind)
         self.assertEqual(info["status"], "verified")
-        self.assertEqual(info["boot_bytes"], len((ROOT / "AGENTS.md").read_bytes()))
+        self.assertEqual(info["boot_bytes"], len(outputs["AGENTS.md"]))
         self.assertEqual(facts["inputsSha256"], info["inputsSha256"])
         self.assertEqual(facts["inventorySha256"], reader.digest(reader.encode(info)))
         self.assertEqual({c["id"]: c["value"] for c in facts["counts"]}, info["counts"])
@@ -88,14 +90,19 @@ class GitInventory(unittest.TestCase):
         cls.root = Path(tmp.name)
         # Copy only the tracked candidate, including pre-commit edits. No dependence
         # on a remote, checkout layout, configured Git identity or untracked inputs.
-        cls.source = reader.Tree(ROOT)
-        for name, data in cls.source.files.items():
+        candidate = reader.Tree(ROOT)
+        for name, data in candidate.files.items():
             path = cls.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
-            path.chmod(int(cls.source.modes[name], 8))
+            path.chmod(int(candidate.modes[name], 8))
         reader.git(cls.root, "init", "-q")
         reader.git(cls.root, "add", "-f", ".")
+        # A routine change may leave ROOT's generated files old. Strict tests start from a refreshed copy.
+        for name, data in reader.collect(reader.Tree(cls.root))[1].items():
+            (cls.root / name).write_bytes(data)
+        reader.git(cls.root, "add", ".")
+        cls.source = reader.Tree(cls.root)
         reader.git(cls.root, "-c", "user.name=fixture", "-c", "user.email=fixture@example.com",
                    "-c", "commit.gpgSign=false", "commit", "-qm", "fixture")
 
@@ -103,6 +110,12 @@ class GitInventory(unittest.TestCase):
         path = self.root / name
         self.addCleanup(path.write_bytes, path.read_bytes())
         path.write_bytes(data)
+
+    def stage(self, name, data):
+        """Commit-like edit: the worktree and the index both hold it."""
+        self.addCleanup(reader.git, self.root, "add", "-A")
+        self.mutate(name, data)
+        reader.git(self.root, "add", name)
 
     def run_emitter(self, *args):
         return subprocess.run([sys.executable, "-B", BIN / "emit-site-facts.py", "--root", self.root, *args],
@@ -119,6 +132,108 @@ class GitInventory(unittest.TestCase):
         for name in reader.OUTPUTS:
             self.assertEqual((self.root / name).read_bytes(), self.source.read(name), name)
         self.assertEqual(self.run_emitter("--check").returncode, 0)
+
+    def test_check_tree_accepts_unrelated_edits_and_new_tests(self):
+        self.assertEqual(self.run_emitter("--check-tree").returncode, 0)
+        extra = self.root / "bin/tests/test_unrelated.py"
+        self.addCleanup(reader.git, self.root, "rm", "-qf", "--cached", "bin/tests/test_unrelated.py")
+        self.addCleanup(extra.unlink)
+        extra.write_bytes(b"# one more test file\n")
+        reader.git(self.root, "add", "bin/tests/test_unrelated.py")
+        self.stage("bin/ship", self.source.read("bin/ship") + b"\n")
+        strict = self.run_emitter("--check")
+        self.assertEqual(strict.returncode, 1)
+        self.assertIn("DRIFT ECOSYSTEM.json", strict.stderr)
+        for script in ("emit-site-facts.py", "inspect_ecosystem.py"):
+            run = subprocess.run([sys.executable, "-B", BIN / script, "--root", self.root, "--check-tree"],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_parallel_changes_merge_without_touching_generated_files(self):
+        def git(*args):
+            return reader.git(self.root, "-c", "user.name=fixture", "-c", "user.email=fixture@example.com",
+                              "-c", "commit.gpgSign=false", *args)
+
+        base = git("rev-parse", "HEAD").strip().decode()
+        self.addCleanup(git, "checkout", "-q", "--detach", base)
+        for branch, name in (("one", "bin/ship"), ("two", "work/evals/score.py")):
+            git("checkout", "-qb", branch, base)
+            (self.root / name).write_bytes(self.source.read(name) + b"\n# " + branch.encode() + b"\n")
+            git("commit", "-qam", branch)
+            self.assertEqual(self.run_emitter("--check-tree").returncode, 0)
+        git("merge", "-q", "--no-edit", "one")
+        self.assertEqual(self.run_emitter("--check-tree").returncode, 0)
+
+    def test_check_tree_rejects_every_planted_corruption(self):
+        def edit(name, change):
+            data = self.source.json(name)
+            change(data)
+            return name, reader.encode(data)
+
+        def reseal(change):
+            """Damage the inventory and fix its seal, so only the deeper check can object."""
+            name, eco = edit("ECOSYSTEM.json", change)
+            seal = reader.digest(reader.encode(reader.decode(eco)["inspection"]))
+            return [(name, eco), edit("site-facts.json", lambda d: d.update(inventorySha256=seal))]
+
+        agents, readme = self.source.read("AGENTS.md"), self.source.read("README.md")
+        layers = self.source.json("layers.json")
+        faults = {
+            "schema": ([edit("ECOSYSTEM.json", lambda d: d.update(schema="siso.ecosystem/9"))], "ECOSYSTEM.json: schema"),
+            "inspection schema": (reseal(lambda d: d["inspection"].update(schema="other/1")), "identity"),
+            "facts schema": ([edit("site-facts.json", lambda d: d.update(schema="siso.site-facts/1"))], "site-facts.json: schema"),
+            "boot_bytes": (reseal(lambda d: d["inspection"].update(boot_bytes=d["inspection"]["boot_bytes"] - 1)), "boot_bytes"),
+            "seal": ([edit("site-facts.json", lambda d: d.update(inventorySha256="0" * 64))], "inventorySha256"),
+            "unsealed inventory": ([edit("ECOSYSTEM.json", lambda d: d["inspection"]["capabilities"][0].update(mode="read"))],
+                                   "inventorySha256"),
+            "inputs": ([edit("site-facts.json", lambda d: d.update(inputsSha256="0" * 64))], "inputsSha256"),
+            "public count": ([edit("site-facts.json", lambda d: d["counts"][0].update(value=9999))], "site-facts.json: counts"),
+            "inventory count": (reseal(lambda d: d["inspection"]["counts"].update(components=99)), "count: components"),
+            "lost field": (reseal(lambda d: d["inspection"].pop("edges")), "contract-fields"),
+            "not JSON": ([("ECOSYSTEM.json", b"<<<<<<< ours\n")], "invalid tracked input"),
+            "not canonical": ([("site-facts.json", self.source.read("site-facts.json") + b"\n")], "canonical"),
+            "hand-edited boot page": ([("AGENTS.md", agents.replace(b"public", b"secret", 1))], "AGENTS.md: text"),
+            "template without its page": ([(reader.TEMPLATE, self.source.read(reader.TEMPLATE) + b"new rule\n")], "AGENTS.md: text"),
+            "hand-edited README count": ([("README.md", readme.replace(b"**Tracked inventory**", b"**Edited inventory**"))],
+                                         "README.md: inventory"),
+            "boot page over budget": ([(reader.TEMPLATE, self.source.read(reader.TEMPLATE) + b"x" * 4096 + b"\n")], "boot-bytes"),
+            "layer edge to nowhere": ([("layers.json", reader.encode({**layers, "layers": [
+                {**layers["layers"][0], "mayImport": ["gone"]}, *layers["layers"][1:]]}))], "edge-endpoint"),
+            "broken sources": ([("SOURCES.json", b"{}\n")], "invalid tracked input"),
+            "miswired verb": ([("bin/siso", self.source.read("bin/siso").replace(b'"where": cmd_where', b'"where": cmd_have'))],
+                              "capability-set"),
+        }
+        for label, (edits, message) in faults.items():
+            with self.subTest(fault=label):
+                for name, data in edits:
+                    self.assertNotEqual(data, self.source.read(name))
+                    self.stage(name, data)
+                run = self.run_emitter("--check-tree")
+                self.doCleanups()
+                self.assertEqual(run.returncode, 1, run.stdout)
+                self.assertIn(message, run.stderr)
+        self.assertEqual(self.run_emitter("--check").returncode, 0)
+
+    def test_check_tree_needs_every_output_staged_and_present(self):
+        self.mutate("site-facts.json", self.source.read("site-facts.json").replace(b"\n", b" \n"))
+        self.assertIn("index differs", self.run_emitter("--check-tree").stderr)
+        (self.root / "site-facts.json").unlink()
+        run = self.run_emitter("--check-tree")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("MISSING site-facts.json", run.stderr)
+
+    def test_check_tree_rejects_a_render_that_changes_between_runs(self):
+        tree = reader.Tree(self.root)
+        _, outputs = reader.collect(tree)
+        self.assertEqual(reader.check_tree(self.root, tree, outputs), [])
+        problems = reader.check_tree(self.root, tree, {**outputs, "ECOSYSTEM.json": b"other"})
+        self.assertEqual(problems, ["UNSTABLE ECOSYSTEM.json: two renders differ"])
+
+    def test_ci_is_strict_on_release_branches_only(self):
+        ci = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertRegex(ci, r"HEAD_REF: \$\{\{ github\.head_ref \}\}\n +run: \|\n"
+                             r' +if \[\[ "\$HEAD_REF" == release/\* \]\]; then\n +python3 bin/emit-site-facts\.py --check\n'
+                             r" +else\n +python3 bin/emit-site-facts\.py --check-tree\n +fi\n")
 
     def test_inventory_never_promotes_signature_presence_to_verification(self):
         native, _ = reader.collect(self.source)
@@ -280,10 +395,11 @@ class Gateway(unittest.TestCase):
     def test_live_failure_does_not_change_offline_evidence(self):
         with patch.object(reader.http.client, "HTTPConnection", side_effect=OSError("offline")):
             report, code = reader.inspect(ROOT, gateway=True)
+        offline, _ = reader.inspect(ROOT)
         self.assertEqual(code, 2)
         self.assertFalse(report["complete"])
         self.assertEqual(report["gateway"], {"status": "unknown", "verified_tools": 0})
-        self.assertEqual(report["repos"][0]["state"], "verified")
+        self.assertEqual(report["repos"], offline["repos"])
 
 
 if __name__ == "__main__":

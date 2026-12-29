@@ -34,8 +34,15 @@ jobs:
           python-version: '3.12'
       - name: Layout, sources, import edges, single copies, private data
         run: python3 bin/check-repo.py
-      - name: Byte-for-byte inventory, boot page and site facts
-        run: python3 bin/emit-site-facts.py --check
+      - name: Inventory, boot page and site facts (byte-strict on release/*, render + consistency otherwise)
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          if [[ "$HEAD_REF" == release/* ]]; then
+            python3 bin/emit-site-facts.py --check
+          else
+            python3 bin/emit-site-facts.py --check-tree
+          fi
       - name: Inspection, CLI and planted damage (no skips)
         shell: bash
         run: |
@@ -63,16 +70,38 @@ jobs:
           python3 -m unittest runtime/skills/tests/test_skills.py 2>&1 | tee "$RUNNER_TEMP/skills.log"
           grep -Eq '^Ran [1-9][0-9]* tests' "$RUNNER_TEMP/skills.log"
           grep -qx 'OK' "$RUNNER_TEMP/skills.log"
+      - name: Resolve gitleaks release metadata
+        id: gitleaks-meta
+        env:
+          VERSION: 8.30.1
+          PLATFORM: ${{ runner.os }}-${{ runner.arch }}
+        run: |
+          case "$PLATFORM" in
+            Linux-X64) build=linux_x64 sum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb ;;
+            Linux-ARM64) build=linux_arm64 sum=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 ;;
+            macOS-ARM64) build=darwin_arm64 sum=b40ab0ae55c505963e365f271a8d3846efbc170aa17f2607f13df610a9aeb6a5 ;;
+            macOS-X64) build=darwin_x64 sum=dfe101a4db2255fc85120ac7f3d25e4342c3c20cf749f2c20a18081af1952709 ;;
+            *) echo "Unsupported platform: $PLATFORM" >&2; exit 1 ;;
+          esac
+          {
+            echo "version=${VERSION}"
+            echo "build=${build}"
+            echo "sha256=${sum}"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/gitleaks.tgz
-          key: gitleaks-${{ runner.os }}-${{ runner.arch }}-8.30.1-551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          key: gitleaks-${{ runner.os }}-${{ runner.arch }}-${{ steps.gitleaks-meta.outputs.version }}-${{ steps.gitleaks-meta.outputs.sha256 }}
       - name: Install gitleaks
+        env:
+          VERSION: ${{ steps.gitleaks-meta.outputs.version }}
+          BUILD: ${{ steps.gitleaks-meta.outputs.build }}
+          SHA256: ${{ steps.gitleaks-meta.outputs.sha256 }}
         run: |
           if [[ ! -f "$RUNNER_TEMP/gitleaks.tgz" ]]; then
-            curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+            curl -fsSL -o "$RUNNER_TEMP/gitleaks.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${VERSION}/gitleaks_${VERSION}_${BUILD}.tar.gz"
           fi
-          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
+          echo "$SHA256  $RUNNER_TEMP/gitleaks.tgz" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/bin" && tar xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP/bin" gitleaks
           echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Secrets, whole tree
