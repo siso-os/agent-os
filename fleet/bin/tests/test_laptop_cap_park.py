@@ -16,9 +16,9 @@ class Park(unittest.TestCase):
         os.makedirs(os.path.join(self.src, name, "in"))
         with open(os.path.join(self.src, name, "in", "file"), "wb") as f: f.write(os.urandom(kb * 1024))
 
-    def run_park(self, *args, idle="0.001", expire="24", cwd=None):
+    def run_park(self, *args, idle="0.001", expire="24", max_mb="1536", cwd=None):
         time.sleep(.1)
-        env = dict(os.environ, LAPTOP_CAP_PARK_FROM=self.src, LAPTOP_CAP_PARK_TO=self.dst, LAPTOP_CAP_PARK_MIN_MB="0.1", LAPTOP_CAP_PARK_IDLE_MIN=idle, LAPTOP_CAP_PARK_EXPIRE_HOURS=expire)
+        env = dict(os.environ, LAPTOP_CAP_PARK_FROM=self.src, LAPTOP_CAP_PARK_TO=self.dst, LAPTOP_CAP_PARK_MIN_MB="0.1", LAPTOP_CAP_PARK_IDLE_MIN=idle, LAPTOP_CAP_PARK_EXPIRE_HOURS=expire, LAPTOP_CAP_PARK_MAX_MB=max_mb)
         p = subprocess.run([sys.executable, PARK, *args], capture_output=True, text=True, env=env, timeout=60)
         self.assertEqual(p.returncode, 0, p.stderr)
         return p.stdout
@@ -79,6 +79,62 @@ class Park(unittest.TestCase):
         self.entry("done"); self.run_park("--go"); self.run_park("--go")
         self.assertEqual(os.listdir(self.dst), ["done"])
         os.unlink(os.path.join(self.src, "done")); self.run_park("--go")
+        self.assertEqual(os.listdir(self.dst), [])
+
+    def _age_parked(self, name, hours):
+        ts = time.time() - hours * 3600
+        for p in (os.path.join(self.src, name), os.path.join(self.dst, name), os.path.join(self.dst, name, "in"), os.path.join(self.dst, name, "in", "file")):
+            os.utime(p, (ts, ts), follow_symlinks=False)
+
+    def test_max_mb_evicts_oldest_unbusy_entries_and_unlinks_them(self):
+        for name in ("old", "mid", "new"):
+            self.entry(name, kb=200)
+        self.run_park("--go")
+        self._age_parked("old", 10)
+        self._age_parked("mid", 5)
+        self._age_parked("new", 1)
+
+        # Cap disabled (0) keeps all three
+        self.run_park("--go", max_mb="0")
+        self.assertEqual(sorted(os.listdir(self.dst)), ["mid", "new", "old"])
+
+        # Dry run reports oldest over cap without mutating
+        out = self.run_park(max_mb="0.45")
+        self.assertIn("would remove", out)
+        self.assertIn("old", out)
+        self.assertTrue(self.linked("old"))
+
+        # Apply evicts oldest + unlinks its /tmp symlink, keeping newer entries under cap
+        self.run_park("--go", max_mb="0.45")
+        self.assertFalse(self.linked("old"))
+        self.assertEqual(sorted(os.listdir(self.dst)), ["mid", "new"])
+        self.assertTrue(self.linked("mid"))
+        self.assertTrue(self.linked("new"))
+
+    def test_max_mb_never_evicts_busy_entry(self):
+        for name in ("old", "mid", "new"):
+            self.entry(name, kb=200)
+        self.run_park("--go")
+        self._age_parked("old", 10)
+        self._age_parked("mid", 5)
+        self._age_parked("new", 1)
+
+        with open(os.path.join(self.dst, "old", "in", "file"), "rb"):
+            self.run_park("--go", max_mb="0.45")
+            self.assertTrue(self.linked("old"))
+            self.assertFalse(self.linked("mid"))
+            self.assertTrue(self.linked("new"))
+            self.assertEqual(sorted(os.listdir(self.dst)), ["new", "old"])
+
+    def test_drop_removes_read_only_owned_subtrees(self):
+        self.entry("ro-release")
+        ro_dir = os.path.join(self.src, "ro-release", "in")
+        self.run_park("--go")
+        dst_ro = os.path.join(self.dst, "ro-release", "in")
+        os.chmod(dst_ro, 0o555)
+        self.addCleanup(lambda: os.path.exists(dst_ro) and os.chmod(dst_ro, 0o755))
+        os.unlink(os.path.join(self.src, "ro-release"))
+        self.run_park("--go")
         self.assertEqual(os.listdir(self.dst), [])
 
 
