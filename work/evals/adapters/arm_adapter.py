@@ -176,6 +176,8 @@ def execute_arm(
                 extra_env["SISO_AGENT_OS_MOUNT"] = agent_os_meta["mount_dir"]
                 extra_env["SISO_HOOKS_MANIFEST"] = agent_os_meta["hooks_manifest"]
                 extra_env["SISO_AGENT_INSTRUCTIONS"] = agent_os_meta["instructions_file"]
+            else:
+                wr.assert_stock_home_clean(home_dir)
 
             env = wr.build_sanitized_env(
                 home_dir,
