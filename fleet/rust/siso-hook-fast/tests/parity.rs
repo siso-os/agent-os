@@ -11,14 +11,15 @@ fn kit() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../runtime/hooks").canonicalize().unwrap()
 }
 
-/// A home of its own, with an overlay that fences one folder and a diet hook that rewrites as siso-diet-hook does.
+/// A home of its own, not in a temporary folder and with a repo in it: the walls let a throwaway folder and an agent's own worktree
+/// do what they stop in a checkout others share. With an overlay that fences one folder and a diet hook that rewrites as siso-diet-hook does.
 struct Home(PathBuf);
 
 impl Home {
     fn new(name: &str) -> Home {
-        let at = std::env::temp_dir().join(format!("siso-hook-fast-{}-{name}", std::process::id()));
+        let at = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&at);
-        for dir in ["overlay", "work", ".local/bin", "tmp"] {
+        for dir in ["overlay", "work/.git", ".local/bin", "tmp"] {
             std::fs::create_dir_all(at.join(dir)).unwrap();
         }
         let at = at.canonicalize().unwrap();
