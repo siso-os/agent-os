@@ -110,7 +110,13 @@ fn cases(work: &Path) -> Vec<Case> {
         ("git reset --hard HEAD~1", "deny", true), ("cd /srv/x && git reset --hard", "deny", true), ("git reset '--hard'", "deny", true), ("git worktree remove --force ../x", "deny", true),
         ("git checkout -- a.txt", "deny", true), ("pkill -f node", "deny", true), ("rm -rf /", "deny", true), ("rm -rf ~", "deny", true), ("rm -r -f ~/", "deny", true),
         ("rm -rf $HOME", "deny", false), ("sleep 300", "deny", false), ("ssh h 'rm -rf ~'", "deny", false), ("codex -m gpt-5", "deny", false), ("cat /srv/seat-two/x", "deny", false),
-        ("git commit -m 'see /home/user/x'", "deny", false), ("bash -c 'git push --force'", "silent", true), ("git status", "silent", true), ("ls -la | head -3 2>/dev/null", "silent", true),
+        ("git commit -m 'see /home/user/x'", "deny", false), ("git commit -m clean > /home/user/.cache/commit.log 2>&1", "silent", false),
+        ("git commit -m 'see /home/user/.cache/check.log'", "deny", false),
+        ("find / -name foo", "deny", true), ("cd /tmp && find / -name actionlint", "deny", true), ("sudo find / -name foo", "deny", true),
+        ("rg foo /", "deny", true), ("rg -e foo /", "deny", true), ("grep -rn foo /", "deny", true),
+        ("find / -maxdepth 1 -name foo", "silent", true), ("find / -xdev -name foo", "silent", true),
+        ("rg --max-depth 1 foo /", "silent", true), ("grep foo /", "silent", true), ("echo \"find / -name foo\"", "silent", true),
+        ("bash -c 'git push --force'", "silent", true), ("git status", "silent", true), ("ls -la | head -3 2>/dev/null", "silent", true),
         ("git push origin b", "silent", true), ("echo 'rm -rf /'", "silent", false), ("rm -rf ./build", "silent", false), ("rm -rf / && ls", "deny", false), ("echo \"$HOME\"", "silent", false),
     ] {
         all.push(("safety-guard", &[], bash(command), out, fast));
