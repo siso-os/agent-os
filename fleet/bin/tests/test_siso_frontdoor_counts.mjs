@@ -261,3 +261,17 @@ test('real repository passes wrapper --check with honest UNPROVEN 0/40 eval stat
   assert.match(parsed.counts.bedrockVersion, /^v\d+\.\d+\.\d+$/);
   assert.ok(parsed.linksChecked >= 15, `expected >= 15 checked relative links, got ${parsed.linksChecked}`);
 });
+
+test('a finished eval run says who won, so a loss never reads as neutral', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'frontdoor-verdict-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const evalDir = join(dir, 'work', 'evals');
+  writeFile(join(evalDir, 'jobs.jsonl'), '{"id":"job-01"}\n');
+  const status = (completed, result) => {
+    writeFile(join(evalDir, 'contract.json'), JSON.stringify({ status: 'measured', jobs_completed: completed, result }));
+    return collectFrontdoorCounts(dir).evalStatus;
+  };
+  assert.equal(status(1, { verdict: 'DOES_NOT_BEAT_STOCK' }), 'DOES_NOT_BEAT_STOCK');
+  assert.equal(status(1, { verdict: 'BEATS_STOCK' }), 'BEATS_STOCK');
+  assert.equal(status(0, { verdict: 'BEATS_STOCK' }), 'UNPROVEN');
+});

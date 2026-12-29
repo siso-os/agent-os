@@ -11,6 +11,8 @@ BIN = Path(__file__).resolve().parents[1]
 ROOT = BIN.parent
 sys.path.insert(0, str(BIN))
 import inspect_ecosystem as reader
+sys.path.insert(0, str(BIN.parent))
+from work.evals import score
 
 
 class Contract(unittest.TestCase):
@@ -349,11 +351,20 @@ class GitInventory(unittest.TestCase):
                         "checkout_sha256": checkout,
                     }
                 )
-        completed, score_val, proven = reader._validate_eval_results(contract, jobs, rows[:-1])
-        self.assertEqual((completed, score_val, proven), (39, None, False))
+        self.assertEqual(reader._validate_eval_results(contract, jobs, rows[:-1]), (39, None, False, "UNPROVEN"))
+        self.assertEqual(reader._validate_eval_results(contract, jobs, rows), (40, 7.0, True, "BEATS_STOCK"))
 
-        completed_full, score_full, proven_full = reader._validate_eval_results(contract, jobs, rows)
-        self.assertEqual((completed_full, score_full, proven_full), (40, 7.0, True))
+        # A finished run that lost is still measured, and must say that it lost. The scorer must agree every time.
+        def planted(cost, failed=0):
+            return [{**r, "cost": cost, "passed": at >= failed * 2} if r["arm"] == "ours" else r
+                    for at, r in enumerate(rows)]
+        for name, run, verdict in (("dearer", planted(12.0), "DOES_NOT_BEAT_STOCK"),
+                                   ("only 19% cheaper", planted(8.1), "DOES_NOT_BEAT_STOCK"),
+                                   ("cheaper with one job fewer", planted(5.0, 1), "DOES_NOT_BEAT_STOCK"),
+                                   ("20% cheaper", planted(8.0), "BEATS_STOCK")):
+            with self.subTest(name):
+                self.assertEqual(reader._validate_eval_results(contract, jobs, run)[2:], (True, verdict))
+                self.assertEqual(score.judge(contract, jobs, run)["verdict"], verdict)
 
 
 class Gateway(unittest.TestCase):

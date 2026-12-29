@@ -225,5 +225,20 @@ class Score(unittest.TestCase):
         self.assertEqual(self.verdict(full, [{**JOBS[0], 'base': 'main'}, *JOBS[1:]]), 'UNPROVEN')
 
 
+class PublishedResult(unittest.TestCase):
+    """The words in contract.json are only what the scorer says about the committed rows."""
+
+    def test_contract_result_is_the_scorers_answer(self):
+        if 'results_file' not in CONTRACT:
+            self.assertNotIn('result', CONTRACT, 'a result needs its rows')
+            self.assertEqual(CONTRACT['status'], 'not_run')
+            return
+        answer = score.judge(CONTRACT, LIVE_JOBS, score.rows(score.HERE / CONTRACT['results_file']))
+        self.assertEqual(CONTRACT['status'], 'measured')
+        self.assertEqual(answer['gaps'], [])
+        for key in ('verdict', 'cheaper_by', 'arms'):
+            self.assertEqual(CONTRACT['result'][key], answer[key])
+
+
 if __name__ == '__main__':
     unittest.main()

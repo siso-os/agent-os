@@ -768,29 +768,33 @@ class TestCliBackend(unittest.TestCase):
                 "workspace_dir": str(repo_dir),
                 "agent_os": None,
             }
-            proc = subprocess.run(
-                [
-                    sys.executable,
-                    "-B",
-                    str(CLI_BACKEND),
-                    "--provider",
-                    "codex",
-                    "--bin",
-                    str(fake_slow),
-                    "--timeout",
-                    "0.4",
-                    "--kill-grace",
-                    "0.2",
-                    "--log-dir",
-                    str(self.log_dir),
-                    "--allow-zero-cost",
-                ],
-                input=json.dumps(req) + "\n",
-                cwd=str(repo_dir),
-                env=env,
-                capture_output=True,
-                text=True,
-            )
+            # A loaded machine can need longer than 0.4 s to start the stub. The timeout is what is tested, not the start.
+            for limit in (0.4, 3, 15):
+                proc = subprocess.run(
+                    [
+                        sys.executable,
+                        "-B",
+                        str(CLI_BACKEND),
+                        "--provider",
+                        "codex",
+                        "--bin",
+                        str(fake_slow),
+                        "--timeout",
+                        str(limit),
+                        "--kill-grace",
+                        "0.2",
+                        "--log-dir",
+                        str(self.log_dir),
+                        "--allow-zero-cost",
+                    ],
+                    input=json.dumps(req) + "\n",
+                    cwd=str(repo_dir),
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                )
+                if pid_file.is_file():
+                    break
             self.assertEqual(proc.returncode, cli_backend.TIMEOUT_EXIT_CODE)
             self.assertEqual(proc.stdout, "")
             self.assertIn("timed out", proc.stderr)

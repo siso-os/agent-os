@@ -249,17 +249,21 @@ def _validate_eval_results(contract, job_rows, result_rows):
         validated_pairs += 1
 
     if has_gap or validated_pairs != target:
-        return validated_pairs, None, False
+        return validated_pairs, None, False, "UNPROVEN"
 
-    arms = {}
+    arms, wins = {}, {}
     for arm in arm_names:
         mine = [seen[job_id, arm] for job_id in job_by_id]
         cost = sum(r["cost"] for r in mine)
         passed = sum(1 for r in mine if r["passed"])
         if passed == 0:
-            return validated_pairs, None, False
+            return validated_pairs, None, False, "UNPROVEN"
         arms[arm] = cost / passed
-    return validated_pairs, round(arms["ours"], 4), True
+        wins[arm] = passed
+    # The same rule as work/evals/score.py. A finished run that lost must read as a loss, not as "measured".
+    cheaper = 1 - arms["ours"] / arms["stock"]
+    won = cheaper >= contract["min_improvement"] - 1e-9 and wins["ours"] >= wins["stock"]
+    return validated_pairs, round(arms["ours"], 4), True, "BEATS_STOCK" if won else "DOES_NOT_BEAT_STOCK"
 
 
 def eval_receipt(tree):
@@ -303,7 +307,7 @@ def eval_receipt(tree):
 
     raw_results = tree.read(results_rel)
     result_rows = [decode(line) for line in raw_results.splitlines() if line.strip()]
-    completed, derived_score, proven = _validate_eval_results(contract, job_rows, result_rows)
+    completed, derived_score, proven, verdict = _validate_eval_results(contract, job_rows, result_rows)
     measured_at = contract.get("measured_at")
     has_measured_at = isinstance(measured_at, str) and bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", measured_at))
     if not proven or not has_measured_at:
@@ -338,7 +342,8 @@ def eval_receipt(tree):
         "results_sha256": digest(raw_results),
         "measured_at": measured_at,
         "min_improvement_pct": round(contract["min_improvement"] * 100),
-        "summary": f"MEASURED ({completed}/{target} validated)",
+        "verdict": verdict,
+        "summary": f"MEASURED: {verdict} ({completed}/{target} validated)",
     }
 
 

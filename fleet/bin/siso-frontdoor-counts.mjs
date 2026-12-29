@@ -109,7 +109,9 @@ function countEvalTasks(root) {
       : 0;
   const rawStatus = ecoEval?.status ?? contract?.status ?? 'not_run';
   const proven = rawStatus === 'measured' && tasks > 0 && completed >= tasks;
-  const status = proven ? 'MEASURED' : 'UNPROVEN';
+  // A finished run says who won. test_score.py checks this verdict against score.py on the committed rows.
+  const verdict = contract?.result?.verdict;
+  const status = !proven ? 'UNPROVEN' : ['BEATS_STOCK', 'DOES_NOT_BEAT_STOCK'].includes(verdict) ? verdict : 'MEASURED';
 
   return {
     evalTasks: tasks,
