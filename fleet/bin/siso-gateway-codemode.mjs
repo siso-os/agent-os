@@ -1110,12 +1110,18 @@ export function createCodeModeHandler({
     if (!isPlainObject(rpc)) {
       return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } };
     }
+    if (rpc.method === undefined && (rpc.result !== undefined || rpc.error !== undefined)) {
+      return null;
+    }
     const isNotification = rpc.id === undefined || rpc.id === null;
     const id = rpc.id ?? null;
-    const method = rpc.method;
+    const method = typeof rpc.method === 'string' && rpc.method.trim() ? rpc.method.trim() : null;
+    if (!method) {
+      return { jsonrpc: '2.0', id, error: { code: -32600, message: 'Invalid Request: missing method' } };
+    }
     const params = isPlainObject(rpc.params) ? rpc.params : {};
 
-    if (isNotification && typeof method === 'string' && method.startsWith('notifications/')) {
+    if (isNotification && method.startsWith('notifications/')) {
       return null;
     }
     if (method === 'initialize') {
@@ -1130,16 +1136,25 @@ export function createCodeModeHandler({
       };
     }
     if (method === 'ping') {
-      return { jsonrpc: '2.0', id, result: {} };
+      return isNotification ? null : { jsonrpc: '2.0', id, result: {} };
     }
     if (method === 'tools/list') {
       return { jsonrpc: '2.0', id, result: { tools: codeModeTools } };
     }
     if (method === 'resources/list') {
-      return { jsonrpc: '2.0', id, result: { resources: [] } };
+      return isNotification ? null : { jsonrpc: '2.0', id, result: { resources: [] } };
+    }
+    if (method === 'resources/templates/list') {
+      return isNotification ? null : { jsonrpc: '2.0', id, result: { resourceTemplates: [] } };
     }
     if (method === 'prompts/list') {
-      return { jsonrpc: '2.0', id, result: { prompts: [] } };
+      return isNotification ? null : { jsonrpc: '2.0', id, result: { prompts: [] } };
+    }
+    if (method === 'logging/setLevel') {
+      return isNotification ? null : { jsonrpc: '2.0', id, result: {} };
+    }
+    if (method === 'completion/complete') {
+      return isNotification ? null : { jsonrpc: '2.0', id, result: { completion: { values: [], hasMore: false } } };
     }
     if (method === 'tools/call') {
       const inBytes = Buffer.byteLength(JSON.stringify(rpc), 'utf8');
@@ -1148,7 +1163,7 @@ export function createCodeModeHandler({
     if (isNotification) {
       return null;
     }
-    return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${String(method)}` } };
+    return { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } };
   }
 
   return {
