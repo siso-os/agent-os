@@ -23,7 +23,7 @@ import tempfile
 import time
 import tomllib
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor, wait
 from pathlib import Path
 
 # Only these public trees can enter an archive. Overlay values come from the separate checkout at install time.
@@ -704,15 +704,30 @@ def check_release_files(rel_dir: Path) -> tuple[str, str, list[dict]]:
 PROBES = 4  # Node starts at once: each is mostly start-up, and more would push a busy machine into the time limit
 
 
-def first_bad(check, items: list) -> tuple[str, str]:
-    """`check` on every item, a few at a time. The answer is the one a plain loop would give: the first bad one in list order."""
+def first_bad(check, items: list, limit: float) -> tuple[str, str]:
+    """`check(item, seconds)` on every item, a few at a time. The answer is the one a plain loop would give: the first bad one in
+    list order. A busy machine is not a broken hook, so one that runs over gets a longer try, and gets it alone: from the first
+    that runs over, nothing new starts beside another, and the rest go one by one."""
     with ThreadPoolExecutor(PROBES) as pool:
-        futures = [pool.submit(check, item) for item in items]
+        futures = [pool.submit(check, item, limit) for item in items]
         try:
-            return next((got for got in (f.result() for f in futures) if got[0] != "ok"), ("ok", ""))
+            for item, future in zip(items, futures):
+                try:
+                    got = future.result()
+                except (subprocess.TimeoutExpired, CancelledError) as late:
+                    wait([f for f in futures if not f.cancel()])
+                    try:
+                        got = check(item, limit * 6 if isinstance(late, subprocess.TimeoutExpired) else limit)
+                    except subprocess.TimeoutExpired:
+                        if not isinstance(late, CancelledError):
+                            raise
+                        got = check(item, limit * 6)
+                if got[0] != "ok":
+                    return got
         finally:
             for f in futures:
                 f.cancel()
+    return ("ok", "")
 
 
 def check_hooks(home: Path, rel_dir: Path, hooks: list[dict]) -> tuple[str, str]:
@@ -720,13 +735,9 @@ def check_hooks(home: Path, rel_dir: Path, hooks: list[dict]) -> tuple[str, str]
     timeout = float(os.environ.get("SISO_SEATS_CHECK_TIMEOUT", "5"))
 
     def node_run(*args: str, **kwargs) -> subprocess.CompletedProcess:
-        """A hook that runs over gets one longer try: a busy machine is not a broken hook."""
-        try:
-            return run_cmd([node, *args], timeout=timeout, **kwargs)
-        except subprocess.TimeoutExpired:
-            return run_cmd([node, *args], timeout=timeout * 6, **kwargs)
+        return run_cmd([node, *args], **kwargs)
 
-    def probe(hook: dict) -> tuple[str, str]:
+    def probe(hook: dict, limit: float) -> tuple[str, str]:
         hook_file = rel_dir / "hooks" / hook["file"]
         if not hook_file.is_file() or not os.access(hook_file, os.R_OK):
             return ("broken", f"missing or unreadable hook {hook['file']}")
@@ -736,29 +747,30 @@ def check_hooks(home: Path, rel_dir: Path, hooks: list[dict]) -> tuple[str, str]
             return ("ok", "")
         try:
             # Node parses the whole file before it runs a line, so this also catches a hook with a syntax error.
-            ran = node_run(str(hook_file), input_text="{broken", extra_env={"HOME": str(home)})
+            ran = node_run(str(hook_file), input_text="{broken", extra_env={"HOME": str(home)}, timeout=limit)
             if ran.returncode != 0:
                 why = next((f": {line[:120]}" for line in ran.stderr.splitlines() if re.match(r"\w*Error\b", line)), "")
                 return ("broken", f"hook self-check failed in {hook['file']} (exit {ran.returncode}){why}")
             # With an overlay it cannot read, this one refuses every command. That release must not reach a seat.
             if hook.get("id") == "merge-guard":
                 asked = json.dumps({"tool_name": "Bash", "tool_input": {"command": "true"}})
-                said = node_run(str(hook_file), input_text=asked, extra_env={"HOME": str(home)}).stdout.strip()
+                said = node_run(str(hook_file), input_text=asked, extra_env={"HOME": str(home)}, timeout=limit).stdout.strip()
                 if said:
                     return ("broken", f"{hook['file']} refuses a harmless command: {said[:300]}")
-        except subprocess.TimeoutExpired:
-            return ("could-not-tell", f"hook check timed out ({hook['file']})")
         except OSError as exc:
             return ("could-not-tell", f"cannot run node ({exc.strerror or exc})")
         return ("ok", "")
 
-    bad = first_bad(probe, hooks)
-    if bad[0] != "ok":
-        return bad
-    return replay(home, rel_dir, hooks, node_run) if node else ("ok", "")
+    try:
+        bad = first_bad(probe, hooks, timeout)
+        if bad[0] != "ok":
+            return bad
+        return replay(home, rel_dir, hooks, node_run, timeout) if node else ("ok", "")
+    except subprocess.TimeoutExpired as exc:
+        return ("could-not-tell", f"hook check timed out ({Path(exc.cmd[1]).relative_to(rel_dir / 'hooks')})")
 
 
-def replay(home: Path, rel_dir: Path, hooks: list[dict], node_run) -> tuple[str, str]:
+def replay(home: Path, rel_dir: Path, hooks: list[dict], node_run, timeout: float) -> tuple[str, str]:
     """Run the release's recorded inputs (hooks/selfcheck.json): a guard that no longer refuses what it must, or refuses a
     harmless call, never reaches a seat."""
     cases_file = rel_dir / "hooks/selfcheck.json"
@@ -769,7 +781,7 @@ def replay(home: Path, rel_dir: Path, hooks: list[dict], node_run) -> tuple[str,
         return ("broken", "invalid hooks/selfcheck.json")
     files = {h["id"]: h["file"] for h in hooks}
 
-    def ask(case: dict) -> tuple[str, str]:
+    def ask(case: dict, limit: float) -> tuple[str, str]:
         name = case["hook"]
         if name not in files:
             return ("broken", f"self-check names a hook the manifest does not have: {name}")
@@ -779,9 +791,7 @@ def replay(home: Path, rel_dir: Path, hooks: list[dict], node_run) -> tuple[str,
                 # From `/`: the guards allow more in a throwaway or one-owner folder, so the folder the installer happens to be
                 # run from must not change the answer.
                 ran = node_run(str(rel_dir / "hooks" / files[name]), *case.get("args", []), cwd="/",
-                               input_text=json.dumps({"cwd": "/", **case["input"]}), extra_env=env)
-            except subprocess.TimeoutExpired:
-                return ("could-not-tell", f"hook check timed out ({files[name]})")
+                               input_text=json.dumps({"cwd": "/", **case["input"]}), extra_env=env, timeout=limit)
             except OSError as exc:
                 return ("could-not-tell", f"cannot run node ({exc.strerror or exc})")
         said = ran.stdout.strip()
@@ -790,7 +800,7 @@ def replay(home: Path, rel_dir: Path, hooks: list[dict], node_run) -> tuple[str,
             return ("broken", f"{files[name]} failed its recorded input '{case['name']}' (exit {ran.returncode})")
         return ("ok", "")
 
-    return first_bad(ask, cases)
+    return first_bad(ask, cases, timeout)
 
 
 def find_bad_link(home: Path, kit_root: Path, rel_dir: Path) -> str:

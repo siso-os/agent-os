@@ -433,25 +433,52 @@ class PinnedRelease(unittest.TestCase):
 
 
 class Probes(unittest.TestCase):
-    def test_probes_run_side_by_side_and_the_first_bad_one_in_the_list_is_named(self):
+    def setUp(self):
         was, sys.dont_write_bytecode = sys.dont_write_bytecode, True
         self.addCleanup(setattr, sys, "dont_write_bytecode", was)
         loader = importlib.machinery.SourceFileLoader("siso_seats_probes", str(SEATS))
-        seats = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-        sys.modules[loader.name] = seats
+        self.seats = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        sys.modules[loader.name] = self.seats
         self.addCleanup(sys.modules.pop, loader.name)
-        loader.exec_module(seats)
-        gate = threading.Barrier(seats.PROBES, timeout=20)   # passes only when that many probes are running at once
+        loader.exec_module(self.seats)
 
-        def check(item):
-            if item < seats.PROBES:
+    def test_probes_run_side_by_side_and_the_first_bad_one_in_the_list_is_named(self):
+        gate = threading.Barrier(self.seats.PROBES, timeout=20)   # passes only when that many probes are running at once
+
+        def check(item, _limit):
+            if item < self.seats.PROBES:
                 gate.wait()
             time.sleep(0.2 if item == 1 else 0)   # the first bad one answers last
             return ("broken", str(item)) if item in (1, 3, 9) else ("ok", "")
 
-        self.assertEqual(seats.first_bad(check, list(range(12))), ("broken", "1"))
-        self.assertEqual(seats.first_bad(check, [4, 5, 6]), ("ok", ""))
-        self.assertEqual(seats.first_bad(check, []), ("ok", ""))
+        self.assertEqual(self.seats.first_bad(check, list(range(12)), 1), ("broken", "1"))
+        self.assertEqual(self.seats.first_bad(check, [4, 5, 6], 1), ("ok", ""))
+        self.assertEqual(self.seats.first_bad(check, [], 1), ("ok", ""))
+
+    def test_a_slow_probe_gets_its_longer_try_alone_and_every_probe_is_still_asked(self):
+        for never, bad, want in ((None, None, ("ok", "")), (None, 9, ("broken", "9")), (0, 9, None)):
+            lock, running, tries = threading.Lock(), [], []
+
+            def check(item, limit):
+                with lock:
+                    running.append(item)
+                    tries.append((item, limit, len(running)))
+                time.sleep(0.02)
+                with lock:
+                    running.remove(item)
+                if item == never or (item in (0, 2) and limit == 1):
+                    raise subprocess.TimeoutExpired(["node", str(item)], limit)
+                return ("broken", str(item)) if item == bad else ("ok", "")
+
+            with self.subTest(never=never, bad=bad):
+                if want is None:
+                    with self.assertRaises(subprocess.TimeoutExpired):
+                        self.seats.first_bad(check, list(range(12)), 1)
+                else:
+                    self.assertEqual(self.seats.first_bad(check, list(range(12)), 1), want)
+                    self.assertLessEqual(set(range(12 if bad is None else bad + 1)), {t[0] for t in tries})
+                    self.assertEqual([t[0] for t in tries if t[1] == 6], [0, 2])
+                self.assertEqual({t[2] for t in tries if t[1] == 6}, {1}, "a longer try ran beside another probe")
 
 
 if __name__ == "__main__":
