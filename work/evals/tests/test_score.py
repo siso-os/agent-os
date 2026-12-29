@@ -63,8 +63,8 @@ class Score(unittest.TestCase):
     def test_the_contract_is_the_one_we_agreed(self):
         self.assertEqual((CONTRACT['jobs'], CONTRACT['min_improvement'], set(CONTRACT['arms'])), (40, 0.20, {'ours', 'stock'}))
         self.assertEqual(CONTRACT['status'], 'not_run')
-        self.assertEqual(CONTRACT['suite_id'], 'siso.eval-suite/2')
-        self.assertEqual(CONTRACT['provenance']['previous_suite_version'], 1)
+        self.assertEqual(CONTRACT['suite_id'], 'siso.eval-suite/3')
+        self.assertEqual(CONTRACT['provenance']['previous_suite_version'], 2)
         self.assertEqual(len(LIVE_JOBS), 40)
         self.assertEqual(score.job_gaps(CONTRACT, LIVE_JOBS), [])
 

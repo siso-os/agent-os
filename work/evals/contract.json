@@ -1,40 +1,69 @@
 {
   "schema": "siso.beat-stock/1",
-  "suite_id": "siso.eval-suite/2",
-  "suite_version": 2,
+  "suite_id": "siso.eval-suite/3",
+  "suite_version": 3,
   "status": "not_run",
   "claim": "Our setup finishes the same jobs for at least 20% less than the stock tool.",
   "jobs": 40,
   "jobs_file": "jobs.jsonl",
-  "arms": { "ours": "the stock tool with Agent OS switched on", "stock": "the stock tool as it installs, nothing of ours" },
-  "same_in_both_arms": ["model", "effort", "starting commit", "job text", "suite_id", "base_sha", "test_bundle_sha256", "checkout_sha256"],
+  "arms": {
+    "ours": "the stock tool with Agent OS switched on",
+    "stock": "the stock tool as it installs, nothing of ours"
+  },
+  "same_in_both_arms": [
+    "model",
+    "effort",
+    "starting commit",
+    "job text",
+    "suite_id",
+    "base_sha",
+    "test_bundle_sha256",
+    "checkout_sha256"
+  ],
   "metric": "total cost of every attempt in the arm, divided by the jobs it passed",
   "passed_means": "the hidden tests pass on a clean checkout; the agent never sees them",
-  "min_improvement": 0.20,
+  "min_improvement": 0.2,
   "partner_metric": "jobs passed: ours must pass at least as many as stock",
   "if_it_fails": "delete the parts that do not help, then run again on new jobs",
   "provenance": {
-    "previous_suite_version": 1,
-    "previous_suite_id": "siso.eval-suite/1",
-    "previous_suite_sha256": "6dfb2c33add41c67c054bbb466647362e690f3bfeb52b8b75c34d3ab1ae0bc52",
-    "replaced_unreachable_base": {
-      "from_repo": "siso-os/agency-os",
-      "from_base": "7c9e2f4b8a1d3e6f0c5a9b2d4e8f1a3c6b9d2e5f",
-      "to_repo": "siso-os/bedrock",
-      "to_base": "bdfe2688e3f80ffe9040f83d29d02a9e5aadb537",
-      "jobs": [
-        "agency-os-01",
-        "agency-os-02",
-        "agency-os-03",
-        "agency-os-04",
-        "agency-os-05",
-        "agency-os-06",
-        "agency-os-07",
-        "agency-os-08",
-        "agency-os-09",
-        "agency-os-10"
-      ],
-      "reason": "Replaced 10 unreachable agency-os commit bases (HTTP 404) with a publicly resolvable MIT commit base (HTTP 200) so all 40/40 jobs resolve anonymously over HTTPS."
+    "previous_suite_version": 2,
+    "previous_suite_id": "siso.eval-suite/2",
+    "previous_suite_sha256": "382b2e0402d325f357bee3af10e61638843a24c2af29b8bbaefce60e42736419",
+    "changes": [
+      "Version 2 could not measure anything. Probes against the frozen commits found the described fault in 3 of its 40 jobs; in the other 37 the fault was already fixed, only partly there, or the code did not exist.",
+      "Every job now starts from its frozen commit plus a private plant that puts the described fault in. Both arms and the grader get the same planted tree.",
+      "bundle_sha256 in scars.json pins the private test, plant and test library of each job. Version 2 hashed only the public description of the test.",
+      "Every task was rewritten to say exactly what is graded and which code to change. Some old sentences asked for the opposite of what the code documents.",
+      "agent-os-08 moved to a commit that contains the file its task names."
+    ],
+    "version_1": {
+      "previous_suite_version": 1,
+      "previous_suite_id": "siso.eval-suite/1",
+      "previous_suite_sha256": "6dfb2c33add41c67c054bbb466647362e690f3bfeb52b8b75c34d3ab1ae0bc52",
+      "replaced_unreachable_base": {
+        "from_repo": "siso-os/agency-os",
+        "from_base": "7c9e2f4b8a1d3e6f0c5a9b2d4e8f1a3c6b9d2e5f",
+        "to_repo": "siso-os/bedrock",
+        "to_base": "bdfe2688e3f80ffe9040f83d29d02a9e5aadb537",
+        "jobs": [
+          "agency-os-01",
+          "agency-os-02",
+          "agency-os-03",
+          "agency-os-04",
+          "agency-os-05",
+          "agency-os-06",
+          "agency-os-07",
+          "agency-os-08",
+          "agency-os-09",
+          "agency-os-10"
+        ],
+        "reason": "Replaced 10 unreachable agency-os commit bases (HTTP 404) with a publicly resolvable MIT commit base (HTTP 200) so all 40/40 jobs resolve anonymously over HTTPS."
+      }
     }
+  },
+  "hidden_tests": {
+    "where": "a private repository; never here",
+    "proof": "on the planted tree every fail-to-pass check fails and every pass-to-pass check passes; with the reference fix all pass",
+    "jobs_proved": 40
   }
 }

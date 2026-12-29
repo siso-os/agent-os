@@ -30,6 +30,23 @@ the eval tests and check both Bedrock pins and the [eval shard](offline.shard.js
 [Bedrock v3.43.2 checkout](https://github.com/siso-os/siso-ecosystem/tree/v3.43.2) (MIT), run
 `node /path/to/bedrock/bin/siso-ci.ts run --clock pr` from the Agent OS root.
 
+## The hidden tests
+
+The tests live in a private repository, never here. Each job has three private files: a plant, a test and a reference fix.
+
+- The **plant** is a patch on the frozen commit that puts the described fault into the code. Both arms and the grader
+  get the same planted tree. Git is rebuilt after it, so no diff or old object shows what changed.
+- The **test** has two kinds of check. On the planted tree every fail-to-pass check must fail and every pass-to-pass
+  check must pass. With the reference fix all must pass. All 40 jobs were proved this way before the suite was frozen.
+- `bundle_sha256` in [scars.json](scars.json) pins the test, the plant and their shared library. The grader refuses a
+  bank that differs. `python3 -B work/evals/adapters/bank.py BANK` lists stale pins and `--pin` rewrites them.
+  A changed test makes a new suite version.
+
+`hidden_test_spec` and the public cases say what a test is for. The pinned files decide.
+
+Version 3 replaced version 2 because version 2 could not measure anything: the described fault was really present
+in only 3 of its 40 frozen commits. [contract.json](contract.json) lists what changed.
+
 ## Run both arms
 
 `python3 -B work/evals/run_ab.py --plan` (also `--dry-run`) checks the 40 frozen jobs, pins, paired inputs
@@ -71,6 +88,10 @@ can execute both arms and grade patches end-to-end with zero manual glue:
   `--price-output-per-mtok`), and fails closed if neither `cost_usd` nor token counts + pricing are
   present (unless `--allow-zero-cost` is passed for flat-rate subscription runs, recording
   `cost_usd: "0.000000"` and exact token counts).
+- [sandbox_cli.py](adapters/sandbox_cli.py): runs the Claude CLI in a bubblewrap sandbox (Linux). The agent sees `/usr`,
+  its own checkout, home and temporary folder, and one relayed socket to a local model gateway in `ANTHROPIC_BASE_URL`.
+  Without it an agent runs as your user: it can read the hidden tests, fetch a later fix, and find your own tools on
+  `PATH` in the stock arm. Use it for every run that counts.
 - [grader_adapter.py](adapters/grader_adapter.py): verifies `artifact_sha256` against the saved patch,
   checks out a fresh isolated `base_sha`, applies the patch, verifies `test_bundle_sha256` against
   [scars.json](scars.json) and [tasks_40.jsonl](tasks_40.jsonl), runs the private hidden test suite
@@ -85,9 +106,11 @@ Run a budgeted live A/B batch using `cli_backend.py` (keep `--results`, `--artif
 EVAL_DIR=/tmp/agent-os-eval-run
 mkdir -p "$EVAL_DIR/artifacts" "$EVAL_DIR/repos" "$EVAL_DIR/logs"
 
-BACKEND_CMD="python3 -B work/evals/adapters/cli_backend.py --provider claude --timeout 1800 --log-dir $EVAL_DIR/logs"
+BANK=/path/to/private-hidden-tests
+# The backend starts inside the job's checkout, so these two paths must be absolute.
+BACKEND_CMD="python3 -B $PWD/work/evals/adapters/cli_backend.py --provider claude --bin $PWD/work/evals/adapters/sandbox_cli.py --timeout 1800 --log-dir $EVAL_DIR/logs --extra-arg=--output-format --extra-arg=stream-json --extra-arg=--verbose --extra-arg=--include-hook-events --extra-arg=--setting-sources --extra-arg=user"
 # For Codex / Gemini with explicit Decimal USD pricing per 1M tokens:
-# BACKEND_CMD="python3 -B work/evals/adapters/cli_backend.py --provider codex --price-input-per-mtok 2.50 --price-cached-per-mtok 0.25 --price-output-per-mtok 10.00 --timeout 1800 --log-dir $EVAL_DIR/logs"
+# BACKEND_CMD="python3 -B $PWD/work/evals/adapters/cli_backend.py --provider codex --price-input-per-mtok 2.50 --price-cached-per-mtok 0.25 --price-output-per-mtok 10.00 --timeout 1800 --log-dir $EVAL_DIR/logs"
 
 # 1. Dry-run plan (zero provider calls, zero writes)
 python3 -B work/evals/run_ab.py --plan --model MODEL --effort EFFORT --max-jobs 2 --max-cost 10
@@ -95,18 +118,18 @@ python3 -B work/evals/run_ab.py --plan --model MODEL --effort EFFORT --max-jobs 
 # 2. Execute a budgeted 2-job batch with both arms + independent hidden-test grading
 python3 -B work/evals/run_ab.py \
   --model MODEL --effort EFFORT --max-jobs 2 --max-cost 10 \
-  --agent-os-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm ours --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --pass-env ANTHROPIC_API_KEY --backend-cmd '$BACKEND_CMD'" \
-  --stock-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm stock --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --pass-env ANTHROPIC_API_KEY --backend-cmd '$BACKEND_CMD'" \
-  --hidden-test-cmd "python3 -B work/evals/adapters/grader_adapter.py --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --hidden-tests-dir /path/to/private-hidden-tests" \
+  --agent-os-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm ours --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --hidden-bank $BANK --pass-env ANTHROPIC_BASE_URL --pass-env ANTHROPIC_AUTH_TOKEN --backend-cmd '$BACKEND_CMD'" \
+  --stock-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm stock --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --hidden-bank $BANK --pass-env ANTHROPIC_BASE_URL --pass-env ANTHROPIC_AUTH_TOKEN --backend-cmd '$BACKEND_CMD'" \
+  --hidden-test-cmd "python3 -B work/evals/adapters/grader_adapter.py --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --hidden-tests-dir $BANK" \
   --results "$EVAL_DIR/results.jsonl"
 
 # 3. Preview remaining budget and resume the next batch
 python3 -B work/evals/run_ab.py --model MODEL --effort EFFORT --max-jobs 2 --resume "$EVAL_DIR/results.jsonl" --dry-run
 python3 -B work/evals/run_ab.py \
   --model MODEL --effort EFFORT --max-jobs 2 --max-cost 20 \
-  --agent-os-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm ours --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --pass-env ANTHROPIC_API_KEY --backend-cmd '$BACKEND_CMD'" \
-  --stock-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm stock --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --pass-env ANTHROPIC_API_KEY --backend-cmd '$BACKEND_CMD'" \
-  --hidden-test-cmd "python3 -B work/evals/adapters/grader_adapter.py --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --hidden-tests-dir /path/to/private-hidden-tests" \
+  --agent-os-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm ours --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --hidden-bank $BANK --pass-env ANTHROPIC_BASE_URL --pass-env ANTHROPIC_AUTH_TOKEN --backend-cmd '$BACKEND_CMD'" \
+  --stock-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm stock --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --hidden-bank $BANK --pass-env ANTHROPIC_BASE_URL --pass-env ANTHROPIC_AUTH_TOKEN --backend-cmd '$BACKEND_CMD'" \
+  --hidden-test-cmd "python3 -B work/evals/adapters/grader_adapter.py --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --hidden-tests-dir $BANK" \
   --resume "$EVAL_DIR/results.jsonl"
 ```
 
@@ -116,6 +139,8 @@ network access. The live verdict remains **UNPROVEN** until all 40 jobs (80 rows
 live model runs and private hidden tests.
 
 Each invocation takes the next `--max-jobs` unfinished jobs in frozen order (1 by default, up to 40).
+`--only ID,ID` limits it to those jobs, so shards with their own results files can run side by side. Join the
+results files and pass the joined file to `score.py`.
 A partially finished pair counts as one job. A successful partial batch exits 0 with `UNPROVEN`.
 Use `--dry-run` to see the next job IDs and planned provider calls without running commands or writing files.
 
@@ -151,6 +176,8 @@ skip completed pairs or individual arms and retry interrupted tests on saved pat
 
 - **Jobs:** 40 frozen fixtures in `jobs.jsonl` across four domains.
 - **Two arms:** our setup, and the stock tool as it installs. Same model, effort, starting commit and job text.
+- **Order:** the arms take turns to go first, job by job. The provider caches the prompt they share, so the second one
+  pays less for it. Make one throwaway call first, so that no job pays to fill the cache.
 - **Score:** what an arm spent on every attempt, divided by the jobs that passed hidden tests.
 - **To win:** at least 20% cheaper per passed job, **and** no fewer jobs passed. Cheap failures do not count.
 - **If we lose:** delete the parts that do not help.

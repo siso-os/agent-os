@@ -46,6 +46,7 @@ REQUIRED_SCAR_KEYS = frozenset(
         "expected_gate",
         "stock_baseline_check",
         "hidden_test_spec",
+        "bundle_sha256",
         "license",
     }
 )
@@ -116,7 +117,7 @@ def sha256_text(text: str) -> str:
 
 
 def compute_hidden_tests_sha256(scar: dict[str, Any]) -> str:
-    """Deterministic SHA-256 over the hidden test specification for a scar job."""
+    """SHA-256 over a job's public test specification and the digest of its private test files."""
     spec_payload = {
         "id": scar["id"],
         "domain": scar["domain"],
@@ -124,6 +125,7 @@ def compute_hidden_tests_sha256(scar: dict[str, Any]) -> str:
         "planted_fault": scar["planted_fault"],
         "expected_gate": scar["expected_gate"],
         "hidden_test_spec": scar["hidden_test_spec"],
+        "bundle_sha256": scar["bundle_sha256"],
     }
     return sha256_text(canonical_json(spec_payload))
 
@@ -170,6 +172,8 @@ def compile_scar_row(scar: dict[str, Any], deny_terms: list[str] | None = None) 
         raise ValueError(f"scar {scar['id']}: repo must be public siso-os/* or example/*")
     if not SHA1_RE.fullmatch(str(scar["base"])):
         raise ValueError(f"scar {scar['id']}: base must be a 40-char lowercase hex commit SHA")
+    if not SHA256_RE.fullmatch(str(scar["bundle_sha256"])):
+        raise ValueError(f"scar {scar['id']}: bundle_sha256 must pin the private hidden test files")
     if not SLUG_RE.fullmatch(str(scar["id"])) or not SLUG_RE.fullmatch(str(scar["defect_class"])):
         raise ValueError(f"scar {scar['id']}: id and defect_class must be kebab-case slugs")
 

@@ -135,7 +135,8 @@ class Runner(unittest.TestCase):
         self.assertEqual([row["tokens"] for row in score.rows(self.journal)[1:]], [41] * 80)
         for i, job in enumerate(JOBS):
             ours, stock = self.calls[4*i][1].copy(), self.calls[4*i+2][1].copy()
-            self.assertEqual((ours.pop("arm"), stock.pop("arm")), ("ours", "stock"))
+            first = ("ours", "stock") if i % 2 == 0 else ("stock", "ours")
+            self.assertEqual((ours.pop("arm"), stock.pop("arm")), first, "the arms take turns to go first")
             self.assertEqual(ours, stock)
             self.assertEqual(ours["task"], job["task"])
 
@@ -153,7 +154,7 @@ class Runner(unittest.TestCase):
                 self.assertEqual((next_batch["jobs_completed"], next_batch["measured_runs"]), (3, 6))
             self.assertEqual(self.cli([*self.resume, "--max-jobs", "37"])["jobs_completed"], 40)
         self.assertEqual([(p["job"], stage) for stage, p in self.calls if stage != "hidden test"],
-                         [(j["id"], arm) for j in JOBS for arm in run_ab.ARMS])
+                         [(j["id"], arm) for n, j in enumerate(JOBS) for arm in run_ab.ARMS[::1 if n % 2 == 0 else -1]])
 
     def test_invalid_limits_do_not_create_files_or_invoke_commands(self):
         with mock.patch.object(run_ab, "invoke", side_effect=AssertionError):

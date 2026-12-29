@@ -22,10 +22,11 @@ from typing import Any
 EVALS_DIR = Path(__file__).resolve().parents[1]
 if __package__:
     from .. import scar_compiler, score, task_bank
-    from . import workspace_runner as wr
+    from . import bank, workspace_runner as wr
 else:
     sys.path.insert(0, str(EVALS_DIR))
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import bank  # type: ignore[no-redef]
     import scar_compiler  # type: ignore[no-redef]
     import score  # type: ignore[no-redef]
     import task_bank  # type: ignore[no-redef]
@@ -215,6 +216,9 @@ def grade_artifact(
 
     with wr.isolated_sandbox(prefix="siso-grade-") as (repo_dir, home_dir, tmp_dir):
         checkout_sha256 = wr.checkout_isolated_base(source_repo, effective_sha, repo_dir)
+        # Only an offline fixture has an aliased base. A frozen base always needs the pinned bank.
+        if hidden_tests_dir is not None and effective_sha == spec["base_sha"]:
+            _, checkout_sha256 = bank.plant(repo_dir, bank.load_plant(hidden_tests_dir, scar))
         applied = wr.apply_patch(repo_dir, patch_bytes)
         if not applied:
             passed = False

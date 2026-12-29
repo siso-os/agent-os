@@ -30,17 +30,17 @@ class FrozenEvalSuiteTest(unittest.TestCase):
         )
         self.assertEqual(report["eval_status"], "not_run")
         self.assertEqual(report["measured_runs"], 0)
-        self.assertEqual(report["suite_id"], "siso.eval-suite/2")
-        self.assertEqual(len(report["unique_bases"]), 4)
+        self.assertEqual(report["suite_id"], "siso.eval-suite/3")
+        self.assertEqual(len(report["unique_bases"]), 5)
         self.assertFalse(
             any(b["repo"] == "siso-os/agency-os" for b in report["unique_bases"]),
             "unreachable 404 siso-os/agency-os base must not remain in frozen jobs",
         )
 
         contract = json.loads(contract_path.read_text(encoding="utf-8"))
-        self.assertEqual(contract["provenance"]["previous_suite_version"], 1)
+        self.assertEqual(contract["provenance"]["previous_suite_version"], 2)
         self.assertEqual(
-            contract["provenance"]["replaced_unreachable_base"]["to_repo"],
+            contract["provenance"]["version_1"]["replaced_unreachable_base"]["to_repo"],
             "siso-os/bedrock",
         )
         jobs = score.rows(jobs_path)
@@ -73,8 +73,8 @@ class FrozenEvalSuiteTest(unittest.TestCase):
             base_fetcher=ok_fetcher,
         )
         self.assertTrue(ok_report["ok"], ok_report)
-        self.assertEqual(len(seen), 4)
-        self.assertEqual(len(ok_report["bases_checked"]), 4)
+        self.assertEqual(len(seen), 5)
+        self.assertEqual(len(ok_report["bases_checked"]), 5)
         self.assertTrue(all(row["ok"] and row["status"] == 200 for row in ok_report["bases_checked"]))
 
         def missing_fetcher(repo: str, base: str):

@@ -19,9 +19,10 @@ import sys
 from typing import Any
 
 if __package__:
-    from . import workspace_runner as wr
+    from . import bank, workspace_runner as wr
 else:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import bank  # type: ignore[no-redef]
     import workspace_runner as wr  # type: ignore[no-redef]
 
 DEFAULT_AGENT_OS_ROOT = Path(__file__).resolve().parents[3]
@@ -146,6 +147,7 @@ def execute_arm(
     mock_cost: float = 1.0,
     mock_tokens: int = 100,
     mock_patch_dir: Path | None = None,
+    hidden_bank: Path | None = None,
 ) -> dict[str, Any]:
     """Execute one isolated arm attempt or replay the saved idempotent attempt."""
     request = _validate_request(request_raw, expected_arm)
@@ -168,6 +170,9 @@ def execute_arm(
 
         with wr.isolated_sandbox(prefix=f"siso-arm-{request['arm']}-") as (repo_dir, home_dir, tmp_dir):
             checkout_sha256 = wr.checkout_isolated_base(source_repo, effective_sha, repo_dir)
+            if hidden_bank is not None:
+                patch = bank.load_plant(hidden_bank, bank.find_scar(request["job"]))
+                effective_sha, checkout_sha256 = bank.plant(repo_dir, patch)
 
             extra_env: dict[str, str] = {"SISO_EVAL_ARM": request["arm"]}
             agent_os_meta: dict[str, Any] | None = None
@@ -266,6 +271,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="model runner transport (default: json-stdio)",
     )
     parser.add_argument("--backend-cmd", help="trusted executable command (parsed with shlex.split, no shell)")
+    parser.add_argument("--hidden-bank", type=Path, help="private test bank; its plant puts the job's fault in the checkout")
     parser.add_argument("--agent-os-root", type=Path, default=DEFAULT_AGENT_OS_ROOT)
     parser.add_argument("--min-cost-floor", type=str, default="0", help="minimum remaining_cost required pre-flight")
     parser.add_argument("--pass-env", action="append", default=[], metavar="VAR", help="allowlisted env var for backend")
@@ -307,6 +313,7 @@ def main(argv: list[str] | None = None) -> int:
             mock_cost=args.mock_cost,
             mock_tokens=args.mock_tokens,
             mock_patch_dir=args.mock_patch_dir,
+            hidden_bank=args.hidden_bank,
         )
         print(json.dumps(result, sort_keys=True, allow_nan=False))
         return 0
