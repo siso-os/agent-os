@@ -1,0 +1,11 @@
+{
+  "schema": "siso.skills.keyring/1",
+  "keys": [
+    {
+      "key_id": "siso-skills-2026",
+      "algorithm": "ed25519",
+      "status": "active",
+      "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAaQzZeQxOqpAYj0BN8HK5Nrmt9zmQ6PTKgrRNJgPX3Uk=\n-----END PUBLIC KEY-----\n"
+    }
+  ]
+}

@@ -33,9 +33,9 @@
       "siso-lounge"
     ],
     "paths": [
-      "~/SISO_Workspace/_data/ideas-lounge/lounge.py",
-      "~/SISO_Workspace/_data/world-spellbook/quarantine_harvester.py",
-      "~/SISO_Workspace/_data/world-spellbook/query_spellbook.py"
+      "$SISO_WORKSPACE_DIR/_data/ideas-lounge/lounge.py",
+      "$SISO_WORKSPACE_DIR/_data/world-spellbook/quarantine_harvester.py",
+      "$SISO_WORKSPACE_DIR/_data/world-spellbook/query_spellbook.py"
     ],
     "schemas": [
       "siso.spell/1",
@@ -84,5 +84,5 @@
     "GQ-B12-001"
   ],
   "compilesToCantrip": false,
-  "spellSha256": "d7f6751e2472daf735436a431a52e673c3582b86ac2287df1255a19f0b53c5e0"
+  "spellSha256": "ed31812b2be1320d397e986e9eecbc7acfce830b5d98d80236e85c66671d301b"
 }

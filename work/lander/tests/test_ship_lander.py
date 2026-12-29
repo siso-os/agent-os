@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """bin/ship and bin/siso-lander against real git repos, real files and a GitHub that keeps GitHub's rules in memory."""
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -676,6 +677,17 @@ class Commands(StateCase):
             self.assertEqual(done.returncode, 0, done.stderr)
             json.loads(done.stdout)
             self.assertTrue(os.access(BIN / command[0], os.X_OK))
+
+
+def load_tests(loader, tests, _pattern):
+    """CI names this file only, so it also runs the landing line's tests and the review gate's."""
+    work = Path(__file__).resolve().parents[2]
+    for path in (work / 'lander/tests/test_landing_turn.py', work / 'review_gate/tests/test_review_gate.py'):
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        tests.addTests(loader.loadTestsFromModule(module))
+    return tests
 
 
 if __name__ == '__main__':

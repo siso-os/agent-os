@@ -58,7 +58,7 @@ const oldGpt = (model) => {
   return major < GPT_FLOOR[0] || (major === GPT_FLOOR[0] && minor < GPT_FLOOR[1]);
 };
 const refuseOldGpt = (model) => {
-  denyPreTool(`SISO model guard: ${model} is older than GPT-6.2, the oldest GPT model this house allows. Use gpt-6.2-sol (or gpt-6.2-astra).`);
+  denyPreTool(`SISO model guard: ${model} is older than GPT-6.2, the oldest GPT model this house allows. Use gpt-6.3-astra.`);
   process.exit(0);
 };
 // Houses, for the plan guard here and the house wall below, are the machine's own table in lib/houses.mjs. It names

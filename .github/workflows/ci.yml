@@ -280,7 +280,7 @@ jobs:
   voice:   # macOS only: types, tests, plists and shell scripts
     needs: voice-touched
     if: needs.voice-touched.outputs.voice == 'yes'
-    runs-on: macos-15
+    runs-on: macos-15-intel   # the plain macos-15 queue is starved: most voice jobs were cancelled waiting for one
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

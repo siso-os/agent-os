@@ -12,6 +12,8 @@ who may edit which files, which agent gets which job, what each agent sees, and 
 | [Fleet Raid](../runtime/skills/fleet-raid/SKILL.md) | `../bin/agent-os fleet-raid` | Index a checkout, validate scout reports and flag conflicting edits before dispatch. |
 | Routing | `bin/siso-route` | Checks who a job goes to before it starts, and what came back before it is accepted. |
 | Versions | `bin/siso-versions` | Compare local machine and app snapshots with expected releases. |
+| Owners | [`../bin/siso-org`](#who-owns-what), `org.py` | Says who owns a domain, repo or path, and fails when two owners overlap or something has none. |
+| Thread health | `thread_health.py` | Reads a JSON snapshot of threads and leases; flags oversized threads, frozen children, overlapping leases and double owners. `bin/t3-fleet-audit` reads a live T3 database instead. |
 | Code graph | `bin/siso-codegraph`, `tools/codegraph/` | Finds symbols, callers, near-duplicates and the tests a change can break, across repos. Also an MCP server: `bin/siso-codegraph-mcp`. |
 | Hooks | `../runtime/hooks/` (`fleet` profile) | Canonical Node hooks installed from `runtime/hooks/hooks.manifest.json`, holding merges until checks pass and enforcing fleet walls. |
 | Seats | [`siso-seats`](../runtime/hooks/bin/siso-seats) | Installs, updates and rolls back an agent's settings and hooks as one folder. |
@@ -86,6 +88,20 @@ Use `bin/siso-route return route.json result.json --outcomes ledger.jsonl` or se
 to a separate path outside the checkout. [Outcome receipts](../runtime/outcomes/README.md) record the result
 decision by role and artifact commit (gate commit for files without a commit). Failed checks count as quality
 failures. Other rejections are binding defects. Duplicate delivery and confirmation steps add no observations.
+
+## Who owns what
+
+```bash
+../bin/siso-org check                              # every problem, one a line; exit 1 if there is one
+../bin/siso-org who agent-os/docs/decisions/x.md   # its owner and that owner's host
+../bin/siso-org roster
+python3 thread_health.py snapshot.json             # exit 1: a thread or lease needs somebody
+```
+
+The registry is one JSON file: `--org FILE` or `SISO_FLEET_ORG`. Without either you get the made-up [org.example.json](org.example.json).
+[org.schema.json](org.schema.json) is its shape. Each domain has one owner, and every path in every listed repo has exactly one:
+a claim takes a whole repo (`**`), a folder or a file, and `except` cuts out what another owner holds. A registry that fails
+`check` answers nothing. Keep your real one out of a public repo.
 
 ## Your own settings
 

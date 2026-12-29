@@ -41,10 +41,13 @@ installed `siso-room` did not have pull request #809 yet.
 | Free disk | `statvfs` | `statvfs` |
 | Memory | `host_statistics64`, `sysctlbyname` | `/proc/meminfo`, cgroup v2 limits, `/proc/pressure/memory` |
 | Load | `getloadavg` | `getloadavg`, and the desktop's cgroup pressure files as in `bin/agent-room` |
+| Host name | `LocalHostName`; unknown is `mini` | `gethostname`: a name starting `mini` or `pitt` is that server, unknown is `laptop` |
 | Processes | `libproc`, `KERN_PROCARGS2` | `/proc/<pid>/stat` and `statm` |
 
 The rules for a new agent's RAM are those of #809: 192 to 384 MiB at 1.15 times the 90th-percentile worker on the Mini,
 256 to 1536 MiB at 1.25 times elsewhere.
+
+`SISO_HOST` overrides the host name on both, and a worker named in the overlay comes before either rule.
 
 ## Differences from Python
 
@@ -60,7 +63,7 @@ The rules for a new agent's RAM are those of #809: 192 to 384 MiB at 1.15 times 
 
 ## Tests
 
-`cargo test --release` runs 34 tests on macOS and 32 on Linux. They cover the cases of `test_agent_admission.py` and
+`cargo test --release` runs 36 tests on Linux. They cover the cases of `test_agent_admission.py` and
 `test_siso_room.py` that concern these three commands, and the claim and memory rules of siso-disk.
 `tests/program/parity.py` puts 9,038 made-up inputs through the real `bin/siso-room` and siso-disk code and compares
 every answer; the 4,000 for siso-disk are left out where it is not installed. `SISO_ROOM_PY=<path>` compares with another

@@ -2,6 +2,8 @@
 // Pure, fail-closed 70% BYOK utilization ceiling & daily/monthly token/USD cap governor.
 // Enforces ISOLATED_HOUSE tenant isolation with zero failover to shared pools.
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 export const BYOK_HARD_CAP_PCT = 70;
@@ -250,11 +252,43 @@ export function createHouseGovernor({
   });
 }
 
+/** Where the client box's meter writes current usage: one JSON object in the shape checkByokBudget() takes. */
+export function usageFile(env = process.env) {
+  return env.CLIENT_BYOK_USAGE_FILE || join(env.CLIENT_AGENT_STATE_HOME || join(homedir(), '.client-agent'), 'byok-usage.json');
+}
+
+/**
+ * PreToolUse gate for every host. Usage that is missing, unreadable, for another house or at the cap denies the call:
+ * a cap that opens when its meter is deleted is no cap.
+ */
+function runHook(argv) {
+  let antigravity = false;
+  try { antigravity = Boolean(JSON.parse(readFileSync(0, 'utf8'))?.toolCall); } catch { /* the cap holds whatever the payload */ }
+  const at = argv.indexOf('--house');
+  const file = usageFile();
+  let result;
+  try {
+    const usage = JSON.parse(readFileSync(file, 'utf8'));
+    result = checkByokBudget(isPlainObject(usage) ? { ...usage, expectedHouse: at < 0 ? '' : argv[at + 1] } : usage);
+  } catch {
+    result = block402('usage-unreadable');
+  }
+  if (result.allowed) return 0;
+  const used = result.usedPct === null ? '' : ` (${result.usedPct}% used, cap ${result.capPct}%)`;
+  const reason = `BYOK governor: ${result.reason}${used}. No tool runs until ${file} shows usage under the cap.`;
+  process.stdout.write(JSON.stringify(antigravity ? { decision: 'deny', reason } : {
+    hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason },
+  }));
+  return 0;
+}
+
 function runCli(argv = process.argv.slice(2)) {
+  if (argv.includes('--hook')) return runHook(argv);
   if (argv.includes('-h') || argv.includes('--help')) {
     process.stdout.write(
       'usage: byok-governor.mjs [json]\n' +
-      '       byok-governor.mjs < budget.json\n\n' +
+      '       byok-governor.mjs < budget.json\n' +
+      '       byok-governor.mjs --hook --house <slug>   (PreToolUse gate; reads the usage file)\n\n' +
       'Evaluates BYOK utilization (<=70% ceiling), USD/token caps, and ISOLATED_HOUSE isolation.\n' +
       'Exit codes: 0=ALLOW, 3=THROTTLE, 2=BLOCK_402.\n'
     );

@@ -1,0 +1,65 @@
+{
+  "schema": "siso.fleet-org/1",
+  "about": "A made-up fleet. Copy it, put in your own repos and hosts, and keep the real one outside a public repo.",
+  "hosts": ["build-host", "client-host"],
+  "domains": ["architecture", "bedrock", "agency-os", "agent-os", "great-library", "client-a", "client-b"],
+  "repos": [
+    "example-org/architecture",
+    "example-org/bedrock",
+    "example-org/agency-os",
+    "example-org/agent-os",
+    "example-org/great-library",
+    "example-org/client-a-app",
+    "example-org/client-b-app"
+  ],
+  "owners": [
+    {
+      "id": "chief-architect",
+      "role": "Where things go: boundaries and decision records",
+      "domains": ["architecture"],
+      "host": "build-host",
+      "claims": [
+        { "repo": "example-org/architecture", "path": "**" },
+        { "repo": "example-org/agent-os", "path": "docs/decisions/**" }
+      ]
+    },
+    {
+      "id": "bedrock-owner",
+      "role": "Checks, correct parts and machines",
+      "domains": ["bedrock"],
+      "host": "build-host",
+      "claims": [{ "repo": "example-org/bedrock", "path": "**" }]
+    },
+    {
+      "id": "agency-os-owner",
+      "role": "The business app",
+      "domains": ["agency-os"],
+      "host": "build-host",
+      "claims": [{ "repo": "example-org/agency-os", "path": "**" }]
+    },
+    {
+      "id": "agent-os-library-owner",
+      "role": "Agents, the fleet and the indexed open source",
+      "domains": ["agent-os", "great-library"],
+      "host": "build-host",
+      "claims": [
+        { "repo": "example-org/agent-os", "path": "**", "except": ["docs/decisions/**"] },
+        { "repo": "example-org/great-library", "path": "**" }
+      ]
+    },
+    {
+      "id": "client-a-owner",
+      "role": "Everything for client A",
+      "domains": ["client-a"],
+      "host": "client-host",
+      "claims": [{ "repo": "example-org/client-a-app", "path": "**" }]
+    },
+    {
+      "id": "client-b-owner",
+      "role": "Everything for client B",
+      "domains": ["client-b"],
+      "host": "client-host",
+      "claims": [{ "repo": "example-org/client-b-app", "path": "**" }]
+    }
+  ]
+}

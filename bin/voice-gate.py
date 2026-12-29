@@ -4,12 +4,13 @@ import subprocess
 import sys
 
 WORKFLOW = ".github/workflows/ci.yml"
-INPUTS = ("runtime/voice", "layers.json", "SOURCES.json", "bin/voice-gate.py")
+INPUTS = ("runtime/voice", "bin/voice-gate.py")   # the check reads nothing outside its own folder
+SETTINGS = {b"env", b"defaults"}   # the only top-level workflow settings that reach the voice job's commands
 VOICE = {b"voice", b"voice-touched"}
 
 
 def blocks(data: bytes) -> dict:
-    """Keep global settings and the two jobs verbatim. Reject ambiguous YAML layouts."""
+    """Keep the settings the voice job inherits and the two voice jobs verbatim. Reject ambiguous YAML layouts."""
     kept = {}
     seen = set()
     section = job = None
@@ -35,9 +36,9 @@ def blocks(data: bytes) -> dict:
                     raise ValueError("expected a block mapping")
             elif section is None or (section == b"jobs" and job is None):
                 raise ValueError("missing parent")
-        if job is None or job in VOICE:
+        if section in SETTINGS or job in VOICE:
             kept.setdefault((section, job), bytearray()).extend(line)
-    if not all((key, None) in kept for key in (b"on", b"env", b"jobs")):
+    if not all((key, None) in seen for key in (b"on", b"env", b"jobs")):
         raise ValueError("missing workflow settings")
     for name in VOICE:
         if not re.search(rb"^    runs-on: ", kept.get((b"jobs", name), b""), re.M):

@@ -10,5 +10,11 @@
     "SKILL.md": "21619553eb505c3b467e4f1eb07b89b45af481e87fd0fd5e3e803dc7cf53317a"
   },
   "content_sha256": "272bd538db675603edf5fb7a5ba12949502f02ec1a846ba5763b4cac9b6f5926",
-  "signatures": []
+  "signatures": [
+    {
+      "algorithm": "ed25519",
+      "key_id": "siso-skills-2026",
+      "signature_b64": "rIzZUK8BHdGtVzIPSzUedBHlHpkz79WJlQ+kfigqtUS/d0ULXr+WhPYyGhkfH6dB9fQSkMq3MlzXoryVlsiZAA=="
+    }
+  ]
 }
