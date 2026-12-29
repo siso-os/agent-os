@@ -156,6 +156,12 @@
       "profile": "fleet",
       "file": "hooks/end-check.mjs",
       "description": "Stop hook for Codex and Antigravity (--agy): runs the repository's .agents/hooks/stop-verify.sh when code changed and hands a failure back once."
+    },
+    {
+      "id": "scar-distill",
+      "profile": "baseline",
+      "file": "hooks/scar-distill.mjs",
+      "description": "Stop hook for Claude and Codex: when a reply says a real fault was fixed and the session left no test, SCARS.json row or siso-scar capture, asks for one, once a session. SISO_SCAR_DISTILL=0 turns it off."
     }
   ],
   "profiles": {
@@ -187,7 +193,8 @@
           "Stop": [
             { "hook": "verify-stop", "timeout": 10 },
             { "hook": "agent-state", "args": ["idle"], "async": true },
-            { "hook": "pending-stop", "args": ["stop"], "timeout": 10 }
+            { "hook": "pending-stop", "args": ["stop"], "timeout": 10 },
+            { "hook": "scar-distill", "timeout": 10 }
           ],
           "SessionEnd": [
             { "hook": "agent-state", "args": ["released"], "async": true }
@@ -218,7 +225,8 @@
           ],
           "Stop": [
             { "hook": "verify-stop", "timeout": 10 },
-            { "hook": "agent-state", "args": ["idle"] }
+            { "hook": "agent-state", "args": ["idle"] },
+            { "hook": "scar-distill", "timeout": 10 }
           ],
           "PreCompact": [
             { "hook": "checkpoint", "timeout": 10 }

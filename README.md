@@ -47,7 +47,7 @@ Live disk component counts below are scanned directly from this checkout and enf
 <!-- frontdoor-counts:start -->
 | Component | Live count | Source |
 |---|---|---|
-| Canonical hooks | **25** | [`runtime/hooks/hooks/`](runtime/hooks/hooks) |
+| Canonical hooks | **26** | [`runtime/hooks/hooks/`](runtime/hooks/hooks) |
 | Fleet CLI commands | **105** | [`fleet/bin/`](fleet/bin) |
 | Rust crates | **1** (`siso-room-fast`) | [`fleet/rust/`](fleet/rust) |
 | Frozen eval tasks | **40** (`UNPROVEN`: 0/40 live runs) | [`work/evals/jobs.jsonl`](work/evals/jobs.jsonl) |

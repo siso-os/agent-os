@@ -27,6 +27,7 @@ The installer writes versioned source under `~/.siso/agent-hooks/`, merges SISO-
 | `verify-stop` | `baseline` | Requires a post-mutation verification command before a completion claim |
 | `verification-state` | `baseline` | Tracks file mutations and verification commands from tool lifecycle events |
 | `pending-stop` | `baseline` | Stops a turn ending while the session's own background command or PR is still open |
+| `scar-distill` | `baseline` | Asks once a session for a test, a `SCARS.json` row or a `siso-scar capture` when a reply says a real fault was fixed and nothing guards it (`SISO_SCAR_DISTILL=0` turns it off) |
 | `advisor` | `baseline` | Opt-in pre-completion advisor consult after code edits |
 | `continual-learning` | `baseline` | Periodic memory-update prompt after completed turns |
 | `read-dedupe` | `baseline` | Hints when a previously read file is unchanged (runtime env-gated) |
