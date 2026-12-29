@@ -1,0 +1,14 @@
+#!/usr/bin/env python3
+"""Standalone launcher for siso-fleet-watchdog (works in-repo and inside extracted kit bundles)."""
+import sys
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+TOOLS_DIR = str(Path(__file__).resolve().parent.parent / "tools")
+if TOOLS_DIR not in sys.path:
+    sys.path.insert(0, TOOLS_DIR)
+
+from fleet_watchdog import watchdog  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(watchdog.main())
