@@ -66,7 +66,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(info["counts"]["capabilities.mcp"], 0)
         self.assertEqual(info["counts"]["capabilities.cli"], 11)
         self.assertEqual(info["counts"]["skills_signed_count"], 0)
-        self.assertEqual(info["counts"]["skills_unsigned_count"], 8)
+        self.assertEqual(info["counts"]["skills_unsigned_count"], 9)
         receipt = info["receipts"]["evals"]
         self.assertEqual(receipt, {"status": "not_run", "jobs_completed": 0, "jobs_target": 40, "score": None})
         self.assertEqual(facts["results"][0]["status"], "pending")
@@ -131,7 +131,7 @@ class GitInventory(unittest.TestCase):
         self.assertEqual(native["receipts"]["skills"]["signature_status"], "unverified")
         self.assertIsNone(native["counts"]["skills_signed_count"])
         counts = reader.decode(outputs["ECOSYSTEM.json"])["inspection"]["counts"]
-        self.assertEqual(counts["skills_unsigned_count"], 7)
+        self.assertEqual(counts["skills_unsigned_count"], 8)
         self.assertNotIn("skills_signed_count", counts)
 
     def test_same_count_verb_swap_fails_before_drift_and_leaves_ref_intact(self):

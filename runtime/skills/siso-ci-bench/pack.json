@@ -1,0 +1,14 @@
+{
+  "schema": "siso.skill-pack/1",
+  "id": "siso-ci-bench",
+  "version": "1.0.0",
+  "license": "MIT",
+  "domain": "bedrock",
+  "summary": "Benchmark any repository's CI across 7 edge cases (static smells, GHA queue vs compute, cold/warm/RSS clocks, N-run flake variance, commit fanout, test value, and physical speedup floor) and execute safe 10x CI cuts with mutation/proof parity.",
+  "install_hint": "python3 runtime/skills/verify.py --pack siso-ci-bench",
+  "files": {
+    "SKILL.md": "b0546bcb62851b64fda95f0e0186655ccec44c0b7431b28430b0eed22367bac2"
+  },
+  "content_sha256": "19fd91471a38dfae213c4dd080716baa32fc9f4b804a34d735709b2b6b0ebd65",
+  "signatures": []
+}

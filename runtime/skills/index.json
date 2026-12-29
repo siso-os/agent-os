@@ -94,6 +94,17 @@
       "install_hint": "bin/siso have open-source-intake && python3 runtime/skills/verify.py --pack open-source-intake",
       "content_sha256": "13474bc09f82d7e64781701a228d6ea2620eef6daa48414fc200bc0fe9f4413d",
       "skill_lines": 47
+    },
+    {
+      "id": "siso-ci-bench",
+      "path": "runtime/skills/siso-ci-bench",
+      "version": "1.0.0",
+      "license": "MIT",
+      "domain": "bedrock",
+      "summary": "Benchmark any repository's CI across 7 edge cases (static smells, GHA queue vs compute, cold/warm/RSS clocks, N-run flake variance, commit fanout, test value, and physical speedup floor) and execute safe 10x CI cuts with mutation/proof parity.",
+      "install_hint": "python3 runtime/skills/verify.py --pack siso-ci-bench",
+      "content_sha256": "19fd91471a38dfae213c4dd080716baa32fc9f4b804a34d735709b2b6b0ebd65",
+      "skill_lines": 40
     }
   ]
 }
