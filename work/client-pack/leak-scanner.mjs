@@ -65,7 +65,8 @@ const LEAK_RULES = [
   },
 ];
 
-const CODE_EXT_RE = /\.(?:m?js|cjs|ts)$/i;
+const CODE_EXT_RE = /\.(?:m?js|cjs|[cm]?ts|tsx)$/i;
+const TYPESCRIPT_RE = /\.(?:[cm]?ts|tsx)$/i;
 const IMPORT_SPECIFIER_RE = /(?:^|[;\n])\s*(?:import|export)\s+(?:[^'"\n]*?\s+from\s+)?['"]([^'"]+)['"]|(?:^|[^.\w$])(?:import|require)\(\s*['"]([^'"]+)['"]\s*\)/gm;
 
 function lineNumberAt(text, index) {
@@ -137,6 +138,14 @@ export function auditRuntimeDeps(filesMap) {
 
   for (const [archivePath, raw] of filesMap.entries()) {
     if (!CODE_EXT_RE.test(archivePath)) continue;
+    if (TYPESCRIPT_RE.test(archivePath)) {
+      violations.push({
+        rule: 'typescript-runtime-file',
+        path: archivePath,
+        line: 0,
+        message: 'TypeScript cannot run on Node 20: ship plain JavaScript',
+      });
+    }
     const text = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw);
     // Strip single-line and block comments so comment prose mentioning example imports is not misread.
     const stripped = text

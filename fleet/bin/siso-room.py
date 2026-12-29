@@ -27,6 +27,7 @@ MINI_SYSTEM_RESERVE_GIB = 4  # APFS headroom for macOS, VM and swap growth
 # emergency; new disk-spending work resumes above H+5. Here the tier is ADVISORY: admission keeps
 # the measured budgets and the 4 GiB Mini reserve from #234; mini-disk-floor acts on the tier.
 HOLD_GIB = {"mini": 30, "laptop": 20}
+LINUX_SERVERS = ("mini", "pitt")   # any other Linux machine is somebody's desktop
 TIER_MARGINS_GIB = (("healthy", 10), ("watch", 5), ("constrained", 0), ("hold", -10))
 RESUME_MARGIN_GIB = 5
 # Stable machine-readable codes for human reasons, so callers never parse prose.
@@ -112,21 +113,22 @@ def floor_tier(margin_bytes):
 
 
 def host_tier(host, space_mib):
-    # space is measured above the admission floor: the 4 GiB reserve on the Mini, the Disk OS floor on Linux.
+    # space is measured above the admission floor: the 4 GiB reserve on a Mac, the Disk OS floor on Linux.
     if host != "laptop":
-        return floor_tier(space_mib * MIB + (MINI_SYSTEM_RESERVE_GIB - HOLD_GIB["mini"]) * GIB)
+        measured_from = MINI_SYSTEM_RESERVE_GIB if sys.platform == "darwin" else HOLD_GIB["laptop"]
+        return floor_tier(space_mib * MIB + (measured_from - HOLD_GIB["mini"]) * GIB)
     return floor_tier(space_mib * MIB)
 
 
 def workers():
-    """The Macs that are not the Mini: `workers` in factory/overlay/bin-siso-room.json. A Mac whose own name starts with one
-    of these is that host. rust/siso-room-fast/src/host.rs reads the same file, because bin/siso-room runs it directly."""
+    """The machines that are not the Mini: `workers` in factory/overlay/bin-siso-room.json. One whose own name starts with
+    one of these is that host. rust/siso-room-fast/src/host.rs reads the same file, because bin/siso-room runs it directly."""
     return fleet_overlay.load("siso-room").get("workers", ["worker"])
 
 
 def host_name(environ=None, platform=None):
-    """Which SISO host this is: SISO_HOST when set, else the machine's own name. A Mac that workers() names is that worker,
-    the Mac mini "mini", the Omarchy laptop (Linux) "laptop". 17 Dec 2026 (trim call 4a): every darwin machine read as
+    """Which SISO host this is: SISO_HOST when set, else the machine's own name. A machine that workers() names is that
+    worker. On Linux a name that starts like a server in LINUX_SERVERS is that server and any other is "laptop". 17 Dec 2026 (trim call 4a): every darwin machine read as
     "mini", so the worker reported itself as the Mini and route checks rejected its readings. An unrecognised Mac stays
     "mini", the old answer; HOLD_GIB keeps its "mini" and "laptop" lines and host_tier treats every non-laptop like the Mini."""
     environ = os.environ if environ is None else environ
@@ -136,7 +138,8 @@ def host_name(environ=None, platform=None):
             raise ValueError("SISO_HOST must be a short lowercase name such as worker, mini or laptop")
         return forced
     if (platform or sys.platform) != "darwin":
-        return "laptop"
+        name = socket.gethostname().strip().lower()
+        return next((host for host in (*workers(), *LINUX_SERVERS) if name.startswith(host)), "laptop")
     try:
         name = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True,
                               timeout=5).stdout or ""

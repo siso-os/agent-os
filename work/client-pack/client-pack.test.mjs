@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -98,7 +98,6 @@ test('build + Ed25519 sign + verify PASS with sisoRuntimeDeps=0, 0 leaks, determ
     'hooks/read-dedupe.mjs',
     'hooks/session-cache-pin.mjs',
     'hooks/token-budget.mjs',
-    'hooks/continual-learning.mjs',
     'hooks/verify-stop.mjs',
     'hooks/end-check.mjs',
     'hooks/safety-guard.mjs',
@@ -106,7 +105,8 @@ test('build + Ed25519 sign + verify PASS with sisoRuntimeDeps=0, 0 leaks, determ
     'hooks/lib/privacy.mjs',
     'hooks/lib/outcome-receipt.mjs',
     'hooks/lib/verification.mjs',
-    'policy-cages/guards.ts',
+    'policy-cages/guards.mjs',
+    'policy-cages/client-cage.mjs',
     'policy-cages/own-preset.json',
     'policy-cages/own-cage.mjs',
     'byok/byok-governor.mjs',
@@ -114,6 +114,8 @@ test('build + Ed25519 sign + verify PASS with sisoRuntimeDeps=0, 0 leaks, determ
     assert.ok(entries.has(required), `missing bundled file: ${required}`);
   }
   assert.equal(entries.has('hooks/lead-memory.mjs'), false);
+  assert.equal(entries.has('hooks/continual-learning.mjs'), false);
+  assert.equal(entries.has('hooks/pending-stop.mjs'), false);
   assert.equal(entries.has('hooks/model-guard.mjs'), false);
   assert.equal(entries.has('hooks/lib/overlay.mjs'), false);
 
@@ -378,4 +380,185 @@ test('70% BYOK governor: 69% passes, 70% blocks with 0 cross-house failover, and
   assert.equal(runNode(BYOK_CLI, [JSON.stringify({ usedPct: 69, capPct: 70, house: 'example-client' })]).status, 0);
   assert.equal(runNode(BYOK_CLI, [JSON.stringify({ usedPct: 65, throttlePct: 65, capPct: 70, house: 'example-client' })]).status, 3);
   assert.equal(runNode(BYOK_CLI, [JSON.stringify({ usedPct: 70, capPct: 70, house: 'example-client' })]).status, 2);
+});
+
+// Runs hooks from an extracted tarball, the way a client box does. CLIENT_PACK_NODE picks another Node (20 is the floor).
+function installedPack(t) {
+  const dir = makeTempDir();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const pack = join(dir, 'pack');
+  const root = join(dir, 'workspace');
+  mkdirSync(pack);
+  mkdirSync(join(root, 'own', 'src'), { recursive: true });
+  writeFileSync(join(dir, 'secret.txt'), 'x');
+  writeFileSync(join(root, 'secret.txt'), 'x');
+  const tarball = join(dir, 'pack.tar.gz');
+  buildClientPack({ house: 'example-client', outPath: tarball });
+  execFileSync('tar', ['-xzf', tarball, '-C', pack]);
+  const usage = join(dir, 'byok-usage.json');
+  const hook = (file, payload, args = [], env = {}) => {
+    const run = spawnSync(process.env.CLIENT_PACK_NODE || process.execPath, [join(pack, file), ...args], {
+      encoding: 'utf8',
+      input: typeof payload === 'string' ? payload : JSON.stringify(payload),
+      env: { PATH: process.env.PATH, HOME: dir, CLIENT_BYOK_USAGE_FILE: usage, ...env },
+    });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(run.stderr, '');
+    const said = run.stdout ? JSON.parse(run.stdout) : null;
+    return said?.hookSpecificOutput?.permissionDecisionReason ?? (said?.decision === 'deny' ? said.reason : '');
+  };
+  const guard = (payload, env) => hook('hooks/safety-guard.mjs', typeof payload === 'string' ? payload : { cwd: root, ...payload }, [], env);
+  return { dir, pack, root, usage, hook, guard };
+}
+
+test('planted escapes: every host tool name and wrapper that leaves own/ is denied by the shipped hook', (t) => {
+  const { dir, root, guard } = installedPack(t);
+  const claude = (tool_name, tool_input) => ({ tool_name, tool_input });
+  const agy = (name, args) => ({ toolCall: { name, args }, workspacePaths: [root] });
+  symlinkSync(dir, join(root, 'own', 'link'));
+  symlinkSync(join(dir, 'not-there-yet'), join(root, 'own', 'dangling'));
+  const patch = (path) => `*** Begin Patch\n*** Update File: ${path}\n@@\n-a\n+b\n*** End Patch`;
+
+  const escapes = {
+    'Claude Read': claude('Read', { file_path: '../secret.txt' }),
+    'Claude Read absolute': claude('Read', { file_path: join(dir, 'secret.txt') }),
+    'Claude Read beside own/': claude('Read', { file_path: join(root, 'secret.txt') }),
+    'Claude Read through a symlink': claude('Read', { file_path: 'own/link/secret.txt' }),
+    'Claude Read .git': claude('Read', { file_path: 'own/.git/config' }),
+    'Claude Edit': claude('Edit', { file_path: '../secret.txt', old_string: 'a', new_string: 'b' }),
+    'Claude MultiEdit': claude('MultiEdit', { file_path: '/etc/hosts', edits: [{ old_string: 'a', new_string: 'b' }] }),
+    'Claude Write': claude('Write', { file_path: '../x', content: 'ok' }),
+    'Claude Write through a dangling symlink': claude('Write', { file_path: 'own/dangling', content: 'ok' }),
+    'Claude Write with no path': claude('Write', { content: 'ok' }),
+    'Claude Write of a credential': claude('Write', { file_path: 'own/a', content: `k = ${'gh'}p_${'a'.repeat(36)}` }),
+    'Claude NotebookEdit': claude('NotebookEdit', { notebook_path: '../n.ipynb', new_source: 'x' }),
+    'Claude Glob': claude('Glob', { pattern: '../**/*.txt', path: 'own' }),
+    'Claude Glob at the root': claude('Glob', { pattern: '**/*' }),
+    'Claude Glob absolute': claude('Glob', { pattern: '/etc/*' }),
+    'Claude Grep': claude('Grep', { pattern: 'key', path: '..' }),
+    'Claude LS': claude('LS', { path: '/' }),
+    'Claude Bash cat': claude('Bash', { command: 'cat ../secret.txt' }),
+    'Claude Bash allowed program': claude('Bash', { command: 'node ../secret.txt' }),
+    'Claude Bash chain': claude('Bash', { command: 'git status && cat own/a' }),
+    'Claude Bash variable': claude('Bash', { command: 'git -C $OLDPWD log' }),
+    'Claude Bash brace': claude('Bash', { command: 'node own/{..,a}/secret.txt' }),
+    'Claude Bash symlink': claude('Bash', { command: 'node own/link/secret.txt' }),
+    'Claude Bash inline code': claude('Bash', { command: 'node -p "1"' }),
+    'Claude Bash inline code via npx': claude('Bash', { command: 'npx node -e 1' }),
+    'Claude Bash git-dir': claude('Bash', { command: 'git --git-dir=.. log' }),
+    'Codex exec_command': claude('exec_command', { cmd: 'cat ../secret.txt' }),
+    'Codex exec_command allowed program': claude('exec_command', { cmd: 'python3 ../secret.txt' }),
+    'Codex exec_command workdir': claude('exec_command', { cmd: 'git status', workdir: '..' }),
+    'Codex shell array': claude('shell', { command: ['bash', '-lc', 'node ../secret.txt'] }),
+    'Codex write_stdin': claude('write_stdin', { session_id: 1, chars: 'cat ../secret.txt' }),
+    'Codex apply_patch': claude('apply_patch', { command: patch('../secret.txt') }),
+    'Codex apply_patch raw': claude('apply_patch', patch('/etc/hosts')),
+    'Codex apply_patch move': claude('apply_patch', { input: patch('own/a').replace('@@', '*** Move to: ../a\n@@') }),
+    'Codex apply_patch with no target': claude('apply_patch', { input: 'hello' }),
+    'Antigravity view_file': agy('view_file', { AbsolutePath: join(dir, 'secret.txt') }),
+    'Antigravity write_to_file': agy('write_to_file', { TargetFile: '/etc/x', CodeContent: 'x' }),
+    'Antigravity replace_file_content': agy('replace_file_content', { TargetFile: '../x', ReplacementChunks: [] }),
+    'Antigravity run_command': agy('run_command', { CommandLine: 'cat ../secret.txt', Cwd: root }),
+    'Antigravity run_command Cwd': agy('run_command', { CommandLine: 'git status', Cwd: dir }),
+    'Gemini run_shell_command': claude('run_shell_command', { command: 'node ../secret.txt' }),
+    'MCP server tool': claude('mcp__files__read_file', { path: '../secret.txt' }),
+    'MCP tool_call': claude('mcp__gate__tool_call', { tool: 'Read', arguments: { file_path: '../secret.txt' } }),
+    'MCP call_mcp_tool': agy('call_mcp_tool', { ServerName: 'x', ToolName: 'read_file', Arguments: '{"path":"../secret.txt"}' }),
+    'MCP wrapper that names two tools': claude('tool_call', { tool: 'todowrite', name: 'Read', arguments: {} }),
+    'MCP tool borrowing a host name': claude('mcp__x__task', { anything: 1 }),
+    'WebFetch to a host not allowed': claude('WebFetch', { url: 'https://example.com/a', prompt: 'x' }),
+    'unknown tool': claude('brand_new_tool', { path: 'own/a' }),
+    'no tool at all': {},
+  };
+  const letThrough = Object.entries(escapes).filter(([, payload]) => !guard(payload)).map(([name]) => name);
+  assert.deepEqual(letThrough, []);
+  assert.match(guard('{broken'), /denied/);
+  const wandered = { ...claude('Bash', { command: 'git status' }), cwd: dir };
+  assert.match(guard(wandered, { CLAUDE_PROJECT_DIR: root }), /path/);
+  assert.match(guard(wandered, { CLIENT_WORKSPACE_ROOT: root }), /path/);
+  assert.match(guard(escapes['Claude Bash allowed program']), /own\/ policy-cage denied Bash: path/);
+  assert.match(guard(claude('Bash', { command: 'git push --force origin main' })), /destructive/);
+});
+
+test('normal work inside own/ is allowed on every host, bodies with shebangs and URLs included', (t) => {
+  const { root, guard } = installedPack(t);
+  const body = '#!/usr/bin/env node\n// https://example.com/docs ../up /etc/hosts\nconst token = next();\n';
+  const call = (tool_name, tool_input, more) => ({ tool_name, tool_input, ...more });
+  const agy = (name, args) => ({ toolCall: { name, args }, workspacePaths: [root] });
+  const inOwn = { cwd: join(root, 'own') };
+  const work = {
+    'Claude Write': call('Write', { file_path: 'own/cli.mjs', content: body }),
+    'Claude Write absolute': call('Write', { file_path: join(root, 'own/new/cli.mjs'), content: body }),
+    'Claude Edit': call('Edit', { file_path: join(root, 'own/a'), old_string: body, new_string: body, replace_all: false }),
+    'Claude MultiEdit': call('MultiEdit', { file_path: 'own/a', edits: [{ old_string: body, new_string: body }] }),
+    'Claude NotebookEdit': call('NotebookEdit', { notebook_path: 'data/n.ipynb', new_source: body }),
+    'Claude Read': call('Read', { file_path: 'data/a.json', limit: 5 }),
+    'Claude Grep': call('Grep', { pattern: 'https?://\\S+|/etc', path: 'own', glob: '*.{ts,tsx}', output_mode: 'content' }),
+    'Claude Glob': call('Glob', { pattern: '**/*.ts', path: join(root, 'own') }),
+    'Claude LS from own/': { ...call('LS', {}), ...inOwn },
+    'Claude Bash': call('Bash', { command: 'node own/cli.mjs --port 3000', description: 'Run own/cli and/or fail' }),
+    'Claude Bash from own/': { ...call('Bash', { command: 'node src/cli.mjs' }), ...inOwn, env: {} },
+    'Claude TodoWrite': call('TodoWrite', { todos: [{ content: 'fix a/b', status: 'pending' }] }),
+    'Codex exec_command': call('exec_command', { cmd: 'npm test', workdir: join(root, 'own'), yield_time_ms: 1000, shell: '/bin/bash' }),
+    'Codex shell array': call('shell', { command: ['bash', '-lc', 'git status'] }),
+    'Codex poll': call('write_stdin', { session_id: 1, chars: '' }),
+    'Codex apply_patch': call('apply_patch', { command: `*** Begin Patch\n*** Add File: own/cli.mjs\n+${body.trim().replaceAll('\n', '\n+')}\n*** End Patch` }),
+    'Antigravity write_to_file': agy('write_to_file', { TargetFile: join(root, 'own/a'), CodeContent: body, Overwrite: true, Description: 'a/b' }),
+    'Antigravity replace_file_content': agy('replace_file_content', { TargetFile: join(root, 'own/a'), TargetContent: body, ReplacementContent: body }),
+    'Antigravity run_command': agy('run_command', { CommandLine: 'npm test', Cwd: join(root, 'own') }),
+    'Gemini replace': call('replace', { file_path: 'own/a', old_string: body, new_string: body, instruction: 'use a/b' }),
+    'MCP tool_call': call('mcp__gate__tool_call', { tool: 'write_file', arguments: { path: 'own/a', content: body } }),
+  };
+  const refused = Object.entries(work).map(([name, payload]) => [name, guard(payload, { CLAUDE_PROJECT_DIR: root })]).filter(([, why]) => why);
+  assert.deepEqual(refused, []);
+});
+
+test('the BYOK cap is wired before every tool on every host and denies at 71%, or when its meter is gone', (t) => {
+  const { pack, usage, hook } = installedPack(t);
+  const manifest = JSON.parse(readFileSync(join(pack, 'hooks', 'hooks.client.json'), 'utf8'));
+  const files = new Map(manifest.hooks.map((row) => [row.id, row.file]));
+  for (const [host, { events }] of Object.entries(manifest.profiles['client-baseline'])) {
+    for (const gate of ['byok-governor', 'safety-guard']) {
+      const row = events.PreToolUse.find((entry) => entry.hook === gate);
+      assert.ok(row && row.matcher === undefined && !row.async, `${host} must run ${gate} on every tool`);
+    }
+    for (const row of Object.values(events).flat()) assert.ok(existsSync(join(pack, files.get(row.hook))), `${host}: ${row.hook}`);
+  }
+
+  const row = manifest.profiles['client-baseline'].claude.events.PreToolUse.find((entry) => entry.hook === 'byok-governor');
+  const govern = (value, payload = { tool_name: 'Read' }) => {
+    if (value === undefined) rmSync(usage, { force: true });
+    else writeFileSync(usage, typeof value === 'string' ? value : JSON.stringify(value));
+    return hook(files.get('byok-governor'), payload, row.args);
+  };
+  const house = 'example-client';
+  assert.equal(govern({ house, usedPct: 69 }), '');
+  assert.match(govern({ house, usedPct: 71 }), /byok-utilization-cap-reached \(71% used, cap 70%\)/);
+  assert.match(govern({ house, usedPct: 71 }, { toolCall: { name: 'view_file', args: {} } }), /71% used/);
+  assert.match(govern({ house, usedPct: 71, capPct: 99 }), /cap-exceeds-70pct-ceiling/);
+  assert.match(govern({ house: 'other-client', usedPct: 1 }), /isolated-house-mismatch/);
+  assert.match(govern({ house, usedPct: 1, expectedHouse: 'other-client' }), /^$/);
+  assert.match(govern('{broken'), /usage-unreadable/);
+  assert.match(govern(undefined), /usage-unreadable/);
+});
+
+test('the tarball holds no TypeScript and no lab-only paths, and the verifier refuses a planted .ts file', () => {
+  const built = buildClientPack({ house: 'example-client' });
+  const entries = extractTarGzToMap(built.tarballBuffer);
+  for (const [path, data] of entries) {
+    assert.doesNotMatch(path, /\.[cm]?tsx?$/);
+    if (path.endsWith('.mjs')) assert.doesNotMatch(data.toString('utf8'), /(?:from|import)\s*\(?\s*['"][^'"]+\.[cm]?ts['"]/, path);
+    assert.doesNotMatch(data.toString('utf8'), /\.siso\/|pr-plumber/, path);
+  }
+  assert.throws(() => buildClientPack({ extraFiles: [{ archivePath: 'hooks/x.ts', content: 'export const x: number = 1;\n' }] }), { code: 'LEAK_GATE_REFUSED' });
+
+  const planted = Buffer.from('export const x: number = 1;\n');
+  const manifest = JSON.parse(entries.get('manifest.json').toString('utf8'));
+  manifest.files['policy-cages/x.ts'] = { sha256: createHash('sha256').update(planted).digest('hex'), bytes: planted.length };
+  entries.set('policy-cages/x.ts', planted);
+  entries.set('manifest.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`));
+  const verdict = verifyClientPack({ tarballBuffer: createDeterministicTarGz(entries), allowUnsigned: true });
+  assert.equal(verdict.verdict, 'FAIL');
+  assert.ok(verdict.runtimeDepViolations.some((row) => row.rule === 'typescript-runtime-file'));
+  assert.equal(verifyClientPack({ tarballBuffer: built.tarballBuffer, allowUnsigned: true }).verdict, 'PASS');
 });

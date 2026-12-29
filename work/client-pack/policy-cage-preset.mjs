@@ -13,6 +13,7 @@ export const DEFAULT_CLIENT_TOOLS = Object.freeze([
   'list_dir',
   'search_files',
   'run_command',
+  'fetch_url',
 ]);
 
 export const DEFAULT_CLIENT_DENY_TOOLS = Object.freeze([
@@ -59,73 +60,49 @@ export function buildOwnPolicyCagePreset({
 }
 
 /**
- * Emit a zero-dependency client-box ESM module (`policy-cages/own-cage.mjs`) that imports
- * the bundled `./guards.ts` and enforces the client's `own/` + dataDir workspace boundaries.
+ * Emit the client-box ESM module (`policy-cages/own-cage.mjs`). It joins the bundled plain-JavaScript
+ * `./guards.mjs` to the tool normalizer in `./client-cage.mjs` and the pack's own preset.
  */
 export function renderClientOwnCageModule() {
   return `// Zero-dependency client-box own/ policy-cage evaluator.
 // Confines tool calls and commands strictly inside own/ and the declared client data dir.
 import { readFileSync } from 'node:fs';
-import { commandGuard, runSelfcheck, spendCapGuard, toolCallGuard } from './guards.ts';
+import { createClientCage } from './client-cage.mjs';
+import { commandGuard, runSelfcheck, spendCapGuard, toolCallGuard } from './guards.mjs';
 
 const PRESET_URL = new URL('./own-preset.json', import.meta.url);
+const cage = createClientCage({ toolCallGuard, commandGuard });
 
 export function loadOwnPreset() {
   return JSON.parse(readFileSync(PRESET_URL, 'utf8'));
 }
 
-export function guardClientToolCall({ tool, args, preset = loadOwnPreset() }) {
-  return toolCallGuard({
-    tool,
-    args,
-    allow: preset.allowTools,
-    deny: preset.denyTools,
-    paths: preset.allowedRoots,
-    hosts: preset.allowHosts,
-    commands: preset.allowCommands,
-  });
+export function guardClientToolCall({ tool, args, root, cwd, preset = loadOwnPreset() }) {
+  return cage.guardToolCall({ tool, args, root, cwd, preset });
 }
 
-export function guardClientCommand({ command, preset = loadOwnPreset() }) {
-  return commandGuard({
-    command,
-    allow: preset.allowCommands,
-    deny: preset.denyTools,
-    paths: preset.allowedRoots,
-  });
+export function guardClientCommand({ command, root, cwd, preset = loadOwnPreset() }) {
+  return cage.guardCommand({ command, root, cwd, preset });
+}
+
+export function guardClientPayload({ payload, env, preset = loadOwnPreset() }) {
+  return cage.guardPayload({ payload, env, preset });
 }
 
 export function runOwnCageSelfcheck(preset = loadOwnPreset()) {
   const base = runSelfcheck();
   if (!base.allow) return base;
-
-  const parentEscape = guardClientToolCall({
-    tool: 'read_file',
-    args: { path: '../parent-repo/secret.txt' },
-    preset,
-  });
-  if (parentEscape.allow) {
-    return { allow: false, reason: 'parent-escape-not-blocked' };
+  const probes = [
+    ['parent-escape-not-blocked', false, 'read_file', { path: '../parent-repo/secret.txt' }],
+    ['system-escape-not-blocked', false, 'read_file', { path: '/etc/passwd' }],
+    ['claude-escape-not-blocked', false, 'Read', { file_path: '../parent-repo/secret.txt' }],
+    ['shell-escape-not-blocked', false, 'Bash', { command: 'git -C ../parent-repo log' }],
+    ['unknown-tool-not-blocked', false, 'some_new_tool', { path: 'own/README.md' }],
+    ['own-workspace-denied', true, 'read_file', { path: 'own/README.md' }],
+  ];
+  for (const [reason, expected, tool, args] of probes) {
+    if (guardClientToolCall({ tool, args, preset }).allow !== expected) return { allow: false, reason };
   }
-
-  const systemEscape = guardClientToolCall({
-    tool: 'read_file',
-    args: { path: '/etc/passwd' },
-    preset,
-  });
-  if (systemEscape.allow) {
-    return { allow: false, reason: 'system-escape-not-blocked' };
-  }
-
-  const allowedOwn = guardClientToolCall({
-    tool: 'read_file',
-    args: { path: 'own/README.md' },
-    preset,
-  });
-  if (!allowedOwn.allow) {
-    return { allow: false, reason: 'own-workspace-denied' };
-  }
-
   return { allow: true, ok: true, allowedRoots: preset.allowedRoots, basePassed: base.passed };
 }
 

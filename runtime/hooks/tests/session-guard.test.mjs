@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_MAX_ITEMS, LINES } from '../hooks/session-guard.mjs';
+import { countTranscriptItems, DEFAULT_MAX_ITEMS, LINES } from '../hooks/session-guard.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const HOOK = join(HERE, '..', 'hooks', 'session-guard.mjs');
@@ -69,3 +69,28 @@ test('silent when switched off, in a helper, and when anything is missing or bro
   assert.equal(execFileSync(process.execPath, [HOOK], { input: '{broken', encoding: 'utf8' }), '');
 });
 
+test('a long transcript costs at most 64 KB a call, is caught up exactly, and is never over-counted', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'session-guard-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [path, state] = [join(dir, 'chat.jsonl'), join(dir, 'state', 's.items.json')];
+  const read = () => { try { return JSON.parse(readFileSync(state, 'utf8')).offset; } catch { return 0; } };
+  const line = `${JSON.stringify({ type: 'tool', text: 'x'.repeat(1000) })}\n`;
+  writeFileSync(path, line.repeat(1000));
+  let calls = 0;
+  for (let last = 0, before = 0; last < 1000; calls += 1) {
+    last = countTranscriptItems(path, state);
+    assert.ok(last <= 1000);
+    assert.ok(read() - before <= 65_536 && read() > before);
+    before = read();
+  }
+  assert.equal(calls, Math.ceil((line.length * 1000) / 65_536));
+  const caughtUp = read();
+  assert.equal(countTranscriptItems(path, state), 1000);
+  assert.equal(read(), caughtUp);
+  appendFileSync(path, `${line}{"half":`);
+  assert.equal(countTranscriptItems(path, state), 1002);
+  appendFileSync(path, '1}\n\n');
+  assert.equal(countTranscriptItems(path, state), 1002);
+  writeFileSync(path, line);   // rewritten shorter: start again
+  assert.equal(countTranscriptItems(path, state), 1);
+});

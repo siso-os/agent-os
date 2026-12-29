@@ -4,6 +4,7 @@
 // into a deterministic .tar.gz + siso.client-pack/1 manifest.
 import { createHash, createPrivateKey, sign } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -22,7 +23,8 @@ const DEFAULT_REPO_ROOT = resolve(THIS_DIR, '..', '..');
 const HOUSE_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 // Portable baseline hooks copied verbatim from runtime/hooks/hooks/.
-// Fleet-only hooks and internal SISO skills/overlays are NEVER bundled.
+// Fleet-only hooks and internal SISO skills/overlays are NEVER bundled, nor baseline hooks that only work on the lab's
+// own machines (pending-stop routes PRs to a lab lane, continual-learning edits AGENTS.md on a timer).
 export const VERBATIM_BASELINE_HOOKS = Object.freeze([
   'agent-state',
   'checkpoint',
@@ -30,9 +32,7 @@ export const VERBATIM_BASELINE_HOOKS = Object.freeze([
   'skill-events',
   'verify-stop',
   'verification-state',
-  'pending-stop',
   'advisor',
-  'continual-learning',
   'read-dedupe',
   'session-cache-pin',
   'token-budget',
@@ -40,10 +40,8 @@ export const VERBATIM_BASELINE_HOOKS = Object.freeze([
 
 // Clean shared hook helpers copied verbatim from runtime/hooks/hooks/lib/.
 export const VERBATIM_HOOK_LIBS = Object.freeze([
-  'exec-signal.mjs',
   'outcome-receipt.mjs',
   'privacy.mjs',
-  'report-guard.mjs',
   'verification.mjs',
 ]);
 
@@ -161,8 +159,8 @@ export function additionalContext(hookEventName, message) {
   }));
 }
 
-export function denyPreTool(reason) {
-  process.stdout.write(JSON.stringify({
+export function denyPreTool(reason, { antigravity = false } = {}) {
+  process.stdout.write(JSON.stringify(antigravity ? { decision: 'deny', reason } : {
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
@@ -297,55 +295,91 @@ if (reason) {
 function renderClientSafetyGuardHook() {
   return `#!/usr/bin/env node
 // Client-box pre-tool safety guard (zero internal fleet dependencies).
-// Blocks destructive broad shell/Git commands, outbound privacy leaks, and own/ cage escapes.
+// Blocks destructive broad shell/Git commands, outbound privacy leaks, and own/ cage escapes for Claude, Codex,
+// Antigravity, Gemini and MCP-wrapped tools. A payload it cannot read or judge is denied.
 import { denyPreTool, readPayload } from './lib/common.mjs';
 import { findPrivacyLeaks } from './lib/privacy.mjs';
-import { guardClientToolCall } from '../policy-cages/own-cage.mjs';
+import { guardClientPayload } from '../policy-cages/own-cage.mjs';
 
-const DESTRUCTIVE_RE = /\\b(?:rm\\s+-rf\\s+\\/(?:\\s|$|\\*)|git\\s+push\\s+.*(?:--force|-f\\b)|git\\s+reset\\s+--hard|mkfs\\.|dd\\s+if=)\\b/i;
+const DESTRUCTIVE_RE = /\\b(?:rm\\s+-rf\\s+\\/(?:\\s|$|\\*)|git\\s+push\\s+.*(?:--force|-f\\b)|git\\s+reset\\s+--hard|mkfs\\.|dd\\s+if=)/i;
+const OUTBOUND_RE = /\\b(?:git\\s+commit|gh\\s+(?:pr|issue)\\s+(?:create|comment|edit))\\b/i;
+
+function refusal(payload) {
+  const verdict = guardClientPayload({ payload });
+  for (const command of verdict.commands) {
+    if (DESTRUCTIVE_RE.test(command)) return 'Client safety guard: destructive broad-target shell or force-push command denied.';
+    const leaks = OUTBOUND_RE.test(command) ? findPrivacyLeaks(command, { allowPlaceholders: false }) : [];
+    if (leaks.length > 0) return \`Client safety guard: outbound command contains private data (\${leaks.join(', ')}).\`;
+  }
+  return verdict.allow ? '' : \`Client own/ policy-cage denied \${verdict.tool || 'this call'}: \${verdict.reason}. Work inside own/ or the data folder.\`;
+}
 
 const payload = await readPayload();
-if (!payload) process.exit(0);
-
-const toolName = String(payload.tool_name || payload.toolName || '');
-const toolInput = payload.tool_input || payload.toolInput || {};
-const command = typeof toolInput.command === 'string' ? toolInput.command : '';
-
-if (command && DESTRUCTIVE_RE.test(command)) {
-  denyPreTool('Client safety guard: destructive broad-target shell or force-push command denied.');
-  process.exit(0);
+let reason;
+try {
+  reason = refusal(payload);
+} catch {
+  reason = 'Client own/ policy-cage could not judge this call, so it is denied.';
 }
-
-if (command && /\\b(?:git\\s+commit|gh\\s+(?:pr|issue)\\s+(?:create|comment|edit))\\b/i.test(command)) {
-  const leaks = findPrivacyLeaks(command, { allowPlaceholders: false });
-  if (leaks.length > 0) {
-    denyPreTool(\`Client safety guard: outbound command contains private data (\${leaks.join(', ')}).\`);
-    process.exit(0);
-  }
-}
-
-if (toolName && ['read_file', 'write_file', 'edit_file', 'list_dir', 'search_files'].includes(toolName)) {
-  const verdict = guardClientToolCall({ tool: toolName, args: toolInput });
-  if (!verdict.allow) {
-    denyPreTool(\`Client own/ policy-cage denied \${toolName}: \${verdict.reason}.\`);
-  }
-}
+if (reason) denyPreTool(reason, { antigravity: Boolean(payload?.toolCall) });
 `;
 }
 
+// Event wiring per host, in the same shape as runtime/hooks/hooks.manifest.json profiles.
+function clientEvents(house) {
+  const gates = [
+    { hook: 'safety-guard', timeout: 10 },
+    { hook: 'byok-governor', args: ['--hook', '--house', house], timeout: 5 },
+  ];
+  const shell = 'Bash|Edit|Write|MultiEdit|apply_patch|exec|exec_command|functions\\.exec';
+  const lifecycle = {
+    SessionStart: [{ hook: 'agent-state', args: ['idle'] }],
+    UserPromptSubmit: [{ hook: 'agent-state', args: ['working'] }],
+    PreToolUse: [...gates, { hook: 'context-guard', timeout: 10 }],
+    PostToolUse: [{ hook: 'verification-state', matcher: shell, timeout: 10 }],
+    PreCompact: [{ hook: 'checkpoint', timeout: 10 }],
+  };
+  return {
+    claude: {
+      target: '.claude/settings.json',
+      events: {
+        ...lifecycle,
+        PostToolUse: [...lifecycle.PostToolUse, { hook: 'skill-events', matcher: 'Skill', async: true }],
+        Stop: [{ hook: 'verify-stop', timeout: 10 }, { hook: 'end-check', timeout: 300 }, { hook: 'agent-state', args: ['idle'], async: true }],
+        SessionEnd: [{ hook: 'agent-state', args: ['released'], async: true }],
+      },
+    },
+    codex: {
+      target: '.codex/hooks.json',
+      events: {
+        ...lifecycle,
+        Stop: [{ hook: 'verify-stop', timeout: 10 }, { hook: 'end-check', timeout: 300 }, { hook: 'agent-state', args: ['idle'] }],
+      },
+    },
+    antigravity: {
+      target: '.gemini/config/hooks.json',
+      format: 'antigravity',
+      events: { PreToolUse: gates, Stop: [{ hook: 'end-check', args: ['--agy'], timeout: 300 }] },
+    },
+  };
+}
+
 function buildClientHooksManifest(house) {
-  const hookList = [
-    ...VERBATIM_BASELINE_HOOKS,
-    'safety-guard',
-    'end-check',
-  ].sort();
+  const files = new Map([...VERBATIM_BASELINE_HOOKS, 'safety-guard', 'end-check'].map((id) => [id, `hooks/${id}.mjs`]));
+  files.set('byok-governor', 'byok/byok-governor.mjs');
+  const profile = clientEvents(house);
+  const wired = new Set(Object.values(profile).flatMap((host) => Object.values(host.events).flat().map((row) => row.hook)));
+  const ids = [...files.keys()].sort();
 
   return {
     schema: 'siso.client-hooks/1',
     profile: 'client-baseline',
     house,
     sisoRuntimeDeps: 0,
-    hooks: hookList.map((id) => ({ id, file: `hooks/${id}.mjs` })),
+    runtime: { command: 'node', minimum_version: 20 },
+    hooks: ids.map((id) => ({ id, file: files.get(id) })),
+    profiles: { 'client-baseline': profile },
+    opt_in: ids.filter((id) => !wired.has(id)),
   };
 }
 
@@ -418,13 +452,16 @@ export function buildClientPack({
     mode: 0o644,
   });
 
-  // 2. Bundle own/ policy-cage preset + zero-dep guards.ts from fleet/tools/policy-cages/.
+  // 2. Bundle own/ policy-cage preset + zero-dep guards from fleet/tools/policy-cages/. The source is TypeScript, which
+  // Node 20 cannot load, so its types are erased here and the pack carries plain JavaScript only.
   const guardsPath = join(root, 'fleet', 'tools', 'policy-cages', 'guards.ts');
   if (!existsSync(guardsPath)) {
     throw new Error(`missing policy-cages guards.ts at ${guardsPath}`);
   }
   const ownPreset = buildOwnPolicyCagePreset({ house, dataDir, allowedHosts });
-  staged.set('policy-cages/guards.ts', { data: readFileSync(guardsPath), mode: 0o644 });
+  const guardsJs = stripTypeScriptTypes(readFileSync(guardsPath, 'utf8')).replace(/[ \t]+$/gm, '');
+  staged.set('policy-cages/guards.mjs', { data: Buffer.from(guardsJs, 'utf8'), mode: 0o644 });
+  staged.set('policy-cages/client-cage.mjs', { data: readFileSync(join(THIS_DIR, 'client-cage.mjs')), mode: 0o644 });
   staged.set('policy-cages/own-preset.json', { data: Buffer.from(stableJson(ownPreset), 'utf8'), mode: 0o644 });
   staged.set('policy-cages/own-cage.mjs', { data: Buffer.from(renderClientOwnCageModule(), 'utf8'), mode: 0o644 });
 

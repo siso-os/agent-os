@@ -38,7 +38,9 @@ function script(envDir: string | undefined, defaults: string[], file: string, la
   throw new ToolError(`${label} not found (looked for ${file} in ${dirs.join(', ')}); set its directory env var`)
 }
 
-const gqScript = (env: Env) => script(env['SISO_GQ_ATLAS_DIR'], [join(homedir(), 'SISO_Workspace', 'notes', 'spells-and-god-questions-2026-12-14', 'engine'),
+const workspaceDir = (env: Env) => env['SISO_WORKSPACE_DIR'] || join(homedir(), 'workspace')
+
+const gqScript = (env: Env) => script(env['SISO_GQ_ATLAS_DIR'], [join(workspaceDir(env), 'notes', 'spells-and-god-questions-2026-12-14', 'engine'),
   proj('siso-people-graph-data', 'god-questions')], 'siso_gq_atlas.py', 'God Questions atlas')
 
 const safeText = (q: unknown, what: string): string => {
@@ -106,7 +108,7 @@ export function spellQuery(a: Record<string, unknown>, env: Env = process.env, r
   }
   if (domain === 'world' || domain === 'pantheon') {
     const py = script(env['SISO_WORLD_SPELLBOOK_DIR'],
-      [join(homedir(), 'SISO_Workspace', '_data', 'world-spellbook'), proj('siso-people-graph-data', 'spellbooks')], 'query_spellbook.py', 'world spellbook')
+      [join(workspaceDir(env), '_data', 'world-spellbook'), proj('siso-people-graph-data', 'spellbooks')], 'query_spellbook.py', 'world spellbook')
     if (domain === 'world') {
       return parse(run('python3', [py, 'search', query, ...(kind ? ['--kind', kind] : []), '--limit', String(limit), '--json']))
     }
@@ -135,7 +137,7 @@ export function spellQuery(a: Record<string, unknown>, env: Env = process.env, r
     return parse(run('python3', [py, 'search', query, '--limit', String(limit), '--json']))
   }
   if (domain === 'lounge') {
-    const py = script(env['SISO_IDEAS_LOUNGE_DIR'], [join(homedir(), 'SISO_Workspace', '_data', 'ideas-lounge')], 'lounge.py', 'ideas lounge')
+    const py = script(env['SISO_IDEAS_LOUNGE_DIR'], [join(workspaceDir(env), '_data', 'ideas-lounge')], 'lounge.py', 'ideas lounge')
     const argv = query === 'digest'
       ? [py, 'digest', ...(kind ? ['--kind', kind] : []), '--limit', String(limit), '--json']
       : [py, 'search', query, ...(kind ? ['--kind', kind] : []), '--limit', String(limit), '--json']

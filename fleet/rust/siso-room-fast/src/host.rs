@@ -55,20 +55,28 @@ fn valid_host(name: &str) -> bool {
     name.len() <= 32 && plain(name.as_bytes()[0]) && name.bytes().all(|b| plain(b) || b == b'-')
 }
 
-/// `SISO_HOST` when set, else by the machine's own name. A Mac whose name starts with a worker's is that worker, and an
-/// unrecognised Mac counts as the Mini.
+/// The Linux servers, by how their own names start. Any other Linux machine is somebody's desktop.
+const LINUX_SERVERS: [&str; 2] = ["mini", "pitt"];
+
+/// `SISO_HOST` when set, else by the machine's own name. A machine whose name starts with a worker's is that worker. An
+/// unrecognised Mac counts as the Mini, and an unrecognised Linux machine as the laptop.
 pub fn name_host(
+    mac: bool,
     forced: Option<&str>,
-    mac_name: impl FnOnce() -> Option<String>,
+    own_name: impl FnOnce() -> String,
     workers: impl FnOnce() -> Result<Vec<String>>,
 ) -> Result<String> {
     let forced = forced.unwrap_or("").trim().to_lowercase();
     if !forced.is_empty() {
         return if valid_host(&forced) { Ok(forced) } else { Err(PROBE_ERROR) };
     }
-    let Some(name) = mac_name() else { return Ok("laptop".to_owned()) };
-    let name = name.trim().to_lowercase();
-    Ok(workers()?.into_iter().find(|worker| name.starts_with(worker.as_str())).unwrap_or_else(|| "mini".to_owned()))
+    let name = own_name().trim().to_lowercase();
+    if let Some(worker) = workers()?.into_iter().find(|worker| name.starts_with(worker.as_str())) {
+        return Ok(worker);
+    }
+    let unknown = if mac { "mini" } else { "laptop" };
+    let server = LINUX_SERVERS.into_iter().find(|server| !mac && name.starts_with(server));
+    Ok(server.unwrap_or(unknown).to_owned())
 }
 
 /// The private overlay's file with the names of the workers, where bin/fleet_overlay.py looks for it. `SISO_OVERLAY` names a
@@ -114,29 +122,33 @@ fn local_host_name(plist: &str) -> Option<&str> {
 }
 
 #[cfg(target_os = "macos")]
-fn machine_name() -> Option<String> {
+fn machine_name() -> String {
     let plist = std::fs::read_to_string("/Library/Preferences/SystemConfiguration/preferences.plist");
     if let Some(name) = plist.ok().as_deref().and_then(local_host_name) {
-        return Some(name.to_owned());
+        return name.to_owned();
     }
     let asked = std::process::Command::new("/usr/sbin/scutil").args(["--get", "LocalHostName"]).output();
     let name = asked.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned()).unwrap_or_default();
     if !name.is_empty() {
-        return Some(name);
+        return name;
     }
-    let mut raw = [0u8; 256];
-    // SAFETY: one byte is held back, so the name always ends in zero.
-    unsafe { libc::gethostname(raw.as_mut_ptr().cast(), raw.len() - 1) };
-    Some(String::from_utf8_lossy(raw.split(|b| *b == 0).next().unwrap_or_default()).into_owned())
+    kernel_name()
 }
 
 #[cfg(not(target_os = "macos"))]
-fn machine_name() -> Option<String> {
-    None
+fn machine_name() -> String {
+    kernel_name()
+}
+
+fn kernel_name() -> String {
+    let mut raw = [0u8; 256];
+    // SAFETY: one byte is held back, so the name always ends in zero.
+    unsafe { libc::gethostname(raw.as_mut_ptr().cast(), raw.len() - 1) };
+    String::from_utf8_lossy(raw.split(|b| *b == 0).next().unwrap_or_default()).into_owned()
 }
 
 pub fn host_name() -> Result<String> {
-    name_host(env::var("SISO_HOST").ok().as_deref(), machine_name, workers)
+    name_host(cfg!(target_os = "macos"), env::var("SISO_HOST").ok().as_deref(), machine_name, workers)
 }
 
 /// One- and five-minute load. None when the kernel gives no usable number.
@@ -243,17 +255,41 @@ mod tests {
 
     #[test]
     fn machines_are_named_as_before() {
-        let name = |forced, own: Option<&str>| name_host(forced, || own.map(String::from), || read_workers(None));
-        assert_eq!(name(None, None).unwrap(), "laptop");
-        assert_eq!(name(None, Some("Workers-MacBook-Pro\n")).unwrap(), "worker");
-        assert_eq!(name(Some(" "), Some("Somebody's Mac")).unwrap(), "mini");
-        assert_eq!(name(Some(" Worker "), Some("mini")).unwrap(), "worker");
+        let name = |forced, own: &str| name_host(true, forced, || own.to_owned(), || read_workers(None));
+        assert_eq!(name(None, "Workers-MacBook-Pro\n").unwrap(), "worker");
+        assert_eq!(name(Some(" "), "Somebody's Mac").unwrap(), "mini");
+        assert_eq!(name(None, "pitt-mac").unwrap(), "mini");
+        assert_eq!(name(Some(" Worker "), "mini").unwrap(), "worker");
         for bad in ["-x", "a_b", "a/b", &"x".repeat(33)] {
-            assert_eq!(name(Some(bad), None), Err(PROBE_ERROR));
+            assert_eq!(name(Some(bad), "mini"), Err(PROBE_ERROR));
         }
         let plist = "<dict>\n<key>LocalHostName</key>\n\t<string>Workers-Mac</string>\n</dict>";
         assert_eq!(local_host_name(plist), Some("Workers-Mac"));
         assert_eq!(local_host_name("bplist00"), None);
+    }
+
+    #[test]
+    fn a_linux_machine_is_named_by_its_hostname() {
+        let overlay = || Ok(vec!["acme".to_owned(), "minister".to_owned()]);
+        let name = |forced, own: &str| name_host(false, forced, || own.to_owned(), overlay).unwrap();
+        for (own, want) in [
+            ("mini-omarchy", "mini"),
+            ("Mini-Omarchy\n", "mini"),
+            ("pitt-omarchy", "pitt"),
+            ("acme-build-2", "acme"),
+            ("minister-1", "minister"), // a worker the overlay names comes before the servers
+            ("someones-desktop", "laptop"),
+            ("my-mini", "laptop"),
+            ("", "laptop"),
+        ] {
+            assert_eq!(name(None, own), want, "{own}");
+            assert_eq!(name(Some(" Laptop "), own), "laptop", "{own}");
+            assert_eq!(name(Some("pitt"), own), "pitt", "{own}");
+        }
+        assert_eq!(name_host(false, None, || "worker-1".to_owned(), || read_workers(None)).unwrap(), "worker");
+        assert_eq!(name_host(false, None, || "mini".to_owned(), || Err(PROBE_ERROR)), Err(PROBE_ERROR));
+        #[cfg(target_os = "linux")]
+        assert_eq!(kernel_name(), std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap().trim());
     }
 
     #[test]
@@ -265,7 +301,7 @@ mod tests {
             std::fs::write(place.join("bin-siso-room.json"), text).unwrap();
         };
         let ask = |overlay: Option<&str>, own: &str| {
-            name_host(None, || Some(own.to_owned()), || read_workers(overlay_file(overlay, &built, &home)))
+            name_host(true, None, || own.to_owned(), || read_workers(overlay_file(overlay, &built, &home)))
         };
         assert_eq!(ask(None, "Worker-2").unwrap(), "worker"); // no overlay anywhere
         write(&home.join("Projects/siso-os/factory/overlay"), r#"{"workers": ["acme"]}"#);

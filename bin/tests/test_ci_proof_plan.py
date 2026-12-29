@@ -564,10 +564,25 @@ class VoiceGateTest(unittest.TestCase):
         self.commit()
         self.assertEqual(self.gate(self.base), "voice=no")
 
+    def test_edits_that_cannot_reach_the_voice_job_do_not_start_a_mac(self):
+        for before, after in [(b"merge_group:", b"workflow_dispatch:"), (b"contents: read", b"contents: write"),
+                              (b"cancel-in-progress: ", b"cancel-in-progress: true # "),
+                              (b"python3 bin/check-repo.py", b"true")]:
+            with self.subTest(before=before):
+                self.assertIn(before, self.original)
+                self.workflow.write_bytes(self.original.replace(before, after, 1))
+                self.commit()
+                self.assertEqual(self.gate(self.base), "voice=no")
+        for rel in ("layers.json", "SOURCES.json", "README.md"):
+            (self.root / rel).write_text("changed")
+        self.commit()
+        self.assertEqual(self.gate(self.base), "voice=no")
+
     def test_voice_jobs_globals_and_ambiguous_blocks_require_voice(self):
         for before, after in [(b"make -C runtime/voice check", b"make -C runtime/voice build"),
                               (b"voice-touched:", b"voice-touched: # edit"),
-                              (b"TZ: UTC", b"TZ: GMT"), (b"merge_group:", b"workflow_dispatch:"),
+                              (b"TZ: UTC", b"TZ: GMT"), (b"\njobs:", b"\ndefaults:\n  run:\n    shell: sh\njobs:"),
+                              (b"runs-on: macos-15-intel", b"runs-on: macos-15"),
                               (b"\n  voice:", b"\n  renamed:"), (b"\n  voice:", b"\n  voice:\n  voice:"),
                               (b"\n  voice:", b"\n   voice:")]:
             with self.subTest(before=before, after=after):
@@ -577,7 +592,7 @@ class VoiceGateTest(unittest.TestCase):
                 self.assertEqual(self.gate(self.base), "voice=yes")
 
     def test_direct_inputs_require_voice(self):
-        for rel in ("runtime/voice/main.swift", "layers.json", "SOURCES.json", "bin/voice-gate.py"):
+        for rel in ("runtime/voice/main.swift", "bin/voice-gate.py"):
             with self.subTest(rel=rel):
                 path = self.root / rel
                 path.parent.mkdir(parents=True, exist_ok=True)

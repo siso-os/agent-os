@@ -139,7 +139,7 @@ test('model guard refuses a GPT model older than 6.2 wherever work names one', (
     assert.equal(result.status, 0, label);
     const out = JSON.parse(result.stdout).hookSpecificOutput;
     assert.equal(out.permissionDecision, 'deny', label);
-    assert.equal(out.permissionDecisionReason, `SISO model guard: ${model} is older than GPT-6.2, the oldest GPT model this house allows. Use gpt-6.2-sol (or gpt-6.2-astra).`, label);
+    assert.equal(out.permissionDecisionReason, `SISO model guard: ${model} is older than GPT-6.2, the oldest GPT model this house allows. Use gpt-6.3-astra.`, label);
   };
   const allowed = (result, label) => { assert.equal(result.status, 0, label); assert.equal(result.stdout, '', label); };
   const t3 = (tool, tool_input) => run('hooks/safety-guard.mjs', { tool_name: `mcp__t3-code__${tool}`, tool_input }, [], environment);

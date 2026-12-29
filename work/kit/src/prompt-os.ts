@@ -79,7 +79,7 @@ export function searchPrompts(
 function queryWorldHints(query: string, env: Record<string, string | undefined> = process.env): WorldHint[] {
   const dirs = env['SISO_WORLD_SPELLBOOK_DIR']
     ? [resolve(env['SISO_WORLD_SPELLBOOK_DIR'])]
-    : [join(homedir(), 'SISO_Workspace', '_data', 'world-spellbook'), join(homedir(), 'Projects', 'siso-people-graph-data', 'spellbooks')]
+    : [join(env['SISO_WORKSPACE_DIR'] || join(homedir(), 'workspace'), '_data', 'world-spellbook'), join(homedir(), 'Projects', 'siso-people-graph-data', 'spellbooks')]
   const scriptPath = dirs.map((d) => join(d, 'query_spellbook.py')).find((p) => existsSync(p))
   const clean = query.replace(/[^a-zA-Z0-9 _-]/g, ' ').trim().slice(0, 80)
   if (!scriptPath || !clean) return []
