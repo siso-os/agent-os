@@ -11,9 +11,9 @@
   },
   "total_boot_max_bytes": 20000,
   "session_ceilings": {
-    "thread_max_items": 500,
-    "warn_tokens": 100000,
-    "hard_tokens": 120000
+    "thread_max_items": 2000,
+    "warn_tokens": 280000,
+    "hard_tokens": 340000
   },
   "why_larger": {
     "seat.md (largest machine)": {

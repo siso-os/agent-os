@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// PreToolUse: enforces thread-item (<= 500 items) and context-size (100k / 120k tokens, env-configurable) ceilings
+// PreToolUse: enforces thread-item (<= 2000 items) and context-size (280k / 340k tokens, env-configurable) ceilings
 // with an actionable auto-relay handoff directive instead of passive advice that lets threads bloat to 30,000+ items.
 // Most calls cost two reads of the transcript, 64 KB each at most, however long it is. Fails open on missing/broken input; SISO_SESSION_GUARD=0 turns it off.
 import { execFileSync } from 'node:child_process';
@@ -10,9 +10,9 @@ import { pathToFileURL } from 'node:url';
 import { additionalContext, readPayload, safeId, stateRoot, writeJsonAtomic } from './lib/common.mjs';
 import { readLatestUsage } from './token-budget.mjs';
 
-export const DEFAULT_WARN_TOKENS = 100_000;
-export const DEFAULT_HARD_TOKENS = 120_000;
-export const DEFAULT_MAX_ITEMS = 500;
+export const DEFAULT_WARN_TOKENS = 280_000;
+export const DEFAULT_HARD_TOKENS = 340_000;
+export const DEFAULT_MAX_ITEMS = 2000;
 const READ_BYTES = 65_536;
 export const DEFAULT_RELAY_COMMAND = 'siso-chain relay-pack';
 export const LINES = [DEFAULT_WARN_TOKENS, DEFAULT_HARD_TOKENS];   // HIGH_CTX and VERY_HIGH_CTX in tools/control_plane/session_guard.py
