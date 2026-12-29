@@ -70,3 +70,7 @@ class FleetBench(unittest.TestCase):
         result = json.loads((self.root / "FLEET-CI-HEALTH.json").read_text())
         self.assertIsNone(result["repos"][0]["computeP50Sec"])
         self.assertEqual(result["alerts"], [])
+
+
+if __name__ == "__main__":
+    unittest.main()
