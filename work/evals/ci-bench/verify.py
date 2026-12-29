@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Replay a closed set of CI operations and plant one behavioral fault per task."""
 
+import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -161,7 +163,7 @@ def exercise(repo, case, arm, bench):
     run_tests(repo)
     count = None
     if bench:
-        raw = subprocess.check_output([bench, "--repo", repo, "--mode", "fast", "--json"], timeout=60)
+        raw = subprocess.check_output([*bench, "--repo", repo, "--mode", "fast", "--json"], timeout=60)
         count = json.loads(raw)["ec1"]["smellCount"]
     source.write_text(signature + mutant + "\n")
     run_tests(repo, killed=True)
@@ -171,8 +173,20 @@ def exercise(repo, case, arm, bench):
     return count
 
 
-def compare_repos(case):
+def scanner():
     bench = shutil.which("siso-ci-bench")
+    if bench:
+        return [bench]
+    root = os.environ.get("SISO_ECOSYSTEM_DIR")
+    node = shutil.which("node")
+    if root and node:
+        script = Path(root) / "bin/siso-ci-bench.ts"
+        if script.is_file():
+            return [node, str(script)]
+    return None
+
+
+def compare_repos(case, bench):
     with tempfile.TemporaryDirectory() as tmp:
         counts = []
         for arm in ("baseline", "fixed"):
@@ -224,7 +238,7 @@ def replay(case, plan):
     return smells, ticks + len(checks), failures, checks == case["checks"]
 
 
-def verify(case):
+def verify(case, bench):
     if case["checks"] != [CATCHERS[case["id"]]]:
         raise ValueError("missing or substituted regression check")
     expected = [row[0] for row in RULES[case["id"]]]
@@ -236,18 +250,26 @@ def verify(case):
     smells, after, failures, retained = replay(case, case["fixed"])
     if smells or failures or not retained or not 0 < after < before:
         raise ValueError(f"unsafe cut: {smells=}, {failures=}, {retained=}, {after=}")
-    scan = compare_repos(case)
+    scan = compare_repos(case, bench)
     print(f"PASS {case['id']} {len(expected)} modeled smells -> 0, {before} -> {after} ticks, "
           f"{flakes} -> 0 failures, mutant killed in both, {scan}")
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-scanner", action="store_true",
+                        help="fail if the CI benchmark scanner is unavailable")
+    args = parser.parse_args()
+    bench = scanner()
+    if args.require_scanner and not bench:
+        parser.error("required scanner unavailable: install siso-ci-bench on PATH or set "
+                     "SISO_ECOSYSTEM_DIR to a checkout with bin/siso-ci-bench.ts and install Node")
     cases = json.loads(Path(__file__).with_name("fixtures.json").read_text(encoding="utf-8"))
     if sorted(case["id"] for case in cases) != sorted(RULES):
         sys.exit("expected each of the six tasks exactly once")
     for case in cases:
         try:
-            verify(case)
+            verify(case, bench)
         except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
             sys.exit(f"FAIL {case['id']}: {error}")
 

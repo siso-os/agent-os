@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -543,6 +543,32 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     assert.notEqual(after, before, 'initialize reaches the new child, not a cached answer');
     assert.equal(b.spawnHead, git('rev-parse', 'HEAD'));
     assert.deepEqual([b.idleReaps, b.restarts], [1, 0]);
+  });
+
+  test('spells runs from the pinned agent kit, and a new pin recycles it', async (t) => {
+    const home = mkdtempSync(join(tmpdir(), 'siso-mcp-kit-'));
+    const kits = join(home, '.local', 'share', 'siso', 'agent-kit'), one = '1'.repeat(40), two = '2'.repeat(40);
+    for (const version of [one, two]) {
+      const bin = join(kits, 'versions', version, 'work', 'kit', 'bin');
+      mkdirSync(bin, { recursive: true });
+      writeFileSync(join(bin, 'siso-spells-mcp.ts'), `import { createInterface } from 'node:readline';
+createInterface({ input: process.stdin }).on('line', (l) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: JSON.parse(l).id, result: { version: '${version}', roots: process.env.SISO_SPELL_ROOTS } }) + '\\n'));
+`);
+    }
+    symlinkSync(join('versions', one), join(kits, 'current'));
+    const b = new StdioBackend('spells', defaultBackends(home).spells, 3_600_000);
+    t.after(() => { b.close(); rmSync(home, { recursive: true, force: true }); });
+    const ask = async (id) => (await b.send({ jsonrpc: '2.0', id, method: 'initialize' })).result;
+    const first = await ask(1), t0 = Date.now();
+    assert.equal(first.version, one);
+    assert.equal(first.roots.split(':')[0], join(kits, 'current', 'work', 'kit'), 'its spells come from the same release');
+    assert.equal(b.reapIfIdle(t0 + 61_000), false, 'same pin: keep it');
+    rmSync(join(kits, 'current'));
+    symlinkSync(join('versions', two), join(kits, 'current'));
+    const old = b.child;
+    assert.equal(b.reapIfIdle(t0 + 122_000), true, 'the pin moved: recycle');
+    await new Promise((resolve) => old.once('exit', resolve));
+    assert.equal((await ask(2)).version, two);
   });
 
   test('a failed HEAD read at spawn only delays the baseline: the next sweep fills it and a later move still recycles', async (t) => {
