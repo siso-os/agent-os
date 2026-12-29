@@ -100,21 +100,44 @@ class LiveSkillPacksTest(unittest.TestCase):
         )
         self.assertEqual(missing_run.returncode, 2)
 
-    def test_source_lint_reports_unsigned_checkout(self):
-        run = subprocess.run(
-            [sys.executable, SKILLS_DIR / "verify.py", "--all", "--mode", "source-lint", "--json"],
-            capture_output=True, text=True, check=True,
-        )
+    def test_every_pack_here_is_signed(self):
+        """The release key is pinned in this test, so a new key in keyring.json is not enough to pass it."""
+        ring = json.loads((SKILLS_DIR / "keyring.json").read_text())
+        active = [key["public_key_pem"].split()[3] for key in ring["keys"] if key["status"] == "active"]
+        self.assertEqual(active, ["MCowBQYDK2VwAyEAaQzZeQxOqpAYj0BN8HK5Nrmt9zmQ6PTKgrRNJgPX3Uk="])
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = shutil.copy(SKILLS_DIR / "keyring.json", tmp)
+            run = subprocess.run(
+                [sys.executable, SKILLS_DIR / "verify.py", "--mode", "distribution", "--keyring", outside, "--json"],
+                capture_output=True, text=True,
+            )
         report = json.loads(run.stdout)
-        self.assertTrue(report["ok"])
-        self.assertEqual(report["mode"], "source-lint")
-        self.assertEqual(report["signature_status"], "unsigned")
-        self.assertEqual(report["total_packs"], len(EXPECTED_PACKS))
-        self.assertEqual(report["signed_count"], 0)
-        self.assertEqual(report["signed_packs"], 0)
-        self.assertEqual(report["unsigned_packs"], sorted(EXPECTED_PACKS))
-        for pack in report["packs"]:
-            self.assertEqual(pack["signature"]["status"], "unsigned")
+        self.assertEqual((run.returncode, report["ok"]), (0, True), "sign a changed pack with runtime/skills/sign.py")
+        self.assertEqual(report["signed_count"], len(EXPECTED_PACKS))
+        self.assertEqual(report["unsigned_packs"], [])
+
+    def test_the_signer_refuses_a_loose_key_and_a_stale_pack(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "skills"
+            root.mkdir()
+            copy_skills_tree(root)
+            for name in ("sign.py", "verify.py"):
+                shutil.copy(SKILLS_DIR / name, root)
+            key = Path(tmp) / "key.pem"
+            sign = lambda *more: subprocess.run(
+                [sys.executable, "-B", root / "sign.py", "--key", key, "--key-id", "other", *more], capture_output=True, text=True)
+            self.assertEqual(sign("--new-key").returncode, 0)
+            self.assertEqual(sign("--pack", "agent-ship").returncode, 0)
+            self.assertNotEqual(sign("--new-key").returncode, 0, "an existing key is never overwritten")
+            key.chmod(0o644)
+            self.assertIn("mode 0600", sign("--pack", "agent-ship").stderr)
+            key.chmod(0o600)
+            before = (root / "agent-ship/pack.json").read_bytes()
+            (root / "agent-ship/SKILL.md").write_text("changed")
+            self.assertEqual(sign("--pack", "agent-ship").returncode, 2)
+            self.assertEqual((root / "agent-ship/pack.json").read_bytes(), before)
+            (Path(tmp) / ".git").mkdir()
+            self.assertIn("outside every Git checkout", sign("--pack", "agency-builder").stderr)
 
 
 class DistributionTest(unittest.TestCase):
@@ -466,6 +489,8 @@ class Ed25519SignatureAndRotationTest(unittest.TestCase):
             pack = json.loads(pack_path.read_text(encoding="utf-8"))
 
             # Unsigned pack fails when --require-signature is enforced
+            pack["signatures"] = []
+            pack_path.write_text(json.dumps(pack), encoding="utf-8")
             unsigned_res = verify.verify_pack(pack_dir, keyring=keyring, require_signature=True, now=now)
             self.assertFalse(unsigned_res["ok"])
             self.assertIn("signature/missing", [f["rule"] for f in unsigned_res["findings"]])
