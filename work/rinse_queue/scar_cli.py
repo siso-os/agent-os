@@ -392,7 +392,7 @@ def verify(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         scars = [scar for scar in scars if scar["id"] == args.only]
         if not scars:
             raise InputError(f"no scar {args.only} in SCARS.json")
-    slots = args.jobs or min(5, max(1, (os.cpu_count() or 2) // 2))   # a scar runs two guards at once
+    slots = args.jobs or min(4, max(1, (os.cpu_count() or 2) // 4))   # a scar runs two guards at once, and some guards have clocks
     with tempfile.TemporaryDirectory(prefix="siso-scar-", ignore_cleanup_errors=True) as scratch, ThreadPoolExecutor(slots) as pool:
         rows = list(pool.map(lambda scar: verify_scar(scar, root, Path(scratch), args.timeout), scars))
     noticed = sum(row["noticed"] for row in rows)
@@ -428,7 +428,7 @@ def _parser() -> argparse.ArgumentParser:
     check = sub.add_parser("verify", help="plant each scar's bug in a copy and prove its guard fails")
     check.add_argument("repo_root", nargs="?", default=".")
     check.add_argument("--only", metavar="SCAR-ID")
-    check.add_argument("--jobs", type=int, help="scars at once (default: half the cores, at most 5)")
+    check.add_argument("--jobs", type=int, help="scars at once (default: a quarter of the cores, at most 4)")
     check.add_argument("--timeout", type=float, default=GUARD_TIMEOUT_S, help="seconds for one guard run")
     check.set_defaults(run=verify)
     for command in (one, many, check):
