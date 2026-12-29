@@ -113,7 +113,6 @@ jobs:
         working-directory: ${{ matrix.part }}
         env:
           SISO_OVERLAY: '0'
-          NODE_COMPILE_CACHE: ${{ runner.temp }}/.node-compile-cache
         run: ${{ matrix.run }}
   fleet:   # every fleet suite; its runner fails on a test file nothing runs
     runs-on: ubuntu-24.04
@@ -134,7 +133,6 @@ jobs:
         working-directory: fleet
         env:
           SISO_OVERLAY: '0'
-          NODE_COMPILE_CACHE: ${{ runner.temp }}/.node-compile-cache
           TMPDIR: /dev/shm   # some file checks need tmpfs
         run: bin/ci-run
   fleet-rust:
@@ -153,10 +151,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            fleet/rust/*/target
-          key: ${{ runner.os }}-fleet-rust-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('fleet/rust/**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-fleet-rust-${{ env.RUSTUP_TOOLCHAIN }}-
+          key: ${{ runner.os }}-${{ runner.arch }}-fleet-rust-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('fleet/rust/**/Cargo.lock') }}
       - name: Every crate under fleet/rust
         run: |
           for crate in fleet/rust/*/Cargo.toml; do cargo test --locked --manifest-path "$crate"; done
@@ -173,11 +168,9 @@ jobs:
           persist-credentials: false
           fetch-depth: 2
       - id: scope
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           changed=true
-          if git diff --quiet "$BASE_SHA" HEAD -- runtime/voice/ .github/workflows/ci.yml; then
+          if git diff --quiet HEAD^1 HEAD -- runtime/voice/ .github/workflows/ci.yml; then
             changed=false
           fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
