@@ -161,6 +161,10 @@
     {
       "path": "work/review_gate",
       "what": "accepts a commit only when another model family reviewed exactly that commit"
+    },
+    {
+      "path": "work/skill_guard",
+      "what": "anti-ToxicSkills executable quarantine scanner for skill packs, prompts, manifests, and bundled scripts"
     }
   ],
   "external": [

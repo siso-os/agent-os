@@ -179,8 +179,7 @@
           "PostToolUse": [
             { "hook": "skill-events", "matcher": "Skill", "async": true },
             { "hook": "verification-state", "matcher": "Bash|Edit|Write|MultiEdit|apply_patch|exec|exec_command|functions\\.exec", "timeout": 10 },
-            { "hook": "pending-stop", "args": ["mark"], "matcher": "^(Bash|BashOutput|TaskOutput|KillShell|KillBash|TaskStop|mcp__t3-code__delegate_task|mcp__t3-code__task_status|mcp__t3-code__task_cancel|mcp__t3-code__t3_thread_wait|mcp__t3-code__t3_thread_launch|mcp__t3-code__t3_thread_send|mcp__t3-code__watch_pull_request)$", "timeout": 10 },
-            { "hook": "advisor", "args": ["mark"], "matcher": "Edit|Write|MultiEdit|NotebookEdit", "timeout": 10 }
+            { "hook": "pending-stop", "args": ["mark"], "matcher": "^(Bash|BashOutput|TaskOutput|KillShell|KillBash|TaskStop|mcp__t3-code__delegate_task|mcp__t3-code__task_status|mcp__t3-code__task_cancel|mcp__t3-code__t3_thread_wait|mcp__t3-code__t3_thread_launch|mcp__t3-code__t3_thread_send|mcp__t3-code__watch_pull_request)$", "timeout": 10 }
           ],
           "PreCompact": [
             { "hook": "checkpoint", "timeout": 10 }
@@ -188,8 +187,7 @@
           "Stop": [
             { "hook": "verify-stop", "timeout": 10 },
             { "hook": "agent-state", "args": ["idle"], "async": true },
-            { "hook": "pending-stop", "args": ["stop"], "timeout": 10 },
-            { "hook": "advisor", "args": ["stop"], "timeout": 10 }
+            { "hook": "pending-stop", "args": ["stop"], "timeout": 10 }
           ],
           "SessionEnd": [
             { "hook": "agent-state", "args": ["released"], "async": true }
@@ -198,8 +196,7 @@
             { "hook": "agent-state", "args": ["subagent-start"], "async": true }
           ],
           "SubagentStop": [
-            { "hook": "agent-state", "args": ["subagent-stop"], "async": true },
-            { "hook": "advisor", "args": ["record"], "matcher": "advisor-subagent", "timeout": 10 }
+            { "hook": "agent-state", "args": ["subagent-stop"], "async": true }
           ]
         }
       },
@@ -317,7 +314,7 @@
     "generated telemetry databases"
   ],
   "opt_in": {
-    "note": "Shipped but wired to no event. The two env-gated hooks would start a Node process after every tool call only to exit, and continual-learning would hold the Stop event. To use one, add its command to the host's hook config yourself, plus the env gate named in its file header.",
-    "ids": ["continual-learning", "session-cache-pin", "token-budget"]
+    "note": "Shipped but wired to no event. The two env-gated hooks and advisor would start a Node process after every tool call only to exit, and continual-learning would hold the Stop event. To use one, add its command to the host's hook config yourself, plus the env gate named in its file header.",
+    "ids": ["advisor", "continual-learning", "session-cache-pin", "token-budget"]
   }
 }

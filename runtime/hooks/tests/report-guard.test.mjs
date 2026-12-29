@@ -25,7 +25,10 @@ test('report guard passes a mention that is not an ask', () => {
     'I ran the command and it printed PASS.',
     "You don't need to run a command for this.",
     'The builder runs the command on the box.',
-    'Agents never ask you to run a command now; a hook refuses it.'
+    'Agents never ask you to run a command now; a hook refuses it.',
+    'Updated the CLI so you can run the command with --json.',
+    'Fixed the bug where your terminal failed to run commands.',
+    '- Run pytest command: 14 passed'
   ]) assert.equal(guard(text), null, text);
 });
 

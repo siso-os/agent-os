@@ -24,13 +24,13 @@ function loadRules() {
   // With no name to go by, "waits for <anyone>'s yes" is an ask as well.
   const OWNER = mine.owner ? plainly(mine.owner) : "(?:(?:the|my) owner|[a-z]+(?='s (?:yes|ok|go|word|call|decision|approval)\\b))";
   const ASK = new RegExp([
-    /\b(?:want|like|need) me to\b/, /\bdo you (?:want|approve)\b/, /\b(?:shall|should) i\b[^\n]*\?/, /\bshould we\b[^\n]*\?/,
+    /(?<!\b(?:don't|do not|never|not|no longer)\s)\b(?:want|like|need) me to\b/, /\bdo you (?:want|approve)\b/, /\b(?:shall|should) i\b[^\n]*\?/, /\bshould we\b[^\n]*\?/,
     /\b(?:may|can) i (?:proceed|start|begin|ship|merge|land|run|build|fix|continue|kick off|open|deploy|push|do (?:that|this|these|those|it|both|all))\b[^\n]*\?/,
     /\bwhich (?:one |of (?:these|those) )?(?:do|would|should) (?:you|i)\b/,
     /\b(?:pick|choose)\s+(?:a\s+or\s+b|1\s+or\s+2|between\b|which\b)/,
     /\bsay the word\b/,
     /(?:^|[.!?:;,(*—–-]\s*|\b(?:just|please|or|and|then) )(?:say|reply(?: with)?) ["'“*`]*(?:go|yes|ok|okay|yep|proceed|start|ship|run|do it|continue|the word)\b/,
-    /(?:^|[.!?:;,(*—–-]\s*|\b(?:just|please|or|and|then) )(?:say|reply(?: with)?) ["'“*`]+[a-z]/,
+    /(?:^|[.!?:;,(*—–-]\s*|\b(?:just|please|or|then) )(?:say|reply(?: with)?) ["'“*`]+[a-z]/,
     /\bif you say (?:go|yes)\b/, /\b(?:when|until) you say\b/, /\bready (?:and waiting )?for your ["'“*`]/, /\bready when you (?:are|say)\b/,
     /\bgive (?:me )?(?:the )?(?:go-?ahead|green ?light|nod|ok|okay|word)\b/,
     /\bconfirm (?:if|whether|that) you (?:want|would like|prefer)\b/,
@@ -128,7 +128,7 @@ export function checkStop(input, { agy = false, host = agy ? 'antigravity' : 'cl
   const chat = String(payload.session_id ?? payload.conversationId ?? '');
   const again = payload.stop_hook_active || payload.continuationActive || payload.executionNum > 0;
   const midway = agy && (payload.fullyIdle === false || !['NO_TOOL_CALL', undefined].includes(payload.terminationReason));
-  if (midway || (host === 'claude' && startedByAgent())) return null;
+  if (midway || payload.agent_id || process.env.SISO_EVAL_ARM || (host === 'claude' && startedByAgent())) return null;
   const rules = loadRules();
   const ask = needlessAsk(closing(payload), rules);
   if (again) {

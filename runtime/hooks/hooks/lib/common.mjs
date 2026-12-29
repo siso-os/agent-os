@@ -133,19 +133,42 @@ export function lastAssistantText(input, tailBytes = 262144) {
 }
 
 // True when the Claude process running this hook was started from another Claude session's shell: a `claude -p`
-// worker, whose reply goes to a program. Claude Code gives a hook its own session's id and pid (CLAUDE_PID) even then,
-// so the outer session shows only in the process tree. False when it can't tell.
+// worker, whose reply goes to a program. Uses zero-fork /proc reads on Linux and a single ps call on macOS.
 export function startedByAgent(pid = Number(process.env.CLAUDE_PID) || process.ppid) {
-  const look = (id) => {
-    const [parent, ...name] = execFileSync('ps', ['-o', 'ppid=,comm=', '-p', String(id)],
-      { encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'] }).trim().split(/\s+/);
-    return { parent: Number(parent), claude: /claude/i.test(name.join(' ').split('/').pop()) };
+  const procLook = (id) => {
+    const stat = readFileSync(`/proc/${id}/stat`, 'utf8');
+    const r = stat.lastIndexOf(')');
+    const l = stat.indexOf('(');
+    if (l < 0 || r <= l) return null;
+    const comm = stat.slice(l + 1, r);
+    const parent = Number(stat.slice(r + 2).trim().split(/\s+/)[1]);
+    return { parent, claude: /claude/i.test(comm) };
   };
   try {
-    const self = look(pid);
-    if (!self.claude) return false;
+    if (process.platform === 'linux') {
+      const self = procLook(pid);
+      if (!self?.claude) return false;
+      for (let at = self.parent, hops = 0; at > 1 && hops < 12; hops += 1) {
+        const above = procLook(at);
+        if (!above) break;
+        if (above.claude) return true;
+        at = above.parent;
+      }
+      return false;
+    }
+    const table = new Map();
+    const out = execFileSync('ps', ['-eo', 'pid=,ppid=,comm='],
+      { encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'ignore'] });
+    for (const line of out.split('\n')) {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length < 3) continue;
+      table.set(Number(parts[0]), { parent: Number(parts[1]), claude: /claude/i.test(parts.slice(2).join(' ').split('/').pop()) });
+    }
+    const self = table.get(pid);
+    if (!self?.claude) return false;
     for (let at = self.parent, hops = 0; at > 1 && hops < 12; hops += 1) {
-      const above = look(at);
+      const above = table.get(at);
+      if (!above) break;
       if (above.claude) return true;
       at = above.parent;
     }

@@ -13,7 +13,8 @@ const OBJECT = /\b(commands?|terminal|shell)\b/i;
 const MARKS = /^[\s>*_#`~+\-\d.)]*/;
 // Right before the verb, these make it a noun ("the run", "your last run") or a past participle ("has run"): a mention.
 // Only words that can't end a clause: "this" and "that" stay out, since "After that run X" is an ask.
-const MENTIONED = /\b(?:(?:the|a|an|each|every|another|which|what|my|our|your|its|their)(?:\s+(?:test|ci|dry|trial|full|clean|first|last|next|final|nightly|latest|previous))?|(?:has|have|had|ve|was|were|been)(?:\s+(?:already|just|also))?)\s+$/i;
+const MENTIONED = /\b(?:(?:the|a|an|each|every|another|which|what|my|our|your|its|their)(?:\s+(?:test|ci|dry|trial|full|clean|first|last|next|final|nightly|latest|previous))?|(?:has|have|had|ve|was|were|been)(?:\s+(?:already|just|also))?|so\s+you\s+can|can\s+now|able\s+to|failed\s+to|unable\s+to|tried\s+to)\s+$/i;
+const TEST_RESULT_LINE = /^(?:run|execute)\b[^:\n]*:\s*\d+\s+(?:pass|passed|fail|failed|ok|tests?)\b/i;
 
 // An ask, not a mention: a line that speaks to the reader, has a base verb that no nearby negation cancels and that is
 // not a noun or past participle, and names a command, terminal or shell. Lines inside a fenced code block are the
@@ -24,6 +25,7 @@ export function asksToRunCommand(text) {
     if (/^\s*(```|~~~)/.test(line)) { fenced = !fenced; continue; }
     if (fenced || !OBJECT.test(line)) continue;
     const bare = line.replace(MARKS, '');
+    if (TEST_RESULT_LINE.test(bare)) continue;
     const imperative = /^(run|paste|type|execute)\b/i.test(bare);
     if (!imperative && !ADDRESS.test(line)) continue;
     for (const match of line.matchAll(VERB)) {

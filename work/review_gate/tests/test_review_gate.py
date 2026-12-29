@@ -106,9 +106,18 @@ class Gate(unittest.TestCase):
 
     def test_an_unknown_base_or_no_repo_or_no_change_is_refused(self):
         self.assertIn('could not check', self.judge(base='nowhere'))
+        with self.assertRaises(ValueError):
+            gate.worktree(self.repo, '--all')
         self.assertIn('nothing to accept', self.judge(base='work'))
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(gate.main(['missing.json', '--repo', str(self.top)], now=NOW), 1)
+
+    def test_multi_family_coauthor_and_modern_model_names_and_iso8601(self):
+        self.assertEqual(gate.family('o3-mini'), 'openai')
+        self.assertEqual(gate.family('gemini-helium'), 'google')
+        self.assertEqual(gate.author_families('Claude Opus + Gemini Neon <ai@example.com>'), {'anthropic', 'google'})
+        iso_ms = NOW.strftime('%Y-%m-%dT%H:%M:%S.123Z')
+        self.assertEqual(self.judge(reviewer_model='o3-mini', reviewed_at=iso_ms), '')
 
 
 if __name__ == '__main__':

@@ -107,6 +107,14 @@ class Who(unittest.TestCase):
                     if want == 1 and args[2] != 'check':
                         self.assertEqual(out.getvalue(), '')
 
+    def test_newline_self_cancel_and_wildcards_are_refused(self):
+        bad_nl = {**EXAMPLE, 'hosts': EXAMPLE['hosts'] + ['build-host\n']}
+        self.assertTrue(org.problems(bad_nl))
+        bad_repo = {**EXAMPLE, 'repos': EXAMPLE['repos'] + ['../..']}
+        self.assertTrue(org.problems(bad_repo))
+        with self.assertRaises(ValueError):
+            org.who(EXAMPLE, 'agent-os/**/docs/x.md')
+
 
 if __name__ == '__main__':
     unittest.main()

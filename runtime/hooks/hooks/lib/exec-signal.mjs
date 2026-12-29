@@ -23,6 +23,7 @@ const SUBSTANCE = new RegExp([
   /\b(?:you|they|people|users?|customers?|clients?|staff|teams?|agents?|everyone|anyone) (?:can(?:not|'t)?|could|no longer|now|get|see|will)\b/,
   /\b(?:now (?:works?|loads?|opens?|shows?|runs?|sends?|saves?|takes?|costs?)|works? (?:now|end to end)|no longer|instead of|used to|faster|slower|down from|up from|so that|because|which means)\b/,
   /\b(?:gaps?|blind spots?|miss(?:ed|ing)|risks?|not (?:checked|verified|proven|tested|done|working)|unproven|unknown|wrong|broken|root cause|caused by)\b/,
+  /\b(?:fixed|resolved|patched|implemented)\b(?:\s+\w+){2,}/,
   /\b(?:better idea|idea|recommend|suggest|propose|worth (?:doing|building|trying)|bigger|leverage|priorit\w+|trade-?off)\b/,
   /\b(?:allocat\w+|(?:moving|putting|shifting|assigning) \w+|focus\w*)\b/,
   // The four things that are the person's own: a PR that waits on one is news.
@@ -124,6 +125,7 @@ export const askedAboutPrs = (words) => String(words || '').split(/(?<=[.!?\n])\
 
 /** The reason to hand a close back once, or null. The reply is read first, so an ordinary close costs no file read. */
 export function execSignal(text, payload = {}, { owner, ...options } = {}) {
+  if (options.env?.SISO_EVAL_ARM || (!options.env && process.env.SISO_EVAL_ARM)) return null;
   if (!classifyReply(text).ticker) return null;
   const audience = options.audience ?? readAudience(payload.transcript_path || payload.transcriptPath);
   if (chatRole(payload, { ...options, audience }) === 'worker') return null;

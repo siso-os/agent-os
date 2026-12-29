@@ -22,11 +22,12 @@
 // and a pinned thread woken by another agent closes in 60 words. Blocks once per turn.
 import { existsSync, openSync, readFileSync, readSync, closeSync, fstatSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { readJsonLinesReverse, readPayload, safeId, stateRoot, t3Thread, writeJsonAtomic } from './lib/common.mjs';
+import { readJsonLinesReverse, readPayload, safeId, startedByAgent, stateRoot, t3Thread, writeJsonAtomic } from './lib/common.mjs';
 import { PLUMBER, watchRefusal } from './lib/exec-signal.mjs';
 import { LONG_WORDS, isAgentWake, reportGuard, wordCount } from './lib/report-guard.mjs';
+import { responseSucceeded } from './lib/verification.mjs';
 
-export const LOOP_LIMIT = 3;
+export const LOOP_LIMIT = Number(process.env.SISO_PENDING_STOP_LOOP_LIMIT) > 0 ? Number(process.env.SISO_PENDING_STOP_LOOP_LIMIT) : 1;
 const TTL_HOURS = Number(process.env.SISO_PENDING_STOP_TTL_HOURS) > 0 ? Number(process.env.SISO_PENDING_STOP_TTL_HOURS) : 6;
 const SCAN_LIMIT = 16 * 1024 * 1024;
 const RELEASE_COMMAND = "node ~/.siso/agent-hooks/0.1.0/hooks/pending-stop.mjs release <id|all> '<why it is handed off>'";
@@ -134,8 +135,9 @@ function mark(input) {
       const id = String(response.backgroundTaskId);
       add(`bash:${id}`, { kind: 'bash', id, label: toolInput.description || command.slice(0, 80) });
     } else {
-      // One command may create a PR and then merge it, so both are read.
+      // One command may create a PR and then merge it, so both are read. Only arm on a successful create.
       const created = /\bgh\s+pr\s+create\b/.test(command)
+        && responseSucceeded(response)
         && responseText(response).match(/https:\/\/github\.com\/[^\s/]+\/[^\s/]+\/pull\/\d+/);
       if (created) add(`pr:${created[0]}`, { kind: 'pr', id: created[0], label: `PR ${created[0]}` });
       if (/\bgh\s+pr\s+(merge|close)\b/.test(command)) {
@@ -299,7 +301,7 @@ function lastUserText(transcriptPath) {
 
 // Runs only when pending-stop let the turn end. stop_hook_active means this guard (or another) already blocked once.
 function guardReport(input) {
-  if (input.stop_hook_active === true) return;
+  if (input.stop_hook_active === true || input.agent_id || process.env.SISO_EVAL_ARM || startedByAgent()) return;
   const text = lastAssistantText(input);
   if (!text) return;
   const userText = lastUserText(input.transcript_path);

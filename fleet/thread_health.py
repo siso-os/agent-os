@@ -25,13 +25,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'tools'))
-from control_plane.leases import overlapping_paths  # noqa: E402
+from control_plane.leases import overlapping_paths, same_repo  # noqa: E402
 
 MAX_TOKENS = 350_000
 MAX_ITEMS = 4_000
 STALE_MIN = 30
 ACTIVE = {'queued', 'preparing', 'starting', 'running', 'waiting'}
-KNOWN = ACTIVE | {'idle', 'completed', 'interrupted', 'failed', 'cancelled', 'rolled_back'}
+LIVE_OWNERS = ACTIVE | {'idle'}
+KNOWN = LIVE_OWNERS | {'completed', 'interrupted', 'failed', 'cancelled', 'rolled_back'}
 
 
 class BadSnapshot(ValueError):
@@ -72,21 +73,26 @@ def threads_of(snapshot, now):
         seen.add(name)
         if row.get('status') not in KNOWN:
             raise BadSnapshot(f"{name} has an unknown status: {row.get('status')!r}")
-        used = row if 'usedTokens' in row else row.get('tokenUsage') or {}
+        used = row if row.get('usedTokens') is not None else (row.get('tokenUsage') or {})
         owns = row.get('standingOwnerOf') or []
-        if not isinstance(used, dict) or not isinstance(owns, list) or not all(isinstance(domain, str) for domain in owns):
+        if not isinstance(used, dict) or not isinstance(owns, list) or not all(isinstance(domain, str) and domain.strip() for domain in owns):
             raise BadSnapshot(f'{name} has a tokenUsage or standingOwnerOf of the wrong shape')
         moved = when(row['updatedAt'], f'{name}.updatedAt') if row.get('updatedAt') else None
         compacted = when(row['compactedAt'], f'{name}.compactedAt') if row.get('compactedAt') else None
-        yield {'id': name, 'active': row['status'] in ACTIVE, 'settled': bool(row.get('settledAt')), 'child': bool(row.get('delegatedFrom')),
+        settled = when(row['settledAt'], f'{name}.settledAt') if row.get('settledAt') else None
+        yield {'id': name, 'status': row['status'], 'active': row['status'] in ACTIVE, 'settled': settled is not None, 'child': bool(row.get('delegatedFrom')),
                'tokens': count(used, 'usedTokens', name), 'items': count(row, 'itemCount', name),
-               'pending': count(row, 'pendingRequestCount', name), 'owns': {domain.lower() for domain in owns},
+               'pending': count(row, 'pendingRequestCount', name), 'owns': {domain.strip().lower() for domain in owns},
                'silent': None if moved is None else (now - moved).total_seconds() / 60,
                'compacted': bool(compacted and moved and compacted >= moved)}
 
 
 def leases_of(snapshot, now):
+    seen_ids = set()
     for row in rows(snapshot, 'leases', 'id'):
+        if row['id'] in seen_ids:
+            raise BadSnapshot(f"lease {row['id']} is listed twice")
+        seen_ids.add(row['id'])
         if not all(isinstance(row.get(name), str) and row[name] for name in ('owner', 'repo')) \
                 or not isinstance(row.get('paths'), list) or not all(isinstance(path, str) for path in row['paths']):
             raise BadSnapshot(f"lease {row['id']} needs an owner, a repo and paths")
@@ -119,13 +125,13 @@ def analyze(snapshot, now=None):
             unmeasured.append({'thread': t['id'], 'missing': blind})
     for i, a in enumerate(leases):
         for b in leases[i + 1:]:
-            if a['owner'] != b['owner'] and a['repo'].lower() == b['repo'].lower():
+            if a['owner'].strip().lower() != b['owner'].strip().lower() and same_repo(a['repo'], b['repo']):
                 both = overlapping_paths(tuple(a['paths']), tuple(b['paths']))
                 if both:
                     found.append({'kind': 'lease_overlap', 'leases': [a['id'], b['id']], 'why': f"{a['owner']} and {b['owner']} both hold "
                                   f"{a['repo']}: {'; '.join(' / '.join(pair) for pair in both[:5])}"})
     for domain in sorted({domain for t in threads for domain in t['owns']}):
-        owners = sorted(t['id'] for t in threads if domain in t['owns'] and t['active'])
+        owners = sorted(t['id'] for t in threads if domain in t['owns'] and not t['settled'] and t['status'] in LIVE_OWNERS)
         if len(owners) > 1:
             found.append({'kind': 'duplicate_owner', 'threads': owners, 'why': f'{len(owners)} active threads own {domain}'})
     return {'ok': not found, 'findings': found, 'unmeasured': unmeasured, 'checked': {'threads': len(threads), 'leases': len(leases)}}
