@@ -137,7 +137,7 @@
       "id": "watch-guard",
       "profile": "fleet",
       "file": "hooks/watch-guard.mjs",
-      "description": "PreToolUse across Claude, Codex and Antigravity (--agy): hard-deny passive PR watching on auto-landed repos, directing callers to work/lander (bin/ship / siso-lander) or gh pr merge --auto --squash."
+      "description": "PreToolUse across Claude, Codex and Antigravity (--agy): hard-deny passive PR watching on auto-landed repos, and any PR watch or bound PR sweep from a chat a person reads, which hands the URL to the background pr-plumber lane."
     },
     {
       "id": "session-guard",
@@ -149,7 +149,7 @@
       "id": "ask-check",
       "profile": "fleet",
       "file": "hooks/ask-check.mjs",
-      "description": "Stop hook for Claude and Antigravity (--agy): bounces closing replies that needlessly ask the owner for permission on reversible work, passing genuine human gates."
+      "description": "Stop hook for Claude and Antigravity (--agy): bounces closing replies that needlessly ask the owner for permission on reversible work, passing genuine human gates, and closes that are only a pull request ticker in a chat a person reads."
     },
     {
       "id": "end-check",
@@ -179,7 +179,7 @@
           "PostToolUse": [
             { "hook": "skill-events", "matcher": "Skill", "async": true },
             { "hook": "verification-state", "matcher": "Bash|Edit|Write|MultiEdit|apply_patch|exec|exec_command|functions\\.exec", "timeout": 10 },
-            { "hook": "pending-stop", "args": ["mark"], "matcher": "^(Bash|BashOutput|TaskOutput|KillShell|KillBash|TaskStop|mcp__t3-code__delegate_task|mcp__t3-code__task_status|mcp__t3-code__task_cancel|mcp__t3-code__t3_thread_wait|mcp__t3-code__watch_pull_request)$", "timeout": 10 },
+            { "hook": "pending-stop", "args": ["mark"], "matcher": "^(Bash|BashOutput|TaskOutput|KillShell|KillBash|TaskStop|mcp__t3-code__delegate_task|mcp__t3-code__task_status|mcp__t3-code__task_cancel|mcp__t3-code__t3_thread_wait|mcp__t3-code__t3_thread_launch|mcp__t3-code__t3_thread_send|mcp__t3-code__watch_pull_request)$", "timeout": 10 },
             { "hook": "advisor", "args": ["mark"], "matcher": "Edit|Write|MultiEdit|NotebookEdit", "timeout": 10 },
             { "hook": "session-cache-pin", "timeout": 5 },
             { "hook": "token-budget", "timeout": 5 }
@@ -269,7 +269,7 @@
             { "hook": "model-guard", "matcher": "^(Agent|Task|mcp__t3[-_]code__(delegate_task|create_threads|t3_thread_launch|t3_thread_configure|t3_project_create|t3_project_update|tool_call)|call_mcp_tool)$", "timeout": 10 },
             { "hook": "model-guard", "matcher": "^Bash$", "if": "Bash(*acp-mcp-call*)", "timeout": 10 },
             { "hook": "subagent-no-ask", "matcher": "^(mcp__.+__)?(AskUserQuestion|ask_question|ask_user_question|request_user_input(_async)?|request_permissions|request_secret|tool_call|call_mcp_tool)$", "timeout": 5 },
-            { "hook": "watch-guard", "matcher": "^(mcp__.+__)?(watch_pull_request|tool_call|call_mcp_tool)$", "timeout": 5 },
+            { "hook": "watch-guard", "matcher": "^(mcp__.+__)?(watch_pull_request|schedule_task|tool_call|call_mcp_tool)$", "timeout": 5 },
             { "hook": "watch-guard", "matcher": "^Bash$", "if": "Bash(*watch*)", "timeout": 5 },
             { "hook": "session-guard", "matcher": "^Bash$", "timeout": 5 },
               { "hook": "ui-kit", "matcher": "^(Write|mcp__t3[-_]code__html_(render|preview))$", "timeout": 5 }
@@ -314,7 +314,7 @@
             { "hook": "diet-router", "matcher": "run_command|read_file|view_file", "args": ["--agy"], "timeout": 5 },
             { "hook": "subagent-no-ask", "matcher": "ask_question|ask_user_question|request_secret|request_user_input(_async)?|request_permissions|AskUserQuestion|tool_call|call_mcp_tool|mcp_tool", "args": ["--agy"], "timeout": 5 },
             { "hook": "model-guard", "matcher": "delegate_task|create_threads|t3_thread_launch|t3_thread_configure|t3_project_create|t3_project_update|tool_call|call_mcp_tool|mcp_tool|run_command", "args": ["--agy"], "timeout": 10 },
-            { "hook": "watch-guard", "matcher": "watch_pull_request|run_command|tool_call|call_mcp_tool|mcp_tool", "args": ["--agy"], "timeout": 5 },
+            { "hook": "watch-guard", "matcher": "watch_pull_request|schedule_task|run_command|tool_call|call_mcp_tool|mcp_tool", "args": ["--agy"], "timeout": 5 },
               { "hook": "ui-kit", "matcher": "html_render|html_preview|tool_call|call_mcp_tool|mcp_tool|write_file|write_to_file", "args": ["--agy"], "timeout": 5 }
           ],
           "Stop": [

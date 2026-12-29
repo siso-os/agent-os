@@ -9,7 +9,7 @@ import { SAMPLES, creatorList } from './helpers.ts'
 import { must } from '../src/must.ts'
 
 const EXPECTED = ['100x-roi', 'attack-premise', 'bedrock-hub', 'blinded-eval', 'code-search', 'correct', 'explain', 'first-principles', 'full-send', 'handover',
-  'output', 'poteto-engineering', 'showing-cool-demos', 'siso-audit-worker', 'siso-client-birth', 'siso-deep-shard-audit', 'siso-software-hub',
+  'output', 'poteto-engineering', 'pr-plumber', 'showing-cool-demos', 'siso-audit-worker', 'siso-client-birth', 'siso-deep-shard-audit', 'siso-software-hub',
     'siso-speed-audit', 'siso-ui-hub', 'ui-design-bar', 'unslop']
 const EXPECTED_PACKETS = [
   'infra-client-credits-and-tiers',
@@ -162,6 +162,12 @@ test('siso-client-birth has five phases and a T3 receipt', () => {
   const t = must(skills.find((s) => s.name === 'siso-client-birth')).text
   assert.equal([...t.matchAll(/^## Phase \d/gm)].length, 5)
   for (const w of ['Postgres 16', 'birth-receipt.json', 'T3', 'drill data', 'bedrock']) assert.ok(t.includes(w), w)
+})
+test('pull requests stay out of a person\'s chat: the lane is silent, and the report skills send PRs to it', () => {
+  const t = (name: string) => must(skills.find((s) => s.name === name)).text
+  for (const w of ['notifyOnCompletion: false', 'Never call `watch_pull_request`', 'bindToCurrentThread: false', 'Act as pr-plumber']) assert.ok(t('pr-plumber').includes(w), w)
+  for (const name of ['output', 'explain']) assert.match(t(name), /`pr-plumber`/, name)
+  for (const field of ['Missed:', 'Idea:', 'Next:']) assert.ok(t('output').includes(field), field)
 })
 test('code-search routes to rg, fd, ast-grep and git', () => {
   const t = must(skills.find((s) => s.name === 'code-search')).text

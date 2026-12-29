@@ -5,11 +5,14 @@
 // The owner's name, their people and the words of the send-back are "ask" in the private overlay's kit-hooks.json.
 // An older check like this one (report-guard, 19 Nov to 5 Dec) kept no score, and Claude's asks stayed at 5% of replies.
 // So this one writes what it did to ~/.siso/ask-check.jsonl, and `node ask-check.mjs --score` reads it back. No good by
-// 6 Jan 2027: delete it. It is not wired for Codex, where 1 reply in 100 asked; for Gemini it was 12 to 21.
+// 6 Jan 2027: delete it. For Gemini it was 12 to 21 replies in 100; Codex reaches it through end-check.
+// The same read also sends back a close that is only a pull request ticker (lib/exec-signal.mjs). That check stands on its
+// own count, `signal` in the log: if the ask check is deleted, keep checkStop for it.
 import { appendFileSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { lastAssistantText, readJsonLines, startedByAgent, stateRoot } from './lib/common.mjs';
+import { execSignal } from './lib/exec-signal.mjs';
 import { overlay } from './lib/overlay.mjs';
 
 const plainly = (word) => word.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -115,7 +118,8 @@ function note(row) {
 /** What was sent back, and in how many of those the agent's next close no longer asked. */
 export function score(rows) {
   const sent = rows.filter((r) => r.ask), after = rows.filter((r) => 'still' in r), stopped = after.filter((r) => !r.still).length;
-  return `ask-check: ${sent.length} closing replies sent back since ${sent[0]?.at.slice(0, 10) ?? 'never'}; ${after.length} came back, and ${stopped} of those no longer asked.`;
+  const tickers = rows.filter((r) => r.signal).length;
+  return `ask-check: ${sent.length} closing replies sent back since ${sent[0]?.at.slice(0, 10) ?? 'never'}; ${after.length} came back, and ${stopped} of those no longer asked.${tickers ? ` ${tickers} pull request tickers sent back.` : ''}`;
 }
 
 /** Check a Stop hook payload for Claude, Antigravity, or Codex. Returns { decision, reason } or null. */
@@ -132,9 +136,10 @@ export function checkStop(input, { agy = false, host = agy ? 'antigravity' : 'cl
     return null;
   }
   if (rules.broken) return { decision: agy ? 'continue' : 'block', reason: rules.broken };
-  if (!ask) return null;
-  note({ chat, host, ask });
-  return { decision: agy ? 'continue' : 'block', reason: reason(ask, rules.mine) };
+  const ticker = execSignal(closing(payload), payload, { owner: rules.mine.owner });
+  if (!ask && !ticker) return null;
+  note({ chat, host, ...(ask && { ask }), ...(ticker && { signal: true }) });
+  return { decision: agy ? 'continue' : 'block', reason: [ask && reason(ask, rules.mine), ticker].filter(Boolean).join('\n') };
 }
 
 function main() {
