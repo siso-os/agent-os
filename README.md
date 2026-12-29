@@ -57,7 +57,7 @@ Live disk component counts below are scanned directly from this checkout and enf
 Tracked repository inventory below is generated and byte-checked by [`bin/emit-site-facts.py`](bin/emit-site-facts.py):
 
 <!-- BEGIN generated inventory -->
-**Tracked inventory** · 13 modules · 25 hooks · 9 skill packs · 309 test files · 40 frozen eval jobs
+**Tracked inventory** · 13 modules · 25 hooks · 9 skill packs · 310 test files · 40 frozen eval jobs
 
 **11 CLI verbs** · `bench` · `check` · `eval` · `have` · `inspect` · `map` · `ops` · `ship` · `site` · `ui` · `where`
 <!-- END generated inventory -->

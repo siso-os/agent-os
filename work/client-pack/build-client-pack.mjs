@@ -40,6 +40,7 @@ export const VERBATIM_BASELINE_HOOKS = Object.freeze([
 
 // Clean shared hook helpers copied verbatim from runtime/hooks/hooks/lib/.
 export const VERBATIM_HOOK_LIBS = Object.freeze([
+  'exec-signal.mjs',
   'outcome-receipt.mjs',
   'privacy.mjs',
   'report-guard.mjs',

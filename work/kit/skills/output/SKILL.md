@@ -44,8 +44,10 @@ steps with where and how long.
 3. Stuck: <what> · <who can free it>
 In the way: <each real blocker and what is being done about it>
 Risk: <what is most likely to make this wrong, and the check that settles it>
+Missed: <the gap or blind spot nobody asked about>
+Idea: <a better way, when there is one>
 Look: <link or picture>
-Next: <the next move>
+Next: <the next move, and who or what goes on it>
 ```
 
 - Five numbered lines at most. Group the rest as "and 4 smaller fixes".
@@ -58,6 +60,9 @@ Next: <the next move>
 
 - Do not count a merge, a build or a deploy as the result. The result is what a person
   can now do.
+- Do not list pull requests, commit ids or check states. Watching and landing them belongs
+  to the silent `pr-plumber` lane. Name one only when the person asked for it, or when it
+  waits on one of the four things above.
 - Do not turn every step you took into a line.
 - Do not end with a list of offers. Say what you will do next.
 
