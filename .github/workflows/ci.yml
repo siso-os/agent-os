@@ -70,6 +70,12 @@ jobs:
           python3 -m unittest runtime/skills/tests/test_skills.py 2>&1 | tee "$RUNNER_TEMP/skills.log"
           grep -Eq '^Ran [1-9][0-9]* tests' "$RUNNER_TEMP/skills.log"
           grep -qx 'OK' "$RUNNER_TEMP/skills.log"
+      - name: Anti-ToxicSkills quarantine scanner tests (no skips)
+        shell: bash
+        run: |
+          python3 -B -m unittest -v work/skill_guard/test_skill_guard.py 2>&1 | tee "$RUNNER_TEMP/skill-guard.log"
+          grep -Eq '^Ran [2-9][0-9]* tests' "$RUNNER_TEMP/skill-guard.log"
+          grep -qx 'OK' "$RUNNER_TEMP/skill-guard.log"
       - name: Resolve gitleaks release metadata
         id: gitleaks-meta
         env:
