@@ -7,6 +7,7 @@ import argparse
 import datetime
 import fcntl
 import hashlib
+import importlib.util
 import io
 import json
 import os
@@ -473,7 +474,23 @@ def read_manifest(path: Path, *, fleet_only: bool | None = None) -> dict:
     if not isinstance(profiles, dict) or not any(k in profiles for k in ("baseline", "fleet")):
         return manifest
     names = ("fleet",) if fleet_only_mode(fleet_only) else ("baseline", "fleet")
-    return compose_profiles(manifest, names)
+    composed, wiring = compose_profiles(manifest, names), fold_module(path.parent)
+    return wiring.fold(composed, path.parent, fleet_only=names == ("fleet",)) if wiring else composed
+
+
+def fold_module(hooks_dir: Path):
+    """hooks/fold.py of the kit being wired, or None in a kit that has none."""
+    file = hooks_dir / "fold.py"
+    if not file.is_file():
+        return None
+    spec = importlib.util.spec_from_file_location("siso_kit_fold", file)
+    module = importlib.util.module_from_spec(spec)
+    was, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # a release folder is read only
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = was
+    return module
 
 
 def overlay_blobs(source: str, commit: str) -> dict[str, str]:
@@ -1286,7 +1303,8 @@ def switch_on_hooks(home: Path, kit_root: Path, manifest: dict, write: bool = Tr
             if not (data or empty) or path in changed or is_forbidden(path):
                 continue
         now = data.get(section) or {}
-        events = merge_hooks(now, profiles.get(name, {}), files, home)
+        wiring = fold_module(kit_root / "current/hooks") if name == "claude" and manifest else None
+        events = merge_hooks(wiring.unwire(now, manifest, KIT_HOOKS) if wiring else now, profiles.get(name, {}), files, home)
         if name == "claude" and manifest and link in ours_to_seed:
             events = add_seat_hooks(events, home)
         if missing and not events:
