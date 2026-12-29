@@ -155,31 +155,25 @@ jobs:
       - name: Every crate under fleet/rust
         run: |
           for crate in fleet/rust/*/Cargo.toml; do cargo test --locked --manifest-path "$crate"; done
-  voice-scope:
-    if: github.event_name == 'pull_request'
+  voice-touched:   # GitHub's Macs are scarce: four main runs on 28 Dec 2026 failed because none came
     runs-on: ubuntu-24.04
-    timeout-minutes: 3
+    timeout-minutes: 5
     outputs:
-      changed: ${{ steps.scope.outputs.changed }}
+      voice: ${{ steps.look.outputs.voice }}
     steps:
-      # The PR merge commit and both parents come from the base repository, even for forks.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          fetch-depth: 0
           persist-credentials: false
-          fetch-depth: 2
-      - id: scope
-        run: |
-          changed=true
-          if git diff --quiet HEAD^1 HEAD -- runtime/voice/ .github/workflows/ci.yml; then
-            changed=false
-          fi
-          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+      - id: look
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |   # a base git cannot find (a new branch) counts as a change
+          if git diff --quiet "$BASE...HEAD" -- runtime/voice .github/workflows/ci.yml; then voice=no; else voice=yes; fi
+          echo "voice=$voice" >> "$GITHUB_OUTPUT"
   voice:   # macOS only: types, tests, plists and shell scripts
-    needs: voice-scope
-    # Only a successful, explicitly clean PR diff can suppress the macOS check.
-    if: >-
-      !cancelled() && (github.event_name != 'pull_request' ||
-      needs.voice-scope.result != 'success' || needs.voice-scope.outputs.changed != 'false')
+    needs: voice-touched
+    if: needs.voice-touched.outputs.voice == 'yes'
     runs-on: macos-15
     timeout-minutes: 20
     steps:

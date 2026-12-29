@@ -128,6 +128,7 @@ export function defaultBackends(home = homedir()) {
   const worktrees = join(home, 'SISO_Workspace', '_data', 'worktrees');
   const nodeBin = process.execPath;
   const sisoLive = join(worktrees, 'siso', 'live');
+  const agentKit = join(home, '.local', 'share', 'siso', 'agent-kit', 'current', 'work', 'kit'); // the pinned Agent OS release
   const homebrewPy = '/opt/homebrew/bin/python3';
 
   return {
@@ -184,18 +185,17 @@ export function defaultBackends(home = homedir()) {
       ], nodeBin),
       timeoutMs: 30_000,
     },
-    // library, ui-bank and spells spawn the checkout's script itself (never a ~/.local/bin wrapper around it), so
-    // StdioBackend.checkoutHead sees the checkout and a fast-forward recycles the child.
+    // library, ui-bank and spells spawn the script itself (never a ~/.local/bin wrapper around it), so
+    // StdioBackend.checkoutHead sees its checkout or pinned release, and a new one recycles the child.
     spells: {
       ...resolveCommandSpec([
-        { kind: 'node', path: join(projects, 'siso-agent-stack', 'bin', 'siso-spells-mcp.ts') },
-        { kind: 'node', path: join(worktrees, 'siso-agent-stack', 'main', 'bin', 'siso-spells-mcp.ts') },
+        { kind: 'node', path: join(agentKit, 'bin', 'siso-spells-mcp.ts') },
       ], nodeBin),
       env: {
         SISO_CORPUS_DIR: join(projects, 'siso-corpus'),
         SISO_GQ_ATLAS_DIR: join(home, 'SISO_Workspace', 'notes', 'spells-and-god-questions-2026-12-14', 'engine'),
         SISO_IDEAS_LOUNGE_DIR: join(home, 'SISO_Workspace', '_data', 'ideas-lounge'),
-        SISO_SPELL_ROOTS: `${join(projects, 'siso-agent-stack')}:${join(projects, 'siso-ui-bank')}`,
+        SISO_SPELL_ROOTS: `${agentKit}:${join(projects, 'siso-ui-bank')}`,
         SISO_WORLD_SPELLBOOK_DIR: join(home, 'SISO_Workspace', '_data', 'world-spellbook'),
       },
       timeoutMs: 60_000,
