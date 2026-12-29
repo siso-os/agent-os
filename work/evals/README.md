@@ -59,18 +59,32 @@ can execute both arms and grade patches end-to-end with zero manual glue:
   instructions in the isolated sandbox `HOME`, outside the repo tree) and `--arm stock` (clean stock
   sandbox) via `--backend-cmd` (invoked directly without a shell) or `--backend-mode offline-mock` for
   offline tests.
+- [cli_backend.py](adapters/cli_backend.py): zero-dependency CLI model backend driver for
+  `arm_adapter.py --backend-cmd` supporting three built-in non-interactive provider profiles
+  (`--provider codex | claude | gemini`, plus `--bin PATH` for overrides). Delivers prompts via stdin
+  (or `--prompt-delivery file` outside the checkout), kills child process groups cleanly on `--timeout`,
+  logs raw CLI stdout/stderr to `--log-dir` outside the checkout, parses structured JSON/NDJSON usage
+  with exact `Decimal` USD pricing (`--price-input-per-mtok`, `--price-cached-per-mtok`,
+  `--price-output-per-mtok`), and fails closed if neither `cost_usd` nor token counts + pricing are
+  present (unless `--allow-zero-cost` is passed for flat-rate subscription runs, recording
+  `cost_usd: "0.000000"` and exact token counts).
 - [grader_adapter.py](adapters/grader_adapter.py): verifies `artifact_sha256` against the saved patch,
   checks out a fresh isolated `base_sha`, applies the patch, verifies `test_bundle_sha256` against
   [scars.json](scars.json) and [tasks_40.jsonl](tasks_40.jsonl), runs the private hidden test suite
   (`--hidden-tests-dir` or `--grader-cmd`), and emits the 7-field grader report.
 
-Run a budgeted live A/B batch (keep `--results`, `--artifact-dir`, `--repo-cache-dir`, and
-`--hidden-tests-dir` outside the repository; replace `MODEL`, `EFFORT`, and `BACKEND_CMD` with your
-trusted model runner command):
+Run a budgeted live A/B batch using `cli_backend.py` (keep `--results`, `--artifact-dir`,
+`--repo-cache-dir`, `--log-dir`, and `--hidden-tests-dir` outside the repository; pick `--provider`
+`claude`, `codex`, or `gemini`, and pass `--price-*-per-mtok` when the CLI omits `total_cost_usd` or
+`--allow-zero-cost` for flat-rate subscriptions):
 
 ```sh
 EVAL_DIR=/tmp/agent-os-eval-run
-mkdir -p "$EVAL_DIR/artifacts" "$EVAL_DIR/repos"
+mkdir -p "$EVAL_DIR/artifacts" "$EVAL_DIR/repos" "$EVAL_DIR/logs"
+
+BACKEND_CMD="python3 -B work/evals/adapters/cli_backend.py --provider claude --timeout 1800 --log-dir $EVAL_DIR/logs"
+# For Codex / Gemini with explicit Decimal USD pricing per 1M tokens:
+# BACKEND_CMD="python3 -B work/evals/adapters/cli_backend.py --provider codex --price-input-per-mtok 2.50 --price-cached-per-mtok 0.25 --price-output-per-mtok 10.00 --timeout 1800 --log-dir $EVAL_DIR/logs"
 
 # 1. Dry-run plan (zero provider calls, zero writes)
 python3 -B work/evals/run_ab.py --plan --model MODEL --effort EFFORT --max-jobs 2 --max-cost 10
@@ -78,8 +92,8 @@ python3 -B work/evals/run_ab.py --plan --model MODEL --effort EFFORT --max-jobs 
 # 2. Execute a budgeted 2-job batch with both arms + independent hidden-test grading
 python3 -B work/evals/run_ab.py \
   --model MODEL --effort EFFORT --max-jobs 2 --max-cost 10 \
-  --agent-os-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm ours --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --backend-cmd 'BACKEND_CMD'" \
-  --stock-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm stock --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --backend-cmd 'BACKEND_CMD'" \
+  --agent-os-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm ours --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --pass-env ANTHROPIC_API_KEY --backend-cmd '$BACKEND_CMD'" \
+  --stock-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm stock --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --pass-env ANTHROPIC_API_KEY --backend-cmd '$BACKEND_CMD'" \
   --hidden-test-cmd "python3 -B work/evals/adapters/grader_adapter.py --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --hidden-tests-dir /path/to/private-hidden-tests" \
   --results "$EVAL_DIR/results.jsonl"
 
@@ -87,8 +101,8 @@ python3 -B work/evals/run_ab.py \
 python3 -B work/evals/run_ab.py --model MODEL --effort EFFORT --max-jobs 2 --resume "$EVAL_DIR/results.jsonl" --dry-run
 python3 -B work/evals/run_ab.py \
   --model MODEL --effort EFFORT --max-jobs 2 --max-cost 20 \
-  --agent-os-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm ours --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --backend-cmd 'BACKEND_CMD'" \
-  --stock-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm stock --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --backend-cmd 'BACKEND_CMD'" \
+  --agent-os-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm ours --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --pass-env ANTHROPIC_API_KEY --backend-cmd '$BACKEND_CMD'" \
+  --stock-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm stock --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --pass-env ANTHROPIC_API_KEY --backend-cmd '$BACKEND_CMD'" \
   --hidden-test-cmd "python3 -B work/evals/adapters/grader_adapter.py --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --hidden-tests-dir /path/to/private-hidden-tests" \
   --resume "$EVAL_DIR/results.jsonl"
 ```
