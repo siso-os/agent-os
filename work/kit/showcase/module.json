@@ -1,0 +1,7 @@
+{
+  "id": "agent-os.work.kit.showcase",
+  "kind": "package",
+  "summary": "Branded presentation deck renderer used by siso-showcase inside work/kit",
+  "owner": "siso-agent-stack",
+  "status": "active"
+}
