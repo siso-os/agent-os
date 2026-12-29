@@ -94,6 +94,36 @@ test('W12: the one stash all worktrees share is not used, and may be read', () =
   passes('git stash list', 'git stash show -p', 'git stash --help', 'bash -c "git stash list"', 'git init -q /tmp/n && cd /tmp/n && git stash');
 });
 
+test('W12: single-worktree repo allows git stash; adding a 2nd worktree refuses git stash', () => inTemp((dir) => {
+  const repo = join(dir, 'repo');
+  const wt2 = join(dir, 'wt2');
+  mkdirSync(repo);
+  const git = (...args) => execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@x.invalid', ...args], { stdio: 'ignore' });
+  execFileSync('git', ['init', '-q', repo]);
+  git('commit', '-q', '--allow-empty', '-m', 'init');
+  const check = (at, cmd = 'git stash') => refusal(cmd, { cwd: at, throwaway: () => false })?.slice(1, 4) ?? null;
+  const runHook = (at, cmd = 'git stash') => spawnSync(process.execPath, [join(HOOKS, 'merge-guard.mjs')], {
+    input: JSON.stringify({ tool_name: 'Bash', cwd: at, tool_input: { command: cmd } }),
+    encoding: 'utf8',
+    env: { ...process.env, SISO_OVERLAY: '0' }
+  });
+
+  // 1 worktree -> allowed both via refusal() and live merge-guard hook.
+  assert.equal(check(repo, 'git stash'), null, '1 worktree allows git stash');
+  assert.equal(check(repo, 'git stash push -m wip'), null, '1 worktree allows git stash push');
+  assert.equal(runHook(repo, 'git stash').stdout.trim(), '', 'merge-guard allows git stash in 1-worktree repo');
+
+  // Add a 2nd worktree -> refused in both primary and linked worktrees, while read-only stash list stays allowed.
+  git('worktree', 'add', '-q', '--detach', wt2);
+  assert.equal(check(repo, 'git stash'), 'W12', '2 worktrees refuse git stash in primary');
+  assert.equal(check(wt2, 'git stash'), 'W12', '2 worktrees refuse git stash in linked worktree');
+  assert.equal(check(repo, 'git stash list'), null, 'git stash list remains allowed with 2 worktrees');
+  const blocked = runHook(repo, 'git stash');
+  assert.equal(blocked.status, 0, blocked.stderr);
+  assert.match(blocked.stdout, /"permissionDecision"\s*:\s*"deny"/);
+  assert.match(blocked.stdout, /W12/);
+}));
+
 test('W13: files are staged by name', () => {
   stops('W13', 'git add -A', 'git add .', 'git add --all', 'git add -u', 'git add -A .', 'git -C repo add -A', 'git add .;git commit -m x', 'git commit -am "fix"', 'git commit -a -m fix', 'git commit --all -m fix', 'git add :/', "git add '*'", 'git add -f .', 'git stage .');
   passes('git add src/a.ts docs/b.md', 'git add -A src/', 'git add -u lib', 'git commit -m "add -A support" -- a.ts', 'git commit --amend --no-edit', 'git commit -m -a', 'git commit -ma', 'git add -p src/a.ts', 'git status .',
@@ -124,9 +154,13 @@ test('W13: in a worktree of its own an agent stages as it likes; not in the shar
 }));
 
 test('git init makes a repo new only where there was none', () => inTemp((dir) => {
-  const stash = () => refusal('git init -q; git stash', { cwd: dir })?.slice(1, 4) ?? null;
+  const repo = join(dir, 'repo');
+  mkdirSync(repo);
+  const stash = () => refusal('git init -q; git stash', { cwd: repo })?.slice(1, 4) ?? null;
   assert.equal(stash(), null);
-  execFileSync('git', ['init', '-q', dir]);
+  execFileSync('git', ['init', '-q', repo]);
+  execFileSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@x.invalid', 'commit', '-q', '--allow-empty', '-m', 'init'], { stdio: 'ignore' });
+  execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', '--detach', join(dir, 'wt2')], { stdio: 'ignore' });
   assert.equal(stash(), 'W12');
 }));
 

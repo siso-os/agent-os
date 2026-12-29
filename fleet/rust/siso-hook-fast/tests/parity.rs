@@ -39,7 +39,7 @@ impl Home {
     fn command(&self, program: &str) -> Command {
         let mut c = Command::new(program);
         c.env_clear().env("PATH", std::env::var_os("PATH").unwrap()).env("HOME", &self.0).env("SISO_OVERLAY", self.0.join("overlay"))
-            .env("TMPDIR", self.0.join("tmp")).current_dir(self.0.join("work"));
+            .env("TMPDIR", self.0.join("tmp")).env("GIT_CEILING_DIRECTORIES", &self.0).current_dir(self.0.join("work"));
         c
     }
 }
@@ -329,4 +329,42 @@ fn without_a_fallback_or_an_overlay_it_can_read_it_lets_nothing_through() {
     assert_eq!(run(alone, &bash("git stash").to_string()).0, 2);
     std::fs::write(home.0.join("overlay/kit-hooks.json"), "{").unwrap();
     assert_eq!(fold(&home, &[], &bash("ls").to_string()).1, bash("ls").to_string());
+}
+
+#[test]
+fn w12_stash_matches_js_on_single_and_multi_worktree_repos() {
+    let home = Home::new("w12-wt");
+    let repo = home.0.join("repo");
+    let wt2 = home.0.join("wt2");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = home.command("git").args(["-C", repo.to_str().unwrap(), "-c", "user.name=t", "-c", "user.email=t@x.invalid"]).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+
+    let mut call = bash("git stash");
+    call["cwd"] = json!(repo);
+    let text = call.to_string();
+
+    // 1 worktree -> Rust falls back to JS and both allow (silent).
+    let explain = parsed(&rust(&home, "merge-guard", &[], &text, true).1).unwrap();
+    assert_eq!(explain["verdict"], "fallback");
+    let (js_code, js_out) = js(&home, "merge-guard", &[], &text);
+    let (rs_code, rs_out) = rust(&home, "merge-guard", &[], &text, false);
+    assert_eq!((js_code, parsed(&js_out)), (0, None));
+    assert_eq!((rs_code, parsed(&rs_out)), (0, None));
+
+    // Add 2nd worktree -> Rust falls back to JS and both deny with W12.
+    git(&["worktree", "add", "-q", "--detach", wt2.to_str().unwrap()]);
+    let (js_code2, js_out2) = js(&home, "merge-guard", &[], &text);
+    let (rs_code2, rs_out2) = rust(&home, "merge-guard", &[], &text, false);
+    let js_val = parsed(&js_out2).unwrap();
+    let rs_val = parsed(&rs_out2).unwrap();
+    assert_eq!(js_code2, 0);
+    assert_eq!(rs_code2, 0);
+    assert_eq!(js_val, rs_val);
+    assert_eq!(rs_val["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(rs_val["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains("W12"));
 }

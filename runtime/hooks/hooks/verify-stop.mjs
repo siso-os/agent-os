@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { readJsonLinesReverse, readPayload, writeJsonAtomic } from './lib/common.mjs';
 import { recordOutcomeReceipt } from './lib/outcome-receipt.mjs';
-import { commandFrom, isCodeMutationPayload, isMutationCommand, isMutationTool, isShellTool, isVerificationCommand, responseSucceeded, verificationStatePath } from './lib/verification.mjs';
+import { analyzeShellCommand, commandFrom, gitDirtyCodeState, isCodeMutationPayload, isMutationTool, isShellTool, responseSucceeded, verificationStatePath } from './lib/verification.mjs';
 
 const startedAt = Date.now();
 const payload = await readPayload();
@@ -33,11 +33,18 @@ for (const event of boundary ? [] : readJsonLinesReverse(payload.transcript_path
       const name = block.name;
       const command = commandFrom(block.input);
       const id = block.id || block.call_id;
-      if (isShellTool(name) && isVerificationCommand(command) && successfulResults.has(id)) {
-        boundary = 'verified';
-        break;
+      if (isShellTool(name)) {
+        const analysis = analyzeShellCommand(command);
+        if (analysis.verifiedAtEnd && successfulResults.has(id)) {
+          boundary = 'verified';
+          break;
+        }
+        if (analysis.sawMutation) {
+          boundary = 'mutation';
+          break;
+        }
       }
-      if ((isMutationTool(name) && isCodeMutationPayload({ input: block.input })) || (isShellTool(name) && isMutationCommand(command))) {
+      if (isMutationTool(name) && isCodeMutationPayload({ input: block.input })) {
         boundary = 'mutation';
         break;
       }
@@ -45,6 +52,23 @@ for (const event of boundary ? [] : readJsonLinesReverse(payload.transcript_path
     if (block?.type === 'text') finalText = block.text || finalText;
   }
   if (boundary) break;
+}
+
+// Inspect tracked git code changes in payload.cwd so edits via Bash heredocs or scripts are always caught,
+// while read-only sessions in clean repos and sessions whose post-edit verification already passed never false-block.
+const gitState = gitDirtyCodeState(payload.cwd);
+if (gitState) {
+  if (boundary === null && gitState.files.length > 0) {
+    boundary = 'mutation';
+  } else if (
+    boundary === 'verified'
+    && persisted?.verified_after_mutation
+    && gitState.files.length > 0
+    && persisted.verified_git_fingerprint
+    && gitState.fingerprint !== persisted.verified_git_fingerprint
+  ) {
+    boundary = 'mutation';
+  }
 }
 
 const completionText = typeof payload.last_assistant_message === 'string'
@@ -67,7 +91,12 @@ if (boundary !== 'mutation' || !claimsCompletion) {
 // Clear the sticky state after blocking once so a later unrelated turn cannot re-block on stale edits.
 try {
   if (persisted?.mutation_observed) {
-    writeJsonAtomic(statePath, { ...persisted, verified_after_mutation: true, blocked_once_at: new Date().toISOString() });
+    writeJsonAtomic(statePath, {
+      ...persisted,
+      verified_after_mutation: true,
+      verified_git_fingerprint: gitState?.fingerprint ?? persisted.verified_git_fingerprint ?? null,
+      blocked_once_at: new Date().toISOString()
+    });
   }
 } catch { /* advisory */ }
 const reason = 'SISO verify gate: code was changed and completion was claimed without a later test, build, lint, typecheck, doctor, verify, or smoke command.';
