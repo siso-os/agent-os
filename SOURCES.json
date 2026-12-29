@@ -151,6 +151,10 @@
       "what": "6 canonical signed MIT agent skill packs and the ToxicSkills + privacy verifier"
     },
     {
+      "path": "work/client-pack",
+      "what": "Ed25519-signed, leak-gated, zero-SISO-dependency client agent pack builder, verifier, own/ policy-cage preset, and 70% BYOK governor"
+    },
+    {
       "path": "work/evals",
       "what": "the 40-job contract and its scorer, written here"
     }

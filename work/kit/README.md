@@ -30,7 +30,7 @@ The last two rows are where we're heading, not what it does yet. [See how all th
 
 ## Put the whole stack in a project
 
-An install copies one boot file, twenty-one skills and ten reference guides into a directory
+An install copies one boot file, twenty-two skills and ten reference guides into a directory
 you choose. The project's own instructions can then point agents to `AGENTS.stack.md`.
 You can read the guides in this repository or run `npm run check` without installing anything.
 
@@ -134,12 +134,12 @@ Use the project guides at `.siso/portable/AGENTS.stack.md` for project-specific 
 ```
 
 Resolve guides from `.siso/portable/` (e.g. `.siso/portable/skills/correct/SKILL.md`).
-On a standalone project without `siso-kit`, `--install-dir .agents` puts all twenty-one
+On a standalone project without `siso-kit`, `--install-dir .agents` puts all twenty-two
 skills in Codex's catalog; check for personal-name overlap first.
 
 ## Where to start
 
-- [Project instructions](AGENTS.stack.md) list the twenty-one skills in under 2,048 bytes.
+- [Project instructions](AGENTS.stack.md) list the twenty-two skills in under 2,048 bytes.
 - [Bedrock Hub](skills/bedrock-hub/SKILL.md) is the one default route. Its ten reference
   guides and the remaining twenty skills are opt-in.
 - `clients/<acme|siso>/brand.json` contains the colors, typography and audience for a deck.

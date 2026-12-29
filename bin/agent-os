@@ -22,6 +22,7 @@ PARTS = {  # name: (command, what it does)
     'hooks': (['node', 'runtime/hooks/bin/siso-hooks.mjs'], 'install and verify the lifecycle hooks'),
     'sessions': (['runtime/sessions/bin/siso-session-intelligence'], 'read saved sessions, with private text removed'),
     'kit': (['node', 'work/kit/bin/siso-install.ts'], 'install the skills, or check them'),
+    'client-pack': (['node', 'work/client-pack/build-client-pack.mjs'], 'build a signed, leak-gated MIT client agent pack'),
     'evals': (['python3', 'work/evals/score.py'], 'do we beat the stock tool? The 40-job verdict'),
     'check': (['python3', 'bin/check-repo.py'], 'is this repo still what it says it is?'),
     'facts': (['python3', 'bin/emit-site-facts.py'], 'emit or --check deterministic site-facts.json'),

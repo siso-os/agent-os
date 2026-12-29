@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// PreToolUse (watch_pull_request | deferred tool_call/call_mcp_tool | Bash/run_command gh watch):
-// Hard-deny passive PR watching on auto-landed repos (siso-ecosystem, and "auto_landed" in the private
+// PreToolUse (watch_pull_request | schedule_task | deferred tool_call/call_mcp_tool | Bash/run_command gh watch):
+// 1. A chat a person reads never watches a PR or binds a PR sweep to itself: the pr-plumber lane does (lib/exec-signal.mjs).
+// 2. // Hard-deny passive PR watching on auto-landed repos (siso-ecosystem, and "auto_landed" in the private
 // overlay's kit-hooks.json). A repo belongs here only once something lands its pull requests by itself.
 // Uses shell-normalize.mjs for Bash commands so quoting, -R before subcommand, --watch=false, and non-gh
 // commands (rg, git commit messages) are handled accurately. Fails open on malformed input or external repos; an overlay that cannot be read refuses the watch.
@@ -8,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { normalize } from './lib/shell-normalize.mjs';
 import { stripToolName as strip } from './lib/common.mjs';
+import { watchRefusal } from './lib/exec-signal.mjs';
 import { overlay } from './lib/overlay.mjs';
 
 const LANDS_ITSELF = {
@@ -137,6 +139,15 @@ function inspectShell(command, cwd) {
   return null;
 }
 
+// The T3 tool a call really makes, through Antigravity's and the gateway's deferred wrappers.
+function innerCall(name, input) {
+  if (name === 'call_mcp_tool' || name === 'mcp_tool') {
+    return innerCall(strip(input?.ToolName || input?.toolName), input?.Arguments || input?.arguments || {});
+  }
+  if (name === 'tool_call') return { tool: strip(input?.name), args: input?.arguments || input?.args || {} };
+  return { tool: name, args: input };
+}
+
 function inspectWatch(payload) {
   const isAgy = process.argv.includes('--agy') || Boolean(payload?.toolCall);
   const rawName = isAgy ? payload?.toolCall?.name : payload?.tool_name;
@@ -144,30 +155,11 @@ function inspectWatch(payload) {
   const cwd = payload?.cwd || process.cwd();
   const name = strip(rawName);
 
-  if (name === 'watch_pull_request') {
-    const repo = extractRepoFromArgs(input) ?? detectGitHubRepo(cwd);
-    return { isAgy, matched: true, repo, via: 'watch_pull_request' };
+  const { tool, args } = innerCall(name, input);
+  if (tool === 'watch_pull_request') {
+    return { isAgy, matched: true, repo: extractRepoFromArgs(args) ?? detectGitHubRepo(cwd), via: tool, refusal: () => watchRefusal(tool, args, payload) };
   }
-
-  if (name === 'tool_call') {
-    const inner = strip(input?.name);
-    if (inner === 'watch_pull_request') {
-      const repo = extractRepoFromArgs(input?.arguments || input?.args) ?? detectGitHubRepo(cwd);
-      return { isAgy, matched: true, repo, via: 'watch_pull_request' };
-    }
-  }
-  if (name === 'call_mcp_tool' || name === 'mcp_tool') {
-    const mcpTool = strip(input?.ToolName || input?.toolName);
-    const outerArgs = input?.Arguments || input?.arguments || {};
-    if (mcpTool === 'watch_pull_request') {
-      const repo = extractRepoFromArgs(outerArgs) ?? detectGitHubRepo(cwd);
-      return { isAgy, matched: true, repo, via: 'watch_pull_request' };
-    }
-    if (mcpTool === 'tool_call' && strip(outerArgs?.name) === 'watch_pull_request') {
-      const repo = extractRepoFromArgs(outerArgs?.arguments || outerArgs?.args) ?? detectGitHubRepo(cwd);
-      return { isAgy, matched: true, repo, via: 'watch_pull_request' };
-    }
-  }
+  if (tool === 'schedule_task') return { isAgy, matched: false, repo: null, via: tool, refusal: () => watchRefusal(tool, args, payload) };
 
   if (name === 'Bash' || name === 'run_command' || name === 'exec_command') {
     const cmd = typeof input?.command === 'string'
@@ -187,10 +179,12 @@ function inspectWatch(payload) {
 
 try {
   const payload = JSON.parse(readFileSync(0, 'utf8'));
-  const { isAgy, matched, repo, via } = inspectWatch(payload);
+  const { isAgy, matched, repo, via, refusal } = inspectWatch(payload);
   const advice = matched && landing(repo);
-  if (advice) {
-    const reason = `watch guard: ${via} is blocked on auto-landed repo ${repo}. Do not sit watching checks: ${advice}.`;
+  const reason = advice
+    ? `watch guard: ${via} is blocked on auto-landed repo ${repo}. Do not sit watching checks: ${advice}.`
+    : refusal?.();
+  if (reason) {
     process.stdout.write(JSON.stringify(isAgy
       ? { decision: 'deny', reason }
       : { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
