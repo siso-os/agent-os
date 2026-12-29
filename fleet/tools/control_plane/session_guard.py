@@ -32,9 +32,9 @@ import time
 
 from . import friction as F
 
-# advisory lines (not limits). They came from Dec 12-13 Mini forensics whose turn counts were inflated by the
-# duplicate-usage bug fixed in friction._request_usage; treat them as reading aids until `measure` says otherwise.
-HIGH_CTX, VERY_HIGH_CTX = 100_000, 120_000
+# Advisory lines tuned for 1M-context prompt-cached models (autoCompactWindow ~363k) so builders do not
+# cold-relay at 12% context capacity while still stopping true marathon bloat before compaction cliffs.
+HIGH_CTX, VERY_HIGH_CTX = 280_000, 340_000
 HIGH_TURNS, VERY_HIGH_TURNS = 60, 100
 # config audit thresholds
 MAX_AUTO_COMPACT_WINDOW = 160_000
@@ -43,7 +43,7 @@ CODEX_COMPACT_LIMIT = 120_000
 # active marathon detection
 ACTIVE_HOURS = 6
 ACTIVE_TURNS = 80
-ACTIVE_AVG_CTX = 120_000
+ACTIVE_AVG_CTX = 280_000
 
 CLAUDE_KEYS = ("autoCompactWindow", "subagentPromptCacheTtl")
 CODEX_KEYS = ("model_context_window", "model_auto_compact_token_limit")
@@ -117,9 +117,9 @@ def decide(ctx, turns, seam=False, remaining=None, idle_s=None, same_artifact=Fa
            start_ctx=None, resume_reqs=DEFAULT_RESUME_REQS):
     """Pure numeric seam-aware relay decision (IDEA-095) beside `check`.
 
-    Rules (same 100k/120k and 60/100 thresholds; exit codes 0=continue, 1=defer_to_seam, 2=relay_now):
-      - Warn band (100k-120k ctx or 60-99 turns) mid-task: defer relay to the next seam instead of /compact (exit 1).
-      - Past 120k ctx or >=100 turns mid-task: relay now (exit 2), UNLESS a seam is within
+    Rules (same 280k/340k and 60/100 thresholds; exit codes 0=continue, 1=defer_to_seam, 2=relay_now):
+      - Warn band (280k-340k ctx or 60-99 turns) mid-task: defer relay to the next seam instead of /compact (exit 1).
+      - Past 340k ctx or >=100 turns mid-task: relay now (exit 2), UNLESS a seam is within
         floor(r * c0 / (ctx - c0)) requests (1 <= remaining <= defer_window), in which case defer to seam (exit 1).
       - At a task seam (seam=True): relay now (exit 2) if over warn threshold OR if reusing violates the
         task-accretion floor (only reuse when same_artifact=True AND ctx < 40k AND idle_s < 3600, or fresh 0/0).
