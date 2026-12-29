@@ -84,8 +84,7 @@ test('the manifest starts the hooks it should', () => {
     .flatMap(host => Object.values(host.events).flat()).map(entry => entry.hook));
   const unwired = manifest.hooks.filter(h => !active.has(h.id)).map(h => h.id);
   assert.deepEqual(unwired, manifest.opt_in.ids);
-  assert.deepEqual(unwired, []);
-  for (const id of ['read-dedupe', 'session-cache-pin', 'token-budget', 'continual-learning']) {
-    assert.ok(active.has(id), `${id} should be wired into baseline profile`);
-  }
+  // Off unless someone sets an env gate, or never meant to run: wired, each cost a Node start on every matching call.
+  assert.deepEqual(unwired, ['continual-learning', 'session-cache-pin', 'token-budget']);
+  for (const host of ['codex', 'antigravity']) assert.doesNotMatch(JSON.stringify(manifest.profiles.baseline[host].events), /read-dedupe/);
 });

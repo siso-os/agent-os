@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // PreToolUse: enforces thread-item (<= 500 items) and context-size (100k / 120k tokens, env-configurable) ceilings
 // with an actionable auto-relay handoff directive instead of passive advice that lets threads bloat to 30,000+ items.
-// Reading the transcript tail/line count is all most calls cost. Fails open on missing/broken input; SISO_SESSION_GUARD=0 turns it off.
+// Most calls cost two reads of the transcript, 64 KB each at most, however long it is. Fails open on missing/broken input; SISO_SESSION_GUARD=0 turns it off.
 import { execFileSync } from 'node:child_process';
 import { closeSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -13,6 +13,7 @@ import { readLatestUsage } from './token-budget.mjs';
 export const DEFAULT_WARN_TOKENS = 100_000;
 export const DEFAULT_HARD_TOKENS = 120_000;
 export const DEFAULT_MAX_ITEMS = 500;
+const READ_BYTES = 65_536;
 export const DEFAULT_RELAY_COMMAND = 'siso-chain relay-pack';
 export const LINES = [DEFAULT_WARN_TOKENS, DEFAULT_HARD_TOKENS];   // HIGH_CTX and VERY_HIGH_CTX in tools/control_plane/session_guard.py
 
@@ -29,33 +30,40 @@ export function resolveCeilings(env = process.env) {
   return { warnTokens, hardTokens, maxItems, lines: [warnTokens, hardTokens] };
 }
 
-export function countTranscriptItems(transcriptPath) {
+/**
+ * Lines in the transcript, reading at most 64 KB a call. The count and the byte it reached are kept in `stateFile`, so
+ * each call reads only what was added. A transcript that is already long is caught up over the next calls: until then
+ * the count is low, never high, and the token lines still guard the chat.
+ */
+export function countTranscriptItems(transcriptPath, stateFile) {
   if (!transcriptPath) return 0;
   let fd;
   try {
-    const size = statSync(transcriptPath).size;
+    const { size, ino } = statSync(transcriptPath);
     if (size === 0) return 0;
-    fd = openSync(transcriptPath, 'r');
-    const chunk = Buffer.allocUnsafe(Math.min(size, 65536));
-    let pos = 0;
-    let count = 0;
-    let lineHasContent = false;
-    while (pos < size) {
-      const read = readSync(fd, chunk, 0, Math.min(chunk.length, size - pos), pos);
-      if (read <= 0) break;
+    let at = { ino, offset: 0, count: 0, open: false };
+    try {
+      const kept = JSON.parse(readFileSync(stateFile, 'utf8'));
+      if (kept.ino === ino && kept.offset <= size && Number.isSafeInteger(kept.count)) at = kept;
+    } catch { /* first look */ }
+    const length = Math.min(size - at.offset, READ_BYTES);
+    if (length > 0) {
+      fd = openSync(transcriptPath, 'r');
+      const chunk = Buffer.allocUnsafe(length);
+      const read = readSync(fd, chunk, 0, length, at.offset);
       for (let i = 0; i < read; i += 1) {
         const b = chunk[i];
         if (b === 10) {
-          if (lineHasContent) count += 1;
-          lineHasContent = false;
+          if (at.open) at.count += 1;
+          at.open = false;
         } else if (b !== 13 && b !== 32 && b !== 9) {
-          lineHasContent = true;
+          at.open = true;
         }
       }
-      pos += read;
+      at.offset += read;
+      if (stateFile) writeJsonAtomic(stateFile, at);
     }
-    if (lineHasContent) count += 1;
-    return count;
+    return at.count + (at.open ? 1 : 0);
   } catch {
     return 0;
   } finally {
@@ -63,10 +71,10 @@ export function countTranscriptItems(transcriptPath) {
   }
 }
 
-function readThreadItemCount(input) {
+function readThreadItemCount(input, stateFile) {
   const explicit = input?.thread_items ?? input?.item_count ?? input?.turn_items;
   if (Number.isFinite(Number(explicit)) && Number(explicit) >= 0) return Math.trunc(Number(explicit));
-  return countTranscriptItems(input?.transcript_path);
+  return countTranscriptItems(input?.transcript_path, stateFile);
 }
 
 function askGuardBinary(used, items, env) {
@@ -93,13 +101,13 @@ export function advise(input, env = process.env) {
   const used = input.transcript_path
     ? (readLatestUsage(input.transcript_path)?.used ?? 0)
     : Math.max(0, Number(input.context_tokens) || 0);
-  const items = readThreadItemCount(input);
+  const baseState = env.SISO_STATE_HOME || stateRoot();
+  const file = join(baseState, 'session-guard', `${safeId(input.session_id)}.json`);
+  const items = readThreadItemCount(input, file.replace(/\.json$/, '.items.json'));
   const tokenLevel = lines.filter((line) => used >= line).length;
   const itemBreached = items > maxItems;
   const level = itemBreached ? 2 : tokenLevel;
 
-  const baseState = env.SISO_STATE_HOME || stateRoot();
-  const file = join(baseState, 'session-guard', `${safeId(input.session_id)}.json`);
   let prev = { level: 0, itemBreached: false };
   try {
     const parsed = JSON.parse(readFileSync(file, 'utf8'));

@@ -30,7 +30,7 @@
       "siso-lounge"
     ],
     "paths": [
-      "~/SISO_Workspace/_data/ideas-lounge/lounge.py"
+      "$SISO_WORKSPACE_DIR/_data/ideas-lounge/lounge.py"
     ],
     "schemas": [
       "siso.lounge/1"

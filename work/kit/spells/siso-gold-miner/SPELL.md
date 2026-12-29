@@ -38,7 +38,7 @@ Every miner and sub-worker must persist ideas, skipped spells, dead ends and rea
 
 ```sh
 siso-lounge post --agent "<id>" --model "<model>" --kind gold-lead --domain "<domain>" --title "<t>" --proposal "<p>" --reasoning "<why>" --roi "[MEASURED|ESTIMATED] <delta>" --tokens <N>
-python3 ~/SISO_Workspace/_data/world-spellbook/query_spellbook.py verify
+python3 "$SISO_WORKSPACE_DIR/_data/world-spellbook/query_spellbook.py" verify
 node bin/siso-bullshit-detector.ts <artifact.md>
 ```
 

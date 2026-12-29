@@ -25,7 +25,7 @@ const META = {
 } as const
 
 function defaultPaths(env: NodeJS.ProcessEnv = process.env) {
-  const ws = env['SISO_WORKSPACE_DIR'] || join(homedir(), 'SISO_Workspace')
+  const ws = env['SISO_WORKSPACE_DIR'] || join(homedir(), 'workspace')
   return {
     loungeDb: env['SISO_IDEAS_LOUNGE_DIR'] ? join(env['SISO_IDEAS_LOUNGE_DIR'], 'lounge.sqlite') : join(ws, '_data', 'ideas-lounge', 'lounge.sqlite'),
     spellbookDb: env['SISO_WORLD_SPELLBOOK_DIR'] ? join(env['SISO_WORLD_SPELLBOOK_DIR'], 'world-spellbook.sqlite')

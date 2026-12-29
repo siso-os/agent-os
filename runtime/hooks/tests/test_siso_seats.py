@@ -352,9 +352,8 @@ class PinnedRelease(unittest.TestCase):
             for line in g.get("hooks", [g])
         ]
 
-        compounding = ("read-dedupe", "session-cache-pin", "token-budget", "continual-learning")
+        unwired = ("session-cache-pin", "token-budget", "continual-learning")
         for hook_id in (
-            *compounding,
             "verify-stop",
             "safety-guard",
             "context-guard",
@@ -372,13 +371,17 @@ class PinnedRelease(unittest.TestCase):
                 any(f"/hooks/{hook_id}.mjs'" in cmd for cmd in claude_cmds),
                 f"expected {hook_id} in Claude settings.json",
             )
-        for hook_id in (*compounding, "diet-router", "ask-check", "end-check"):
+        for hook_id in unwired:   # shipped, but no host starts them
+            for host, cmds in (("Claude", claude_cmds), ("Antigravity", agy_cmds)):
+                self.assertFalse(any(f"/hooks/{hook_id}.mjs'" in cmd for cmd in cmds), f"{host} starts {hook_id}")
+        for hook_id in ("diet-router", "ask-check", "end-check"):
             self.assertTrue(
                 any(f"/hooks/{hook_id}.mjs'" in cmd for cmd in agy_cmds),
                 f"expected {hook_id} in Gemini/Antigravity hooks.json",
             )
         # Host-native Antigravity format: flat command objects when no matcher, matcher+{hooks:[...]} when matcher set.
-        self.assertTrue(all("command" in row and "hooks" not in row for row in agy_events["PostToolUse"]))
+        self.assertTrue(all("command" in row and "hooks" not in row for row in agy_events["Stop"]))
+        self.assertNotIn("PostToolUse", agy_events)
         self.assertTrue(all("matcher" in row and "hooks" in row for row in agy_events["PreToolUse"]))
         # No duplicate groups emitted per event on idempotent re-runs.
         for event, groups in claude_data["hooks"].items():
@@ -417,11 +420,12 @@ class PinnedRelease(unittest.TestCase):
             check=True,
         )
         res = json.loads(probe.stdout)
-        for hook_id in compounding:
-            self.assertIn(hook_id, res["both_ids"])
+        for hook_id in ("verify-stop", "context-guard"):
             self.assertIn(hook_id, res["codex_both"])
             self.assertNotIn(hook_id, res["only_ids"])
             self.assertNotIn(hook_id, res["codex_only"])
+        for hook_id in ("read-dedupe", *unwired):
+            self.assertNotIn(hook_id, res["codex_both"])
         self.assertIn("merge-guard", res["only_ids"])
 
 
