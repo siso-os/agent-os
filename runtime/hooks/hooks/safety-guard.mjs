@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { denyPreTool, readPayload, t3Thread } from './lib/common.mjs';
-import { findPrivacyLeaks } from './lib/privacy.mjs';
+import { findPrivacyLeaks, sanitizeSafeCheckLogs } from './lib/privacy.mjs';
 import { commandFromPayload, isShellTool } from './lib/verification.mjs';
 
 const payload = await readPayload();
@@ -97,7 +97,7 @@ const outboundTarget = command
   .replace(/(?:^|[;\n]|&&|\|\|)\s*cd\s+(?:'[^']*'|"[^"]*"|\S+)\s*(?=&&|;|\n|$)/g, ' ')
   .replace(/\bgit\s+-C\s+(?:'[^']*'|"[^"]*"|\S+)/g, 'git');
 if (/\b(?:git\s+(?:-[A-Za-z]\s+\S+\s+)*commit|gh\s+(?:pr|issue)\s+(?:create|comment|edit))\b/.test(outboundTarget)) {
-  const leaks = findPrivacyLeaks(outboundTarget);
+  const leaks = findPrivacyLeaks(sanitizeSafeCheckLogs(outboundTarget));
   if (leaks.length) {
     denyPreTool(`SISO privacy guard: blocked outbound command containing private data (${leaks.join(', ')}). Strip or redact private hosts, tailnet tokens, CGNAT IPs, and home paths before committing or posting.`);
     process.exit(0);
