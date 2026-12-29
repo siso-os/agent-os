@@ -15,7 +15,7 @@ class Versions(unittest.TestCase):
         self.base = Path(tmp.name)
         self.manifest = self.base / "fleet.json"
         self.doc = {"targets": [{"name": "sample", "path": "app"}],
-                    "latest": {"bedrock": "v3.42.1", "agent-os": "hooks-v0.6.2", "agency-os": "1.2.6"}}
+                    "latest": {"bedrock": "v3.43.0", "agent-os": "hooks-v0.6.2", "agency-os": "1.2.6"}}
 
     def write(self, path, data):
         file = self.base / "app" / path
@@ -37,9 +37,9 @@ class Versions(unittest.TestCase):
     def test_current_real_layouts(self):
         sha = "a" * 40
         self.write(".github/workflows/ci.yml",
-                   f"jobs:\n  check:\n    uses: siso-os/siso-ecosystem/.github/workflows/ci-fast.yml@{sha} # v3.42.1\n"
-                   f"    with:\n      ref: {sha} # v3.42.1\n  other:\n    uses: actions/checkout@v4.0.0\n")
-        self.write(".siso/ecosystem.lock.json", {"kit": {"version": "3.42.1"}})
+                   f"jobs:\n  check:\n    uses: siso-os/siso-ecosystem/.github/workflows/ci-fast.yml@{sha} # v3.43.0\n"
+                   f"    with:\n      ref: {sha} # v3.43.0\n  other:\n    uses: actions/checkout@v4.0.0\n")
+        self.write(".siso/ecosystem.lock.json", {"kit": {"version": "3.43.0"}})
         self.write("kit/agent-os.lock", {"version": "hooks-v0.6.2"})
         self.write("package.json", {"name": "sample", "version": "1.2.6"})
         rows = self.rows("--fail-behind")
@@ -54,16 +54,16 @@ class Versions(unittest.TestCase):
         self.write("RELEASE.json", {"tag": "v1.0.9"})
         self.doc["history"] = {"agency-os": ["v1.2.6", "v1.2.3", "v1.1.0", "v1.0.9"]}
         rows = self.rows("--fail-behind", code=1)
-        self.assertEqual(rows["bedrock"]["status"], "3 behind")
+        self.assertEqual(rows["bedrock"]["status"], "4 behind")
         self.assertEqual(rows["bedrock"]["unit"], "minor")
         self.assertEqual(rows["agent-os"]["lag"], 2)
         self.assertEqual(rows["agency-os"]["lag"], 3)
         self.assertIn("2 behind (patch)", self.run_cli())
 
     def test_manifest_checks_all_workflows_and_gate_across_repositories(self):
-        latest, old = "2f6c72cc5805030b5deb688044a4294c827d2474", "b" * 40
+        latest, old = "ad465b4251ffade4479137c6e82e5ca28a39e340", "b" * 40
         self.doc["targets"].append({"name": "other", "path": "other"})
-        self.doc["releases"] = {latest: "v3.42.1", old: "v3.42.0"}
+        self.doc["releases"] = {latest: "v3.43.0", old: "v3.42.1"}
         self.write(".github/workflows/build.yaml",
                    f"uses: siso-os/bedrock/check@{latest}\nwith:\n  ref: {latest}\n")
         self.write("wiring-gate.config.json", {"pins": {"latest": latest}})
@@ -84,11 +84,11 @@ class Versions(unittest.TestCase):
         self.assertEqual((drift["status"], drift["commits"]), ("drift", sorted([old, latest])))
 
     def test_public_estate_checks_required_sources_and_stale_pins(self):
-        latest = "2f6c72cc5805030b5deb688044a4294c827d2474"
-        old = "768d7af332423485934ad2e7d4174c7f9711da9e"
+        latest = "ad465b4251ffade4479137c6e82e5ca28a39e340"
+        old = "2f6c72cc5805030b5deb688044a4294c827d2474"
         publisher = self.base / "siso-ecosystem"
         publisher.mkdir()
-        (publisher / "package.json").write_text(json.dumps({"name": "@siso/ecosystem", "version": "3.42.1"}))
+        (publisher / "package.json").write_text(json.dumps({"name": "@siso/ecosystem", "version": "3.43.0"}))
 
         def consumer(name, sha, ref=True):
             root = self.base / name
@@ -128,18 +128,18 @@ class Versions(unittest.TestCase):
 
     def test_internal_drift_and_ignored_comment(self):
         self.write(".github/workflows/basics.yml",
-                   "# uses: siso-os/bedrock/build@v3.30.0\nuses: siso-os/bedrock/build@v3.42.1\n")
+                   "# uses: siso-os/bedrock/build@v3.30.0\nuses: siso-os/bedrock/build@v3.43.0\n")
         self.write("ecosystem.lock.json", {"bedrock": "3.41.0"})
         self.write("package.json", {"version": "1.2.6"})
         self.write("RELEASE.json", {"version": "1.2.5"})
         rows = self.rows("--fail-behind", code=1)
-        self.assertEqual(rows["bedrock"]["pins"], ["v3.41.0", "v3.42.1"])
+        self.assertEqual(rows["bedrock"]["pins"], ["v3.41.0", "v3.43.0"])
         self.assertEqual(rows["bedrock"]["status"], "drift")
         self.assertEqual(rows["agency-os"]["status"], "drift")
 
     def test_disagreeing_sha_with_same_label(self):
-        self.write("basics.yml", f"uses: siso-os/bedrock/check@{'a'*40} # v3.42.1\n"
-                                 f"with:\n  ref: {'b'*40} # v3.42.1\n")
+        self.write("basics.yml", f"uses: siso-os/bedrock/check@{'a'*40} # v3.43.0\n"
+                                 f"with:\n  ref: {'b'*40} # v3.43.0\n")
         self.assertEqual(self.rows("--fail-behind", code=1)["bedrock"]["status"], "drift")
 
     def test_repository_commit_lock_requires_release_mapping(self):
@@ -155,10 +155,10 @@ class Versions(unittest.TestCase):
         self.assertTrue(all(row["status"] == "unknown" for row in self.rows("--fail-behind").values()))
         self.write("kit/agent-os.lock", "{")
         self.write("package.json", {"version": "1.2.3-rc.1"})
-        self.write("bedrock-ci.json", {"version": "3.42.1"})
+        self.write("bedrock-ci.json", {"version": "3.43.0"})
         root = self.base / "app"
         self.assertTrue(all(row["status"] == "unknown" for row in self.rows("--repos", root).values()))
-        rows = self.rows("--repos", root, "--latest", "bedrock=v3.42.1")
+        rows = self.rows("--repos", root, "--latest", "bedrock=v3.43.0")
         self.assertEqual(rows["bedrock"]["status"], "current")
         self.assertEqual(rows["bedrock"]["target"], "app")
         self.run_cli("--latest", "bedrock=latest", code=2)
