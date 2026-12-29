@@ -83,6 +83,18 @@
       "description": "status, agents and burst of siso-room."
     },
     {
+      "id": "siso-hook-fast",
+      "availability": "local",
+      "lang": "cargo",
+      "src": "rust/siso-hook-fast/Cargo.toml",
+      "os": ["linux", "darwin"],
+      "flags": [],
+      "deps": [],
+      "smoke_args": ["--version"],
+      "timeout_s": 900,
+      "description": "Answers the per-call hooks of runtime/hooks when it can prove their answer, and runs them when it cannot."
+    },
+    {
       "id": "siso-history",
       "availability": "external",
       "external": true,

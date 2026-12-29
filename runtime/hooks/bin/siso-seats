@@ -14,6 +14,7 @@ import os
 import platform
 import pwd
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -476,7 +477,17 @@ def read_manifest(path: Path, *, fleet_only: bool | None = None) -> dict:
         return manifest
     names = ("fleet",) if fleet_only_mode(fleet_only) else ("baseline", "fleet")
     composed, wiring = compose_profiles(manifest, names), fold_module(path.parent)
-    return wiring.fold(composed, path.parent, fleet_only=names == ("fleet",)) if wiring else composed
+    if not wiring:
+        return composed
+    folded = wiring.fold(composed, path.parent, fleet_only=names == ("fleet",))
+    known = {hook["id"] for hook in composed.get("hooks", [])}
+    retired = read_json(path.parent / "dispatch.json").get("retired", {})
+    for event, rows in folded["profiles"].get("claude", {}).get("events", {}).items():
+        for row in rows:
+            if row["hook"] not in known:  # the one line that runs them all: what native_command has to answer for
+                row["folds"] = [r for r in composed["profiles"]["claude"]["events"][event]
+                                if not r.get("async") and r["hook"] not in retired]
+    return folded
 
 
 def fold_module(hooks_dir: Path):
@@ -1118,18 +1129,83 @@ def sync_seats(
     return changed, reports
 
 
+def native_hooks(home: Path) -> dict | None:
+    """siso-hook-fast where it is built and may run: its path, the id of its rules, the kit release that is live, and the
+    hooks whose files in that release are the very ones it was proven against. A hook changed since runs in Node."""
+    name = "siso-hook-fast"
+    off = os.environ.get("SISO_NATIVE_DISABLE", "").lower() in ("1", "true", "yes", "on")
+    if off or name in os.environ.get("SISO_NATIVE_DISABLE_IDS", "").split(",") or (home / ".siso/native/off" / name).exists():
+        return None
+    places = [home / ".siso/native/bin" / name, home / ".local/bin" / name]
+    if home == Path.home() and (found := shutil.which(name)):
+        places.append(Path(found))
+    program = next((p for p in places if p.is_file() and os.access(p, os.X_OK)), None)
+    kit = home / KIT_HOOKS
+    if not program or not kit.is_dir():
+        return None
+    try:
+        rules = json.loads(subprocess.run([str(program), "rules"], capture_output=True, text=True, timeout=5, check=True).stdout)
+        proven = {hook for hook, pins in rules["hooks"].items()
+                  if all(hashlib.sha256((kit / file).read_bytes()).hexdigest() == sha for sha, file in pins.items())}
+        return {"program": str(program), "id": rules["id"], "release": str(kit.resolve()), "proven": proven}
+    except (OSError, ValueError, KeyError, AttributeError, subprocess.SubprocessError):
+        return None
+
+
+NATIVE_ARGS = {"diet-router": (["--agy"], ["--agy-drain"], ["--no-spill"]), "watch-guard": (["--agy"],), "model-guard": (["--agy"],),
+               "pending-stop": (["mark"],)}
+NATIVE_EVENTS = {"PreToolUse": "pre-tool-use", "PostToolUse": "post-tool-use", "PreInvocation": ""}
+
+
+def native_command(command: str, event: str, row: dict, fast: dict | None, home: Path, wrap: bool = False) -> str:
+    """The same hook line with siso-hook-fast in front, or the line as it was. The line looks for the program on every call, and
+    the program runs `command` for each call it cannot prove, so without the program, or with doubt, the hook runs as before."""
+    if not fast or event not in NATIVE_EVENTS or row.get("async"):
+        return command
+
+    def can(one: dict) -> bool:
+        args = one.get("args", [])
+        return one["hook"] in fast["proven"] and (args in NATIVE_ARGS.get(one["hook"], ()) or (not args and one["hook"] != "pending-stop"))
+
+    def meets(matcher: str | None, tool: str) -> bool:
+        if not matcher or matcher == "*":
+            return True
+        return tool in re.split(r"[|, ]+", matcher) if re.fullmatch(r"[\w|, -]+", matcher) else bool(re.search(matcher, tool))
+
+    if "folds" in row:
+        on = []
+        for tool in ("Bash", "Read", "Grep", "Glob", "Edit", "Write"):
+            mine = [r for r in row["folds"] if meets(r.get("matcher"), tool)]
+            if all(can(r) for r in mine):
+                on += ["--on", f"{tool}={','.join(dict.fromkeys(r['hook'] for r in mine))}"]
+        if not on:
+            return command
+        words = [NATIVE_EVENTS[event], *on]
+    elif can(row):
+        words = [row["hook"], *(a for a in row.get("args", []) if a.startswith("--"))]
+    else:
+        return command
+    program = shlex.quote(fast["program"])
+    words += ["--kit", str(home / KIT_HOOKS), "--release", fast["release"], "--rules", fast["id"], "--fallback", command]
+    line = f"[ -x {program} ] && exec {program} {shlex.join(words)}; exec {command}"
+    return f"sh -c {shlex.quote(line)}" if wrap else line
+
+
 def merge_hooks(events: dict, profile: dict, files: dict[str, str], home: Path) -> dict:
     """A seat's hooks with the manifest's lines in them. Of what is there, only a kit line that the manifest now writes
     differently, or whose file is gone, goes."""
     want: list[tuple[str, dict]] = []
+    agy = profile.get("format") == "antigravity"
+    fast = native_hooks(home) if profile.get("events") else None
     for event, rows in profile.get("events", {}).items():
         for row in rows:
             if row["hook"] not in files:
                 continue
             command = " ".join([f"node '{home / KIT_HOOKS / files[row['hook']]}'", *(f"'{a}'" for a in row.get("args", []))])
+            command = native_command(command, event, row, fast, home, wrap=agy)  # Antigravity's lines are not known to meet a shell
             line = {"type": "command", "command": command, **{k: row[k] for k in ("if", "timeout", "async") if k in row}}
             matcher = {"matcher": row["matcher"]} if "matcher" in row else {}
-            flat = profile.get("format") == "antigravity" and not matcher
+            flat = agy and not matcher
             item = (event, line if flat else {**matcher, "hooks": [line]})
             if item not in want:
                 want.append(item)
