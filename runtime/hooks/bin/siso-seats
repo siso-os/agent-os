@@ -421,14 +421,59 @@ def add_release(data: bytes, stage: Path) -> None:
         (stage / BUNDLE_MANIFEST).write_text(json.dumps(installed, sort_keys=True), "utf-8")
 
 
-def read_manifest(path: Path) -> dict:
-    """hooks.manifest.json. Agent OS keeps a profile for the public and one for a fleet of seats: ours is the fleet's."""
-    manifest = read_json(path)
-    fleet = manifest.get("profiles", {}).get("fleet")
-    if not fleet:
+def compose_profiles(manifest: dict, profile_names: tuple[str, ...] | list[str]) -> dict:
+    """Compose named manifest profiles (default: baseline + fleet) into one deduplicated host map."""
+    all_profiles = manifest.get("profiles") or {}
+    selected = [name for name in profile_names if isinstance(all_profiles.get(name), dict)]
+    if not selected:
         return manifest
-    hooks = [h for h in manifest.get("hooks", []) if h.get("profile") == "fleet"]
-    return {**manifest, "hooks": hooks, "profiles": fleet}
+    allowed = set(selected)
+    hooks: list[dict] = []
+    seen_ids: set[str] = set()
+    for hook in manifest.get("hooks", []):
+        hid = hook.get("id")
+        prof = hook.get("profile")
+        if (prof is None or prof in allowed) and hid not in seen_ids:
+            seen_ids.add(hid)
+            hooks.append(hook)
+
+    hosts: dict[str, dict] = {}
+    for pname in selected:
+        for host_name, cfg in all_profiles[pname].items():
+            if not isinstance(cfg, dict):
+                continue
+            target = hosts.setdefault(host_name, {"events": {}, "mods": []})
+            for meta in ("target", "format", "section", "optional_dir"):
+                if meta in cfg:
+                    target[meta] = cfg[meta]
+            for mod in cfg.get("mods", []):
+                if mod not in target["mods"]:
+                    target["mods"].append(mod)
+            for event, rows in (cfg.get("events") or {}).items():
+                dest = target["events"].setdefault(event, [])
+                for row in rows:
+                    if row not in dest:
+                        dest.append(row)
+    for cfg in hosts.values():
+        if not cfg["mods"]:
+            cfg.pop("mods", None)
+    return {**manifest, "hooks": hooks, "profiles": hosts}
+
+
+def fleet_only_mode(flag: bool | None = None) -> bool:
+    if flag is not None:
+        return bool(flag)
+    return os.environ.get("SISO_SEATS_FLEET_ONLY", "").strip().lower() in ("1", "true", "yes")
+
+
+def read_manifest(path: Path, *, fleet_only: bool | None = None) -> dict:
+    """hooks.manifest.json. Managed seats compose baseline + fleet by default (pass --fleet-only to opt out of baseline)."""
+    manifest = read_json(path)
+    profiles = manifest.get("profiles") or {}
+    if not isinstance(profiles, dict) or not any(k in profiles for k in ("baseline", "fleet")):
+        return manifest
+    names = ("fleet",) if fleet_only_mode(fleet_only) else ("baseline", "fleet")
+    return compose_profiles(manifest, names)
 
 
 def overlay_blobs(source: str, commit: str) -> dict[str, str]:
@@ -1026,12 +1071,16 @@ def merge_hooks(events: dict, profile: dict, files: dict[str, str], home: Path) 
     want: list[tuple[str, dict]] = []
     for event, rows in profile.get("events", {}).items():
         for row in rows:
+            if row["hook"] not in files:
+                continue
             command = " ".join([f"node '{home / KIT_HOOKS / files[row['hook']]}'", *(f"'{a}'" for a in row.get("args", []))])
-            line = {"type": "command", "command": command, **{k: row[k] for k in ("if", "timeout") if k in row}}
+            line = {"type": "command", "command": command, **{k: row[k] for k in ("if", "timeout", "async") if k in row}}
             matcher = {"matcher": row["matcher"]} if "matcher" in row else {}
             flat = profile.get("format") == "antigravity" and not matcher
-            want.append((event, line if flat else {**matcher, "hooks": [line]}))
-    ours = {(event, files[row["hook"]]) for event, rows in profile.get("events", {}).items() for row in rows}
+            item = (event, line if flat else {**matcher, "hooks": [line]})
+            if item not in want:
+                want.append(item)
+    ours = {(event, files[row["hook"]]) for event, rows in profile.get("events", {}).items() for row in rows if row["hook"] in files}
 
     def goes(event: str, line: dict) -> bool:
         found = re.search(re.escape(KIT_HOOKS) + r"/([\w./-]+)", str(line.get("command", "")))
@@ -1233,7 +1282,7 @@ def switch_on_hooks(home: Path, kit_root: Path, manifest: dict, write: bool = Tr
         else:
             path = link.resolve()
             data = read_json(path)
-            empty = name == "claude" and path.is_file() and path.read_bytes().strip() == b"{}"
+            empty = name in ("claude", "antigravity") and path.is_file() and path.read_bytes().strip() == b"{}"
             if not (data or empty) or path in changed or is_forbidden(path):
                 continue
         now = data.get(section) or {}
@@ -1631,11 +1680,15 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     ap.add_argument("--commit", default=None)
     ap.add_argument("--retry", action="store_true")
     ap.add_argument("--seat", action="append", default=[])
+    ap.add_argument("--fleet-only", "--no-baseline", dest="fleet_only", action="store_true",
+                    help="opt out of baseline hooks and wire only the fleet profile")
     return ap.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.fleet_only:
+        os.environ["SISO_SEATS_FLEET_ONLY"] = "1"
     home = Path(args.home or os.environ.get("HOME", str(Path.home()))).resolve()
     source = args.source or os.environ.get("SISO_SEATS_SOURCE") or str(home / "Projects/siso-os")
     kit_root = home / ".siso/kit"

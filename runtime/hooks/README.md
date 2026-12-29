@@ -28,10 +28,10 @@ The installer writes versioned source under `~/.siso/agent-hooks/`, merges SISO-
 | `verification-state` | `baseline` | Tracks file mutations and verification commands from tool lifecycle events |
 | `pending-stop` | `baseline` | Stops a turn ending while the session's own background command or PR is still open |
 | `advisor` | `baseline` | Opt-in pre-completion advisor consult after code edits |
-| `continual-learning` | `baseline` | Opt-in memory-update prompt (never wired into default profiles) |
-| `read-dedupe` | `baseline` | Hints when a previously read file is unchanged (opt-in only) |
-| `session-cache-pin` | `baseline` | Reports seat changes and idle gaps (opt-in only) |
-| `token-budget` | `baseline` | Shows remaining context after tool calls (opt-in only) |
+| `continual-learning` | `baseline` | Periodic memory-update prompt after completed turns |
+| `read-dedupe` | `baseline` | Hints when a previously read file is unchanged (runtime env-gated) |
+| `session-cache-pin` | `baseline` | Reports seat changes and idle gaps (runtime env-gated) |
+| `token-budget` | `baseline` | Shows remaining context after tool calls (runtime env-gated) |
 | `command-group` | `fleet` | Restores Linux command memory isolation for Claude Bash |
 | `ui-kit` | `fleet` | Lays our look under a bare T3 HTML page and names what to start a new screen from |
 | `lead-memory` | `fleet` | Injects standing-lead objectives, memory, and open task rows on session start/resume/compact |

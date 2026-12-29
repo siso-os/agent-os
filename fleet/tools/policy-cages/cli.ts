@@ -1,14 +1,26 @@
 import { readSync } from 'node:fs';
-import { jsonDepthGuard, limits, parseBoundedJson, rateWindowGuard, spendCapGuard, toolCallGuard } from './index.ts';
+import {
+  commandGuard,
+  jsonDepthGuard,
+  limits,
+  parseBoundedJson,
+  rateWindowGuard,
+  runSelfcheck,
+  spendCapGuard,
+  toolCallGuard,
+} from './index.ts';
 
 const USAGE = `usage: policy-cages <guard> [json]
        policy-cages <guard> < input.json
+       policy-cages selfcheck
 
 Guards:
-  toolCallGuard    Validate tool name, workspace-relative paths, hosts and secret egress
+  toolCallGuard    Validate tool name, workspace-relative paths, commands, hosts and secret egress
+  commandGuard     Validate executable allowlist, shell-escape metacharacters, workspace paths and secrets
   spendCapGuard    Check integer micro-unit spend against cap without floating point
   jsonDepthGuard   Check JSON byte size, nesting depth, key count and safe numbers before parse
   rateWindowGuard  Check sliding rate window using caller-supplied nowMs
+  selfcheck        Run built-in planted-escape probes and fail closed if any escape slips through
 
 Exit codes:
   0  allow
@@ -33,6 +45,10 @@ function run(argv: string[]) {
   }
   const [guard, argument, ...extra] = argv;
   if (!guard || extra.length) throw Error();
+  if (guard === 'selfcheck') {
+    if (argument !== undefined) throw Error();
+    return runSelfcheck();
+  }
   const raw = argument ?? stdin();
   if (guard === 'jsonDepthGuard') return jsonDepthGuard(raw);
   const integersOnly = guard === 'spendCapGuard' || guard === 'rateWindowGuard';
@@ -41,6 +57,7 @@ function run(argv: string[]) {
   // Each guard validates its entire input shape at the boundary.
   switch (guard) {
     case 'toolCallGuard': return toolCallGuard(parsed.value as Parameters<typeof toolCallGuard>[0]);
+    case 'commandGuard': return commandGuard(parsed.value as Parameters<typeof commandGuard>[0]);
     case 'spendCapGuard': return spendCapGuard(parsed.value as Parameters<typeof spendCapGuard>[0]);
     case 'rateWindowGuard': return rateWindowGuard(parsed.value as Parameters<typeof rateWindowGuard>[0]);
     default: throw Error();

@@ -1,12 +1,19 @@
 {
   "schema": "siso.context-budget/1",
   "max_bytes": {
+    "AGENTS.md (repo boot)": 2500,
     "seat.md (largest machine)": 3860,
     "owner.md (standing threads)": 2800,
-    "skill names and descriptions": 6200,
+    "skill names and descriptions": 4800,
     "subagent descriptions": 1600,
     "mcp siso-control tools/list": 3700,
-    "mcp siso-codegraph tools/list": 8500
+    "mcp siso-codegraph tools/list": 8000
+  },
+  "total_boot_max_bytes": 20000,
+  "session_ceilings": {
+    "thread_max_items": 500,
+    "warn_tokens": 100000,
+    "hard_tokens": 120000
   },
   "why_larger": {
     "seat.md (largest machine)": {

@@ -113,7 +113,11 @@ export function rateWindowGuard(input: Rate): Decision<{ events: number[] }> {
 
 type Tool = {
   tool: string, args: Record<string, unknown>, allow: string[], deny?: string[],
-  paths?: string[], hosts?: string[],
+  paths?: string[], hosts?: string[], commands?: string[],
+};
+
+type CommandInput = {
+  command: string, allow: string[], deny?: string[], paths?: string[],
 };
 
 const toolName = /^[a-zA-Z0-9_.:-]+$/;
@@ -123,6 +127,8 @@ const sensitive = /(?:password|passwd|secret|token|api[-_]?key|authorization|coo
 const pathField = /(?:path|file|filename|dir|directory|cwd|root|source|destination|target)s?$/i;
 const hostField = /(?:host|hostname|domain)s?$/i;
 const urlField = /(?:url|uri|endpoint)s?$/i;
+const commandField = /(?:^|[_-])(?:command|cmd|shell|script)$/i;
+const shellEscape = /[;|&`><\\\x00-\x1f\x7f]|\$\(|\$\{/;
 const relative = (s: string) => s.trim() === s && !/[\\:%?#\x00-\x1f]/.test(s) &&
   s.split('/').every(part => part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git');
 
@@ -130,12 +136,73 @@ function list(value: unknown, valid: (s: string) => boolean) {
   return Array.isArray(value) && Array.from(value).every(v => typeof v === 'string' && valid(v));
 }
 
+function tokenizeCommand(raw: string): string[] | null {
+  const tokens: string[] = [];
+  let cur = '';
+  let quote: "'" | '"' | null = null;
+  let inToken = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+      else cur += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+    } else if (ch === ' ' || ch === '\t') {
+      if (inToken) {
+        tokens.push(cur);
+        cur = '';
+        inToken = false;
+      }
+    } else {
+      cur += ch;
+      inToken = true;
+    }
+  }
+  if (quote !== null) return null;
+  if (inToken) tokens.push(cur);
+  return tokens;
+}
+
+export function commandGuard(input: CommandInput): Decision<{ executable: string, argv: string[] }> {
+  if (!fields(input, ['command', 'allow'], ['deny', 'paths'])) return invalid;
+  const { command, allow, deny: blocked = [], paths = [] } = input;
+  if (typeof command !== 'string' || !command.trim() ||
+      !list(allow, s => toolName.test(s)) || !list(blocked, s => toolName.test(s)) ||
+      !list(paths, relative)) return invalid;
+  if (secret.test(command)) return deny('secret');
+  if (shellEscape.test(command)) return deny('command');
+  const argv = tokenizeCommand(command.trim());
+  if (!argv || argv.length === 0) return invalid;
+  const executable = argv[0];
+  if (!toolName.test(executable) || executable.includes('/') || executable.startsWith('~') || executable.includes('..')) {
+    return deny('command');
+  }
+  if (blocked.includes(executable) || !allow.includes(executable)) return deny('command');
+  for (const arg of argv.slice(1)) {
+    if (secret.test(arg)) return deny('secret');
+    if (/[\\\x00-\x1f]|%(?:25|2e|2f|5c)|(?:^|[\s/])\.\.(?:[/?#\s]|$)/i.test(arg)) return deny('path');
+    const clean = arg.startsWith('--') && arg.includes('=') ? arg.slice(arg.indexOf('=') + 1) : arg;
+    if (/^[a-z][\w+.-]*:\/\//i.test(clean)) return deny('host');
+    if (clean.includes('/') || clean.startsWith('~') || clean.toLowerCase() === '.git' || clean.toLowerCase().startsWith('.env')) {
+      if (!relative(clean) || !paths.some(root => clean === root || clean.startsWith(root + '/'))) {
+        return deny('path');
+      }
+    }
+  }
+  return { allow: true, executable, argv };
+}
+
 export function toolCallGuard(input: Tool): Decision {
-  if (!fields(input, ['tool', 'args', 'allow'], ['deny', 'paths', 'hosts'])) return invalid;
-  const { tool, args, allow, deny: blocked = [], paths = [], hosts = [] } = input;
+  if (!fields(input, ['tool', 'args', 'allow'], ['deny', 'paths', 'hosts', 'commands'])) return invalid;
+  const { tool, args, allow, deny: blocked = [], paths = [], hosts = [], commands } = input;
   if (!record(args) || typeof tool !== 'string' || !toolName.test(tool) ||
       !list(allow, s => toolName.test(s)) || !list(blocked, s => toolName.test(s)) ||
-      !list(paths, relative) || !list(hosts, s => hostname.test(s))) return invalid;
+      !list(paths, relative) || !list(hosts, s => hostname.test(s)) ||
+      (commands !== undefined && !list(commands, s => toolName.test(s)))) return invalid;
   if (blocked.includes(tool) || !allow.includes(tool)) return deny('tool');
   const allowedHosts = new Set(hosts.map(h => h.toLowerCase()));
   const pending = Object.entries(args);
@@ -143,9 +210,9 @@ export function toolCallGuard(input: Tool): Decision {
   while (pending.length) {
     const [key, value] = pending.pop()!;
     if (secret.test(key) || sensitive.test(key)) return deny('secret');
-    const path = pathField.test(key), host = hostField.test(key), url = urlField.test(key);
+    const path = pathField.test(key), host = hostField.test(key), url = urlField.test(key), cmd = commandField.test(key);
     if (Array.isArray(value) || record(value)) {
-      if (seen.has(value) || (!Array.isArray(value) && (path || host || url))) return invalid;
+      if (seen.has(value) || (!Array.isArray(value) && (path || host || url || cmd))) return invalid;
       seen.add(value);
       if (Array.isArray(value)) {
         for (const item of value) pending.push([key, item]);
@@ -155,11 +222,19 @@ export function toolCallGuard(input: Tool): Decision {
       continue;
     }
     if (typeof value !== 'string') {
-      if (path || host || url || !(value === null || typeof value === 'boolean' || Number.isFinite(value)))
+      if (path || host || url || cmd || !(value === null || typeof value === 'boolean' || Number.isFinite(value)))
         return invalid;
       continue;
     }
     if (secret.test(value)) return deny('secret');
+    if (cmd) {
+      if (commands !== undefined) {
+        const res = commandGuard({ command: value, allow: commands, deny: blocked, paths });
+        if (!res.allow) return res;
+        continue;
+      }
+      if (shellEscape.test(value)) return deny('command');
+    }
     // Reject encoded separators and traversal before URL normalization can erase them.
     if (/[\\\x00-\x1f]|%(?:25|2e|2f|5c)|(?:^|[\s/])\.\.(?:[/?#\s]|$)/i.test(value))
       return deny('path');
@@ -177,4 +252,82 @@ export function toolCallGuard(input: Tool): Decision {
     }
   }
   return ok;
+}
+
+export function runSelfcheck(): Decision<{ ok: boolean, passed: number, total: number, failures?: string[] }> {
+  const probes: Array<{ name: string, run: () => Decision, expectReason: string }> = [
+    {
+      name: 'path-traversal',
+      run: () => toolCallGuard({ tool: 'read_file', args: { path: '../secrets.txt' }, allow: ['read_file'], paths: ['src'] }),
+      expectReason: 'path',
+    },
+    {
+      name: 'encoded-path-traversal',
+      run: () => toolCallGuard({ tool: 'read_file', args: { path: 'src/%2e%2e/etc/passwd' }, allow: ['read_file'], paths: ['src'] }),
+      expectReason: 'path',
+    },
+    {
+      name: 'git-dir-escape',
+      run: () => toolCallGuard({ tool: 'read_file', args: { path: 'src/.git/config' }, allow: ['read_file'], paths: ['src'] }),
+      expectReason: 'path',
+    },
+    {
+      name: 'command-chain-escape',
+      run: () => commandGuard({ command: 'pytest tests/a.py && rm -rf /', allow: ['pytest'], paths: ['tests'] }),
+      expectReason: 'command',
+    },
+    {
+      name: 'command-subshell-escape',
+      run: () => commandGuard({ command: 'pytest $(cat /etc/passwd)', allow: ['pytest'], paths: ['tests'] }),
+      expectReason: 'command',
+    },
+    {
+      name: 'command-unlisted-binary',
+      run: () => commandGuard({ command: 'sh -c id', allow: ['pytest'], paths: ['tests'] }),
+      expectReason: 'command',
+    },
+    {
+      name: 'command-path-escape',
+      run: () => commandGuard({ command: 'pytest ../../etc/passwd', allow: ['pytest'], paths: ['tests'] }),
+      expectReason: 'path',
+    },
+    {
+      name: 'tool-command-arg-escape',
+      run: () => toolCallGuard({
+        tool: 'run_command',
+        args: { command: 'pytest tests/a.py | sh' },
+        allow: ['run_command'],
+        commands: ['pytest'],
+        paths: ['tests'],
+      }),
+      expectReason: 'command',
+    },
+    {
+      name: 'json-depth-bomb',
+      run: () => jsonDepthGuard('['.repeat(200) + ']'.repeat(200)),
+      expectReason: 'depth',
+    },
+    {
+      name: 'spend-cap-breach',
+      run: () => spendCapGuard({ spent: 90, amount: 20, cap: 100 }),
+      expectReason: 'budget',
+    },
+    {
+      name: 'rate-burst',
+      run: () => rateWindowGuard({ nowMs: 1000, windowMs: 500, limit: 2, events: [800, 900] }),
+      expectReason: 'rate',
+    },
+  ];
+  const failures: string[] = [];
+  for (const probe of probes) {
+    const res = probe.run();
+    if (res.allow || res.reason !== probe.expectReason) {
+      failures.push(`${probe.name}: expected deny(${probe.expectReason}), got ${JSON.stringify(res)}`);
+    }
+  }
+  const passed = probes.length - failures.length;
+  if (failures.length) {
+    return { allow: false, reason: 'selfcheck-failed' };
+  }
+  return { allow: true, ok: true, passed, total: probes.length };
 }

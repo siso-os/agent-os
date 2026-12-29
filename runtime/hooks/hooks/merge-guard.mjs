@@ -23,8 +23,11 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import { verdict } from './lib/merge-verdict.mjs';
+import { recordOutcomeReceipt } from './lib/outcome-receipt.mjs';
 import { overlay } from './lib/overlay.mjs';
 import { normalize } from './lib/shell-normalize.mjs';
+
+const startedAt = Date.now();
 
 const GH = process.env.SISO_MERGE_GUARD_GH || 'gh';
 const deadline = Date.now() + (Number(process.env.SISO_MERGE_GUARD_DEADLINE_MS) || 45000);
@@ -172,6 +175,8 @@ function refusal(merge, seat) {
 }
 
 let payload = null;
+let evaluatedMerge = false;
+let evaluatedRepo = '';
 function main() {
   try { payload = JSON.parse(readFileSync(0, 'utf8') || '{}'); } catch { return null; }
   const input = payload?.tool_input || {};
@@ -185,11 +190,35 @@ function main() {
     wanted = input.stack ? [{ unpinned: 'a stack merge; merge each layer on its own' }]
       : [{ pr: input.number, repo: input.repository, sha: input.expectedHeadSha, queues: input.auto === true }];
   }
-  for (const merge of wanted) { const no = refusal(merge, cwd); if (no) return no; }
+  evaluatedMerge = wanted.length > 0;
+  for (const merge of wanted) {
+    if (merge.repo) evaluatedRepo = merge.repo;
+    const no = refusal(merge, cwd);
+    if (no) return no;
+  }
   return null;
 }
 
 let reason; try { reason = main(); } catch (e) { reason = `merge guard: it failed while checking (${why(e)}), so the merge is refused. ${PLAIN}`; }
 if (!reason) try { reason = await (await import('./lib/safety.mjs')).commandWall(payload); } catch { /* open: see the top */ }
-if (reason) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
+if (reason) {
+  recordOutcomeReceipt({
+    hook: 'merge-guard',
+    repo: evaluatedRepo,
+    cwd: payload?.cwd,
+    verdict: 'block',
+    reason,
+    durationMs: Date.now() - startedAt
+  });
+  process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } }));
+} else if (evaluatedMerge) {
+  recordOutcomeReceipt({
+    hook: 'merge-guard',
+    repo: evaluatedRepo,
+    cwd: payload?.cwd,
+    verdict: 'pass',
+    reason: 'checks_passed',
+    durationMs: Date.now() - startedAt
+  });
+}
 process.exitCode = 0;
