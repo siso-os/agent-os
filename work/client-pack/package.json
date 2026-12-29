@@ -1,0 +1,19 @@
+{
+  "name": "@siso-os/client-pack",
+  "version": "1.0.0",
+  "description": "Ed25519-signed, leak-gated, zero-SISO-dependency client agent pack builder, verifier, own/ policy-cage preset, and 70% BYOK budget governor.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "bin": {
+    "siso-client-pack-build": "build-client-pack.mjs",
+    "siso-client-pack-verify": "verify-client-pack.mjs",
+    "siso-byok-governor": "byok-governor.mjs"
+  },
+  "scripts": {
+    "pretest": "for f in *.mjs; do node --check \"$f\" || exit 1; done",
+    "test": "node --test client-pack.test.mjs"
+  }
+}
