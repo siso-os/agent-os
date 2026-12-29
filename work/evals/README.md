@@ -45,6 +45,59 @@ python3 -B work/evals/run_ab.py --model MODEL --effort EFFORT --max-jobs 2 --max
 python3 -B work/evals/run_ab.py --model MODEL --effort EFFORT --max-jobs 2 --resume results.jsonl --dry-run
 ```
 
+### Built-in isolated execution & grading adapters
+
+[work/evals/adapters/](adapters/) provides the zero-dependency Python 3.12+ adapter suite so `run_ab.py`
+can execute both arms and grade patches end-to-end with zero manual glue:
+
+- [workspace_runner.py](adapters/workspace_runner.py): creates depth-1 isolated `base_sha` checkouts
+  (no future commits, host config, ledgers, or hidden tests in the agent environment), enforces
+  `remaining_cost` pre-flight before model invocation, computes one shared canonical `checkout_sha256`
+  tree digest and `task_sha256`, captures binary git patches, and stores content-addressed patches plus
+  idempotent `(run_id, job, arm)` receipts atomically outside the repo.
+- [arm_adapter.py](adapters/arm_adapter.py): serves both `--arm ours` (mounts Agent OS hooks and
+  instructions in the isolated sandbox `HOME`, outside the repo tree) and `--arm stock` (clean stock
+  sandbox) via `--backend-cmd` (invoked directly without a shell) or `--backend-mode offline-mock` for
+  offline tests.
+- [grader_adapter.py](adapters/grader_adapter.py): verifies `artifact_sha256` against the saved patch,
+  checks out a fresh isolated `base_sha`, applies the patch, verifies `test_bundle_sha256` against
+  [scars.json](scars.json) and [tasks_40.jsonl](tasks_40.jsonl), runs the private hidden test suite
+  (`--hidden-tests-dir` or `--grader-cmd`), and emits the 7-field grader report.
+
+Run a budgeted live A/B batch (keep `--results`, `--artifact-dir`, `--repo-cache-dir`, and
+`--hidden-tests-dir` outside the repository; replace `MODEL`, `EFFORT`, and `BACKEND_CMD` with your
+trusted model runner command):
+
+```sh
+EVAL_DIR=/tmp/agent-os-eval-run
+mkdir -p "$EVAL_DIR/artifacts" "$EVAL_DIR/repos"
+
+# 1. Dry-run plan (zero provider calls, zero writes)
+python3 -B work/evals/run_ab.py --plan --model MODEL --effort EFFORT --max-jobs 2 --max-cost 10
+
+# 2. Execute a budgeted 2-job batch with both arms + independent hidden-test grading
+python3 -B work/evals/run_ab.py \
+  --model MODEL --effort EFFORT --max-jobs 2 --max-cost 10 \
+  --agent-os-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm ours --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --backend-cmd 'BACKEND_CMD'" \
+  --stock-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm stock --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --backend-cmd 'BACKEND_CMD'" \
+  --hidden-test-cmd "python3 -B work/evals/adapters/grader_adapter.py --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --hidden-tests-dir /path/to/private-hidden-tests" \
+  --results "$EVAL_DIR/results.jsonl"
+
+# 3. Preview remaining budget and resume the next batch
+python3 -B work/evals/run_ab.py --model MODEL --effort EFFORT --max-jobs 2 --resume "$EVAL_DIR/results.jsonl" --dry-run
+python3 -B work/evals/run_ab.py \
+  --model MODEL --effort EFFORT --max-jobs 2 --max-cost 20 \
+  --agent-os-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm ours --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --backend-cmd 'BACKEND_CMD'" \
+  --stock-cmd "python3 -B work/evals/adapters/arm_adapter.py --arm stock --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --backend-cmd 'BACKEND_CMD'" \
+  --hidden-test-cmd "python3 -B work/evals/adapters/grader_adapter.py --artifact-dir $EVAL_DIR/artifacts --repo-cache-dir $EVAL_DIR/repos --allow-network --hidden-tests-dir /path/to/private-hidden-tests" \
+  --resume "$EVAL_DIR/results.jsonl"
+```
+
+Pass `--pass-env VAR` to `arm_adapter.py` to forward only explicit provider API key variables into the
+sanitized sandbox environment. Pass `--repo-map SLUG=PATH` to bind pre-cloned local mirrors without
+network access. The live verdict remains **UNPROVEN** until all 40 jobs (80 rows) complete against real
+live model runs and private hidden tests.
+
 Each invocation takes the next `--max-jobs` unfinished jobs in frozen order (1 by default, up to 40).
 A partially finished pair counts as one job. A successful partial batch exits 0 with `UNPROVEN`.
 Use `--dry-run` to see the next job IDs and planned provider calls without running commands or writing files.

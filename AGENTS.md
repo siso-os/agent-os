@@ -15,7 +15,7 @@ Agent OS runs coding agents. It never goes on a client's production box ([ADR-00
 Read `bin/siso map --json` for inventory and `bin/siso inspect --ref HEAD --json` for committed evidence. Stage new inputs, edit policy in `docs/agents.in.md`, then run `python3 -B bin/emit-site-facts.py` and commit all generated changes together.
 
 <!-- BEGIN generated inventory -->
-**Tracked inventory** · 12 modules · 25 hooks · 9 skill packs · 304 test files · 40 frozen eval jobs
+**Tracked inventory** · 12 modules · 25 hooks · 9 skill packs · 305 test files · 40 frozen eval jobs
 
 **11 CLI verbs** · `bench` · `check` · `eval` · `have` · `inspect` · `map` · `ops` · `ship` · `site` · `ui` · `where`
 <!-- END generated inventory -->
