@@ -76,6 +76,12 @@ jobs:
           python3 -B -m unittest -v work/skill_guard/test_skill_guard.py 2>&1 | tee "$RUNNER_TEMP/skill-guard.log"
           grep -Eq '^Ran [2-9][0-9]* tests' "$RUNNER_TEMP/skill-guard.log"
           grep -qx 'OK' "$RUNNER_TEMP/skill-guard.log"
+      - name: Prompt-taint tracker & scoped task grants tests (no skips)
+        shell: bash
+        run: |
+          python3 -B -m unittest -v work/taint_guard/test_taint_guard.py work/task_grants/test_task_grants.py 2>&1 | tee "$RUNNER_TEMP/taint-grants.log"
+          grep -Eq '^Ran (2[5-9]|[3-9][0-9]|[0-9]{3,}) tests' "$RUNNER_TEMP/taint-grants.log"
+          grep -qx 'OK' "$RUNNER_TEMP/taint-grants.log"
       - name: Resolve gitleaks release metadata
         id: gitleaks-meta
         env:
