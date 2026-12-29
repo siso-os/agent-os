@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +36,7 @@ function parseOptions(args) {
     if (args[index] === '--home') parsed.home = valueAfter(index++, '--home');
     else if (args[index] === '--profile') parsed.profile = valueAfter(index++, '--profile');
     else if (args[index] === '--dry-run') parsed.dryRun = true;
+    else if (args[index] === '--native') parsed.native = true;
     else if (args[index] === '--no-claude') parsed.noClaude = true;
     else if (args[index] === '--no-codex') parsed.noCodex = true;
     else if (args[index] === '--no-antigravity') parsed.noAntigravity = true;
@@ -88,11 +90,41 @@ function shellQuote(value) {
 }
 
 function printUsage() {
-  console.log('Usage: siso-hooks <install|doctor|uninstall> [--profile baseline|fleet|all] [--home PATH] [--dry-run] [--no-claude] [--no-codex] [--no-antigravity]');
+  console.log('Usage: siso-hooks <install|doctor|uninstall> [--profile baseline|fleet|all] [--home PATH] [--dry-run] [--native] [--no-claude] [--no-codex] [--no-antigravity]');
+  console.log('--native puts siso-hook-fast (fleet/rust/siso-hook-fast) in front of the hooks it can answer for. Give it to doctor too. Codex asks a person to accept each changed line.');
 }
 
 function hookFilesById() {
   return new Map(manifest.hooks.map((hook) => [hook.id, hook.file]));
+}
+
+// siso-hook-fast, when --native asks for it and it is built: its path, its rules' id and the hooks whose installed files are the ones
+// it was proven against. bin/siso-seats writes the same lines for managed seats.
+let fast;
+function nativeHooks() {
+  if (fast !== undefined) return fast;
+  fast = null;
+  const program = ['.siso/native/bin', '.local/bin'].map((dir) => join(targetHome, dir, 'siso-hook-fast')).find((path) => existsSync(path));
+  if (options.native && !program) console.error('siso-hook-fast is not built here, so every hook runs in Node. Build it: fleet/rust/siso-hook-fast/README.md');
+  if (!options.native || !program || !existsSync(installRoot)) return fast;
+  const { id, hooks } = JSON.parse(spawnSync(program, ['rules'], { encoding: 'utf8', timeout: 5000 }).stdout || '{}');
+  const isPinned = ([sha, file]) => {
+    try { return createHash('sha256').update(readFileSync(join(installRoot, file))).digest('hex') === sha; } catch { return false; }
+  };
+  if (id) fast = { program, id, release: realpathSync(installRoot), proven: new Set(Object.keys(hooks).filter((hook) => Object.entries(hooks[hook]).every(isPinned))) };
+  return fast;
+}
+
+const NATIVE_EVENTS = ['PreToolUse', 'PostToolUse', 'PreInvocation'];
+const NATIVE_ARGS = { 'diet-router': ['--agy', '--agy-drain', '--no-spill'], 'watch-guard': ['--agy'], 'model-guard': ['--agy'], 'pending-stop': ['mark'] };
+function inFront(command, entry, event, format) {
+  const args = entry.args || [], known = NATIVE_ARGS[entry.hook] || [], native = nativeHooks();
+  const can = args.length === 0 ? entry.hook !== 'pending-stop' : args.length === 1 && known.includes(args[0]);
+  if (!native?.proven.has(entry.hook) || !NATIVE_EVENTS.includes(event) || entry.async || !can) return command;
+  const program = shellQuote(native.program);
+  const words = [entry.hook, ...args.filter((arg) => arg.startsWith('--')), '--kit', installRoot, '--release', native.release, '--rules', native.id, '--fallback', command];
+  const line = `[ -x ${program} ] && exec ${program} ${words.map(shellQuote).join(' ')}; exec ${command}`;
+  return format === 'antigravity' ? `sh -c ${shellQuote(line)}` : line;
 }
 
 function managedCommand(entry, files) {
@@ -102,10 +134,10 @@ function managedCommand(entry, files) {
   return `node ${shellQuote(join(installRoot, file))}${args ? ` ${args}` : ''}`;
 }
 
-function managedGroup(entry, files, format) {
+function managedGroup(entry, files, format, event) {
   const line = {
     type: 'command',
-    command: managedCommand(entry, files),
+    command: inFront(managedCommand(entry, files), entry, event, format),
     ...(entry.if ? { if: entry.if } : {}),
     ...(entry.timeout ? { timeout: entry.timeout } : {}),
     ...(entry.async ? { async: true } : {})
@@ -149,7 +181,7 @@ function applyHost(hostName, hostConfig, mode) {
     const files = hookFilesById();
     for (const [event, entries] of Object.entries(hostConfig.events)) {
       existing[section][event] ||= [];
-      existing[section][event].push(...entries.map((entry) => managedGroup(entry, files, hostConfig.format)));
+      existing[section][event].push(...entries.map((entry) => managedGroup(entry, files, hostConfig.format, event)));
     }
   }
 
@@ -218,7 +250,7 @@ function doctor() {
     const parsed = JSON.parse(readFileSync(target, 'utf8'));
     const expectedByEvent = new Map(Object.entries(hostConfig.events).map(([event, entries]) => [
       event,
-      entries.map((entry) => managedGroup(entry, files, hostConfig.format))
+      entries.map((entry) => managedGroup(entry, files, hostConfig.format, event))
     ]));
     for (const [event] of Object.entries(hostConfig.events)) {
       const configuredGroups = parsed[section]?.[event] || [];

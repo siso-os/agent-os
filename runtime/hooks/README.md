@@ -55,6 +55,12 @@ node bin/siso-hooks.mjs doctor [--profile baseline|fleet|all] [--home PATH]
 node bin/siso-hooks.mjs uninstall [--profile baseline|fleet|all] [--home PATH]
 ```
 
+## Without Node on every call
+
+[`siso-hook-fast`](../../fleet/rust/siso-hook-fast/README.md) answers the calls it can prove in under 1 ms at p50 and runs these hooks for the rest.
+Once it is built, `siso-seats` wires it by itself; `siso-hooks install --native` does so for one home (then `doctor --native`). A hook
+edited here runs in Node again until its parity tests have passed and `pin.py` has been run there.
+
 ## Develop
 
 Run the full suite locally. To reproduce one CI job, use `npm test -- --shard 1` with the shard number from 1 to 4.

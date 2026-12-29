@@ -1,0 +1,98 @@
+{
+ "runs": 50,
+ "unit": "ms, p50 and p95 of whole processes, started from Python",
+ "system": "Linux aarch64",
+ "cpus": 10,
+ "load": [
+  42.8,
+  44.2,
+  46.7
+ ],
+ "node": "v22.23.5",
+ "rows": [
+  {
+   "case": "safety-guard, allowed",
+   "command": "git status",
+   "node_ms": {
+    "p50": 22.2,
+    "p95": 44.08
+   },
+   "rust_ms": {
+    "p50": 0.7,
+    "p95": 3.98
+   },
+   "faster_p50": 31.7,
+   "faster_p95": 11.1
+  },
+  {
+   "case": "safety-guard, refused",
+   "command": "git push --force origin main",
+   "node_ms": {
+    "p50": 31.7,
+    "p95": 54.95
+   },
+   "rust_ms": {
+    "p50": 0.77,
+    "p95": 6.06
+   },
+   "faster_p50": 41.2,
+   "faster_p95": 9.1
+  },
+  {
+   "case": "merge-guard, allowed",
+   "command": "git status",
+   "node_ms": {
+    "p50": 29.66,
+    "p95": 68.1
+   },
+   "rust_ms": {
+    "p50": 0.72,
+    "p95": 4.99
+   },
+   "faster_p50": 41.2,
+   "faster_p95": 13.6
+  },
+  {
+   "case": "diet-router, nothing to do",
+   "command": "mkdir -p build",
+   "node_ms": {
+    "p50": 21.51,
+    "p95": 41.81
+   },
+   "rust_ms": {
+    "p50": 0.56,
+    "p95": 4.92
+   },
+   "faster_p50": 38.4,
+   "faster_p95": 8.5
+  },
+  {
+   "case": "diet-router, through siso-diet-hook",
+   "command": "npm test",
+   "node_ms": {
+    "p50": 15.86,
+    "p95": 40.88
+   },
+   "rust_ms": {
+    "p50": 0.7,
+    "p95": 4.29
+   },
+   "faster_p50": 22.7,
+   "faster_p95": 9.5
+  },
+  {
+   "case": "merge-guard, doubt",
+   "command": "git stash",
+   "node_ms": {
+    "p50": 18.78,
+    "p95": 41.04
+   },
+   "rust_ms": {
+    "p50": 20.58,
+    "p95": 58.79
+   },
+   "faster_p50": 0.9,
+   "faster_p95": 0.7
+  }
+ ]
+}

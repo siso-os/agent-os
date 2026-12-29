@@ -1,0 +1,21 @@
+[package]
+name = "siso-hook-fast"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+publish = false
+description = "Answers the per-call hooks of runtime/hooks when it can prove their answer, and runs them when it cannot"
+
+[dependencies]
+libc = "0.2"
+regex-lite = "0.1"
+serde_json = { version = "1", features = ["preserve_order"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+# No `panic = "abort"`: a crash here has to become a run of the JS hook, never an answer.
+
+[workspace]
