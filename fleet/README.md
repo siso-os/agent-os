@@ -17,7 +17,7 @@ who may edit which files, which agent gets which job, what each agent sees, and 
 | Code graph | `bin/siso-codegraph`, `tools/codegraph/` | Finds symbols, callers, near-duplicates and the tests a change can break, across repos. Also an MCP server: `bin/siso-codegraph-mcp`. |
 | Hooks | `../runtime/hooks/` (`fleet` profile) | Canonical Node hooks installed from `runtime/hooks/hooks.manifest.json`, holding merges until checks pass and enforcing fleet walls. |
 | Seats | [`siso-seats`](../runtime/hooks/bin/siso-seats) | Installs, updates and rolls back an agent's settings and hooks as one folder. |
-| Rust tools | `rust/` | `siso-room-fast`: is there room for one more job? Coming in v0.2: `siso-codegraphd` (code graph) and `siso-history` (search over saved chats). |
+| Rust tools | `rust/` | `siso-room-fast`: is there room for one more job? [`siso-hook-fast`](rust/siso-hook-fast/README.md): answers the per-call hooks in under 1 ms at p50 when it can prove their answer. Coming in v0.2: `siso-codegraphd` (code graph) and `siso-history` (search over saved chats). |
 | Native tools | `native/`, `bin/siso-native` | Small C and Rust programs, built on first use and cached. |
 
 ## Try it
@@ -38,6 +38,7 @@ bin/ci-run --no-zygote         # a new Python for every suite, not a fork of one
 bin/siso-lease-plane --db /tmp/leases.db claim --owner me --repo org/app --paths src/login.py
 bin/siso-lease-plane --db /tmp/leases.db list
 cargo test --manifest-path rust/siso-room-fast/Cargo.toml
+cargo test --manifest-path rust/siso-hook-fast/Cargo.toml
 ```
 
 Use `--shard K/N` or `CI_RUN_SHARD=K/N` for all K from 1 through N. Every worker checks

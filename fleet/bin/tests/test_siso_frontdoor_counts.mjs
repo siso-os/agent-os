@@ -253,8 +253,8 @@ test('real repository passes wrapper --check and says that the finished run lost
   assert.equal(run.status, 0, `real repo check failed:\n${run.stderr}\n${run.stdout}`);
   const parsed = JSON.parse(run.stdout);
   assert.equal(parsed.ok, true);
-  assert.equal(parsed.counts.hooks, 25);
-  assert.equal(parsed.counts.rustCrates, 1);
+  assert.equal(parsed.counts.hooks, 26);
+  assert.equal(parsed.counts.rustCrates, 2);
   assert.equal(parsed.counts.evalTasks, 40);
   assert.equal(parsed.counts.evalCompleted, 40);
   assert.equal(parsed.counts.evalStatus, 'DOES_NOT_BEAT_STOCK');

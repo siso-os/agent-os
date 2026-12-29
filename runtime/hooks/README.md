@@ -27,6 +27,7 @@ The installer writes versioned source under `~/.siso/agent-hooks/`, merges SISO-
 | `verify-stop` | `baseline` | Requires a post-mutation verification command before a completion claim |
 | `verification-state` | `baseline` | Tracks file mutations and verification commands from tool lifecycle events |
 | `pending-stop` | `baseline` | Stops a turn ending while the session's own background command or PR is still open |
+| `scar-distill` | `baseline` | Asks once a session for a test, a `SCARS.json` row or a `siso-scar capture` when a reply says a real fault was fixed and nothing guards it (`SISO_SCAR_DISTILL=0` turns it off) |
 | `advisor` | `baseline` | Opt-in pre-completion advisor consult after code edits |
 | `continual-learning` | `baseline` | Periodic memory-update prompt after completed turns |
 | `read-dedupe` | `baseline` | Hints when a previously read file is unchanged (runtime env-gated) |
@@ -54,6 +55,12 @@ node bin/siso-hooks.mjs install [--profile baseline|fleet|all] [--home PATH] [--
 node bin/siso-hooks.mjs doctor [--profile baseline|fleet|all] [--home PATH]
 node bin/siso-hooks.mjs uninstall [--profile baseline|fleet|all] [--home PATH]
 ```
+
+## Without Node on every call
+
+[`siso-hook-fast`](../../fleet/rust/siso-hook-fast/README.md) answers the calls it can prove in under 1 ms at p50 and runs these hooks for the rest.
+Once it is built, `siso-seats` wires it by itself; `siso-hooks install --native` does so for one home (then `doctor --native`). A hook
+edited here runs in Node again until its parity tests have passed and `pin.py` has been run there.
 
 ## Develop
 

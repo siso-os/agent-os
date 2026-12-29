@@ -16,7 +16,7 @@ from inspect_ecosystem import project_folders
 
 ROOT_FILES = {'README.md', 'LICENSE', 'AGENTS.md', 'SOURCES.json', 'layers.json', 'ECOSYSTEM.json', 'site-facts.json',
               'bedrock-ci.json', 'wiring-gate.config.json'}
-ROOT_MAY = ROOT_FILES | {'.gitattributes', '.gitignore'}
+ROOT_MAY = ROOT_FILES | {'.gitattributes', '.gitignore', 'SCARS.json'}
 LICENSES = {'MIT', 'Apache-2.0', 'BSD-2-Clause', 'BSD-3-Clause', 'ISC', '0BSD'}
 CODE = {'.py', '.mjs', '.cjs', '.js', '.ts', '.tsx', '.sh', '.rs', '.c', '.swift'}
 RELATIVE = re.compile(r'(?<![\w./*-])(?:\.\./)+[\w.-][\w./-]*')
