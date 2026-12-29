@@ -161,6 +161,10 @@
     {
       "path": "work/review_gate",
       "what": "accepts a commit only when another model family reviewed exactly that commit"
+    },
+    {
+      "path": "work/rinse_queue",
+      "what": "self-verifying 5-gate Anti-Goodhart rinse queue and fail-closed failure-to-gate compiler"
     }
   ],
   "external": [
