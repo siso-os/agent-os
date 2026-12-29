@@ -126,6 +126,17 @@ class Park(unittest.TestCase):
             self.assertTrue(self.linked("new"))
             self.assertEqual(sorted(os.listdir(self.dst)), ["new", "old"])
 
+    def test_drop_removes_read_only_owned_subtrees(self):
+        self.entry("ro-release")
+        ro_dir = os.path.join(self.src, "ro-release", "in")
+        self.run_park("--go")
+        dst_ro = os.path.join(self.dst, "ro-release", "in")
+        os.chmod(dst_ro, 0o555)
+        self.addCleanup(lambda: os.path.exists(dst_ro) and os.chmod(dst_ro, 0o755))
+        os.unlink(os.path.join(self.src, "ro-release"))
+        self.run_park("--go")
+        self.assertEqual(os.listdir(self.dst), [])
+
 
 if __name__ == "__main__":
     unittest.main()
