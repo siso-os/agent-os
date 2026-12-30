@@ -187,6 +187,22 @@ EVAL_ROW_KEYS = frozenset({
 })
 
 
+def _eval_result(contract, result_rows):
+    """Verdict, price gap and arm totals of a complete run, by the same rule and in the same row order as work/evals/score.py."""
+    arms = {}
+    for arm in contract["arms"]:
+        mine = [row for row in result_rows if row["arm"] == arm]
+        cost, passed = sum(row["cost"] for row in mine), sum(1 for row in mine if row["passed"])
+        arms[arm] = {"cost": cost, "passed": passed, "cost_per_passed_job": cost / passed if passed else None}
+    ours, stock = arms["ours"], arms["stock"]
+    if not ours["passed"] or not stock["passed"]:
+        # No price to compare. Passing nothing is a loss; stock passing nothing proves nothing.
+        return {"verdict": "UNPROVEN" if ours["passed"] else "DOES_NOT_BEAT_STOCK", "arms": arms}
+    cheaper = 1 - ours["cost_per_passed_job"] / stock["cost_per_passed_job"]
+    won = cheaper >= contract["min_improvement"] - 1e-9 and ours["passed"] >= stock["passed"]
+    return {"verdict": "BEATS_STOCK" if won else "DOES_NOT_BEAT_STOCK", "cheaper_by": round(cheaper, 4), "arms": arms}
+
+
 def _validate_eval_results(contract, job_rows, result_rows):
     """Derive completed pairs and score strictly from attributed, paired two-arm results."""
     arm_names = list(contract.get("arms", {}).keys())
@@ -249,17 +265,14 @@ def _validate_eval_results(contract, job_rows, result_rows):
         validated_pairs += 1
 
     if has_gap or validated_pairs != target:
-        return validated_pairs, None, False
+        return validated_pairs, None, False, "UNPROVEN"
 
-    arms = {}
-    for arm in arm_names:
-        mine = [seen[job_id, arm] for job_id in job_by_id]
-        cost = sum(r["cost"] for r in mine)
-        passed = sum(1 for r in mine if r["passed"])
-        if passed == 0:
-            return validated_pairs, None, False
-        arms[arm] = cost / passed
-    return validated_pairs, round(arms["ours"], 4), True
+    # A finished run that lost must read as a loss, not as "measured".
+    result = _eval_result(contract, result_rows)
+    if result["verdict"] == "UNPROVEN":
+        return validated_pairs, None, False, "UNPROVEN"
+    price = result["arms"]["ours"]["cost_per_passed_job"]
+    return validated_pairs, None if price is None else round(price, 4), True, result["verdict"]
 
 
 def eval_receipt(tree):
@@ -282,8 +295,8 @@ def eval_receipt(tree):
     has_tracked_results = results_rel is not None and results_rel in tree.files
 
     if not has_tracked_results:
-        # A suite definition is not a scored run. No validated result receipt is tracked here.
-        require(contract["status"] == "not_run" and contract.get("jobs_completed", 0) == 0
+        # A suite definition is not a scored run. No validated result receipt is tracked here, so none may be claimed.
+        require(contract["status"] == "not_run" and contract.get("jobs_completed", 0) == 0 and "result" not in contract
                 and contract.get("score") is None and contract.get("value") is None, "eval-evidence")
         return {
             "status": "PENDING",
@@ -303,11 +316,11 @@ def eval_receipt(tree):
 
     raw_results = tree.read(results_rel)
     result_rows = [decode(line) for line in raw_results.splitlines() if line.strip()]
-    completed, derived_score, proven = _validate_eval_results(contract, job_rows, result_rows)
+    completed, derived_score, proven, verdict = _validate_eval_results(contract, job_rows, result_rows)
     measured_at = contract.get("measured_at")
     has_measured_at = isinstance(measured_at, str) and bool(re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", measured_at))
     if not proven or not has_measured_at:
-        require(contract.get("status") != "measured"
+        require(contract.get("status") != "measured" and "result" not in contract
                 and contract.get("score") is None and contract.get("value") is None, "eval-evidence")
         return {
             "status": "PENDING",
@@ -325,9 +338,17 @@ def eval_receipt(tree):
             "summary": f"PENDING ({completed}/{target} validated)",
         }
 
+    # The score is worked out from the rows, never typed in, and every number beside it must agree with them.
+    result = contract.get("result") or {}
+    measured_inputs = result.get("inputs_sha256")
+    claimed = {name: result[name] for name in ("verdict", "cheaper_by", "arms") if name in result}
+    require(contract.get("status") == "measured" and contract.get("score") is None and contract.get("value") is None
+            and contract.get("jobs_completed") == completed and claimed == _eval_result(contract, result_rows)
+            and EVAL_SHA256.fullmatch(str(measured_inputs)), "eval-evidence")
     return {
         "status": "MEASURED",
-        "site_status": "measured",
+        # The facts schema wants a number beside "measured". A run that passed nothing has no price, so it is "failed".
+        "site_status": "failed" if derived_score is None else "measured",
         "contract_schema": contract["schema"],
         "contract_status": "measured",
         "jobs_completed": completed,
@@ -337,8 +358,10 @@ def eval_receipt(tree):
         "results_receipt": results_rel,
         "results_sha256": digest(raw_results),
         "measured_at": measured_at,
+        "measured_inputs_sha256": measured_inputs,
         "min_improvement_pct": round(contract["min_improvement"] * 100),
-        "summary": f"MEASURED ({completed}/{target} validated)",
+        "verdict": verdict,
+        "summary": f"MEASURED: {verdict} ({completed}/{target} validated)",
     }
 
 
@@ -606,7 +629,7 @@ def collect(tree):
                      "value": ev["score"] if measured_ok else None,
                      "receipt": ev["results_receipt"] if measured_ok else None,
                      "sha256": ev["results_sha256"] if measured_ok else None,
-                     "measuredInputsSha256": inspection["inputsSha256"] if measured_ok else None,
+                     "measuredInputsSha256": ev["measured_inputs_sha256"] if measured_ok else None,
                      "measuredAt": ev.get("measured_at") if measured_ok else None, "evidence": ref(EVALS, "/status")}],
     }
     outputs = {"AGENTS.md": boot, "README.md": readme, "site-facts.json": encode(facts),

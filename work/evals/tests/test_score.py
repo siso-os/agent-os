@@ -3,6 +3,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -62,9 +63,9 @@ class Score(unittest.TestCase):
 
     def test_the_contract_is_the_one_we_agreed(self):
         self.assertEqual((CONTRACT['jobs'], CONTRACT['min_improvement'], set(CONTRACT['arms'])), (40, 0.20, {'ours', 'stock'}))
-        self.assertEqual(CONTRACT['status'], 'not_run')
-        self.assertEqual(CONTRACT['suite_id'], 'siso.eval-suite/2')
-        self.assertEqual(CONTRACT['provenance']['previous_suite_version'], 1)
+        self.assertEqual((CONTRACT['status'], CONTRACT['results_file']), ('measured', 'results.jsonl'))
+        self.assertEqual(CONTRACT['suite_id'], 'siso.eval-suite/3')
+        self.assertEqual(CONTRACT['provenance']['previous_suite_version'], 2)
         self.assertEqual(len(LIVE_JOBS), 40)
         self.assertEqual(score.job_gaps(CONTRACT, LIVE_JOBS), [])
 
@@ -130,8 +131,10 @@ class Score(unittest.TestCase):
         self.assertIn('agent-os-10: test_bundle_sha256 does not match frozen hidden tests', result['gaps'])
 
     def test_cli_from_an_unrelated_directory_with_offline_fixture(self):
-        code, empty = self.run_cli()
+        code, empty = self.run_cli([])
         self.assertEqual((code, empty['verdict'], empty['jobs_completed']), (1, 'UNPROVEN', 0))
+        code, published = self.run_cli()
+        self.assertEqual((code, published['verdict'], published['jobs_completed']), (1, 'DOES_NOT_BEAT_STOCK', 40))
         code, paired = self.run_cli(make_run(jobs=LIVE_JOBS))
         self.assertEqual((code, paired['jobs_completed'], paired['gaps']), (0, 40, []))
 
@@ -223,6 +226,46 @@ class Score(unittest.TestCase):
             self.assertEqual(self.verdict(broken), 'UNPROVEN')
         self.assertEqual(self.verdict(full, JOBS[:39]), 'UNPROVEN')
         self.assertEqual(self.verdict(full, [{**JOBS[0], 'base': 'main'}, *JOBS[1:]]), 'UNPROVEN')
+
+
+class PublishedResult(unittest.TestCase):
+    """The words in contract.json are only what the scorer says about the committed rows."""
+
+    def test_contract_result_is_the_scorers_answer(self):
+        answer = score.judge(CONTRACT, LIVE_JOBS, score.rows(score.HERE / CONTRACT['results_file']))
+        self.assertEqual(CONTRACT['status'], 'measured')
+        self.assertEqual(answer['gaps'], [])
+        for key in ('verdict', 'cheaper_by', 'arms'):
+            self.assertEqual(CONTRACT['result'][key], answer[key])
+        self.assertEqual({(row['model'], row['effort']) for row in score.rows(score.HERE / CONTRACT['results_file'])},
+                         {(CONTRACT['result']['model'], CONTRACT['result']['effort'])})
+
+    def test_the_other_readings_are_worked_out_from_the_rows(self):
+        rows = score.rows(score.HERE / CONTRACT['results_file'])
+        cost = {arm: sum(row['cost'] for row in rows if row['arm'] == arm) for arm in CONTRACT['arms']}
+        again = CONTRACT['result']['reruns'][0]
+        self.assertEqual((again['job'], again['arm']), ('agency-os-04', 'stock'))
+        kept = next(row['cost'] for row in rows if (row['job'], row['arm']) == (again['job'], again['arm']))
+        # Both arms passed all 40, so the price gap is the cost gap.
+        both = round(1 - cost['ours'] / (cost['stock'] + again['cost']), 4)
+        first = round(1 - cost['ours'] / (cost['stock'] + again['cost'] - kept), 4)
+        self.assertEqual([reading['cheaper_by'] for reading in CONTRACT['result']['other_readings']], [both, first])
+        text = (score.HERE / 'README.md').read_text(encoding='utf-8')
+        for gap in (CONTRACT['result']['cheaper_by'], both, first):
+            self.assertIn(f'{-gap:.1%} more', ' '.join(text.split()))
+
+    def test_a_results_file_that_is_not_a_name_is_no_run(self):
+        with tempfile.TemporaryDirectory() as folder, unittest.mock.patch.object(score, 'HERE', Path(folder)), \
+                unittest.mock.patch('builtins.print') as shown:
+            (Path(folder) / 'contract.json').write_text(json.dumps({**CONTRACT, 'results_file': 7}), encoding='utf-8')
+            (Path(folder) / CONTRACT['jobs_file']).write_text(''.join(json.dumps(job) + '\n' for job in LIVE_JOBS), encoding='utf-8')
+            self.assertEqual(score.main([]), 1)
+        answer = json.loads(shown.call_args.args[0])
+        self.assertEqual((answer['verdict'], answer['status']), ('UNPROVEN', 'not_run'))
+
+    def test_published_rows_hold_only_public_fields(self):
+        for row in score.rows(score.HERE / CONTRACT['results_file']):
+            self.assertEqual(set(row), score.ROW_KEYS)
 
 
 if __name__ == '__main__':

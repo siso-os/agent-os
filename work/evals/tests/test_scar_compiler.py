@@ -28,25 +28,25 @@ class FrozenEvalSuiteTest(unittest.TestCase):
             report["domain_counts"],
             {"bedrock": 10, "agency-os": 10, "agent-os": 10, "great-library": 10},
         )
-        self.assertEqual(report["eval_status"], "not_run")
-        self.assertEqual(report["measured_runs"], 0)
-        self.assertEqual(report["suite_id"], "siso.eval-suite/2")
-        self.assertEqual(len(report["unique_bases"]), 4)
+        self.assertEqual(report["eval_status"], "measured")
+        self.assertEqual(report["measured_runs"], 80)
+        self.assertEqual(report["suite_id"], "siso.eval-suite/3")
+        self.assertEqual(len(report["unique_bases"]), 5)
         self.assertFalse(
             any(b["repo"] == "siso-os/agency-os" for b in report["unique_bases"]),
             "unreachable 404 siso-os/agency-os base must not remain in frozen jobs",
         )
 
         contract = json.loads(contract_path.read_text(encoding="utf-8"))
-        self.assertEqual(contract["provenance"]["previous_suite_version"], 1)
+        self.assertEqual(contract["provenance"]["previous_suite_version"], 2)
         self.assertEqual(
-            contract["provenance"]["replaced_unreachable_base"]["to_repo"],
+            contract["provenance"]["version_1"]["replaced_unreachable_base"]["to_repo"],
             "siso-os/bedrock",
         )
         jobs = score.rows(jobs_path)
         self.assertEqual(score.job_gaps(contract, jobs), [])
 
-        # Honest unrun verdict: ZERO fabricated benchmark scores
+        # No rows, no verdict
         unrun = score.judge(contract, jobs, [])
         self.assertEqual(unrun["verdict"], "UNPROVEN")
         self.assertEqual(unrun["status"], "not_run")
@@ -73,8 +73,8 @@ class FrozenEvalSuiteTest(unittest.TestCase):
             base_fetcher=ok_fetcher,
         )
         self.assertTrue(ok_report["ok"], ok_report)
-        self.assertEqual(len(seen), 4)
-        self.assertEqual(len(ok_report["bases_checked"]), 4)
+        self.assertEqual(len(seen), 5)
+        self.assertEqual(len(ok_report["bases_checked"]), 5)
         self.assertTrue(all(row["ok"] and row["status"] == 200 for row in ok_report["bases_checked"]))
 
         def missing_fetcher(repo: str, base: str):
@@ -114,8 +114,8 @@ class FrozenEvalSuiteTest(unittest.TestCase):
                 self.assertEqual(data["export_format"], fmt)
                 self.assertEqual(data["format_license"], expected_license)
                 self.assertEqual(data["dataset_license"], "MIT")
-                self.assertEqual(data["eval_status"], "not_run")
-                self.assertEqual(data["measured_runs"], 0)
+                self.assertEqual(data["eval_status"], "measured")
+                self.assertEqual(data["measured_runs"], 80)
                 self.assertEqual(data[count_key], 40)
                 self.assertEqual(len(data[items_key]), 40)
 
@@ -147,6 +147,16 @@ class ScarCompilerPlantedBugTest(unittest.TestCase):
         res = self._verify_mutated(jobs)
         self.assertFalse(res["ok"])
         self.assertIn("evals/fixture-sha-mismatch", [f["rule"] for f in res["findings"]])
+
+    def test_missing_results_file_is_a_finding_and_not_a_crash(self):
+        contract = json.loads((EVALS_DIR / "contract.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            contract_path = Path(tmp) / "contract.json"
+            contract_path.write_text(json.dumps({**contract, "results_file": "gone.jsonl"}), encoding="utf-8")
+            report = scar_compiler.verify_jobs(EVALS_DIR / "jobs.jsonl", contract_path=contract_path)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["measured_runs"], 0)
+        self.assertEqual([f["rule"] for f in report["findings"]], ["evals/missing-results"])
 
     def test_wrong_count_and_skewed_domain_balance_fail_closed(self):
         jobs = self._live_jobs()[:-1]

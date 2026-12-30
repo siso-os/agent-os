@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 DEFAULT = Path(__file__).with_name("tasks_40.jsonl")
-BANK_SHA256 = "20d69fb11e019daec7df59a02c39dfd71b1ecabef6a83c365d09f165f8217c17"
+BANK_SHA256 = "371020d32441b2076ed7b22bb9483773fcc110343fdb6fabe2a74135b0e2e8c9"
 FIELDS = {"id", "fixture_sha256", "category", "input", "expected", "regression"}
 
 

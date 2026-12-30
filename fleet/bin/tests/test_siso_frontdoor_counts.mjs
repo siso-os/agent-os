@@ -248,7 +248,7 @@ test('explicit Bedrock version in ECOSYSTEM.json takes precedence and missing ma
   assert.match(res.errors[0], /missing delimited count block/);
 });
 
-test('real repository passes wrapper --check with honest UNPROVEN 0/40 eval state', () => {
+test('real repository passes wrapper --check and says that the finished run lost', () => {
   const run = spawnSync(WRAPPER, ['--check', '--root', REPO_ROOT, '--json'], { encoding: 'utf8' });
   assert.equal(run.status, 0, `real repo check failed:\n${run.stderr}\n${run.stdout}`);
   const parsed = JSON.parse(run.stdout);
@@ -256,8 +256,23 @@ test('real repository passes wrapper --check with honest UNPROVEN 0/40 eval stat
   assert.equal(parsed.counts.hooks, 26);
   assert.equal(parsed.counts.rustCrates, 4);
   assert.equal(parsed.counts.evalTasks, 40);
-  assert.equal(parsed.counts.evalCompleted, 0);
-  assert.equal(parsed.counts.evalStatus, 'UNPROVEN');
+  assert.equal(parsed.counts.evalCompleted, 40);
+  assert.equal(parsed.counts.evalStatus, 'DOES_NOT_BEAT_STOCK');
+  assert.match(readFileSync(join(REPO_ROOT, 'README.md'), 'utf8'), /\(`DOES_NOT_BEAT_STOCK`: 40\/40 live runs\)/);
   assert.match(parsed.counts.bedrockVersion, /^v\d+\.\d+\.\d+$/);
   assert.ok(parsed.linksChecked >= 15, `expected >= 15 checked relative links, got ${parsed.linksChecked}`);
+});
+
+test('a finished eval run says who won, so a loss never reads as neutral', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'frontdoor-verdict-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const evalDir = join(dir, 'work', 'evals');
+  writeFile(join(evalDir, 'jobs.jsonl'), '{"id":"job-01"}\n');
+  const status = (completed, result) => {
+    writeFile(join(evalDir, 'contract.json'), JSON.stringify({ status: 'measured', jobs_completed: completed, result }));
+    return collectFrontdoorCounts(dir).evalStatus;
+  };
+  assert.equal(status(1, { verdict: 'DOES_NOT_BEAT_STOCK' }), 'DOES_NOT_BEAT_STOCK');
+  assert.equal(status(1, { verdict: 'BEATS_STOCK' }), 'BEATS_STOCK');
+  assert.equal(status(0, { verdict: 'BEATS_STOCK' }), 'UNPROVEN');
 });

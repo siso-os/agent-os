@@ -42,10 +42,11 @@ def plan(args):
     require(args.model.strip() and args.effort.strip(), "model and effort must be nonempty")
     requests = {}
     probes = []
-    for job in jobs:
+    for n, job in enumerate(jobs):
         common = {"job": job["id"], "repo": job["repo"], "base_sha": job["base"], "task": job["task"],
                   "model": args.model, "effort": args.effort, "suite_id": contract["suite_id"]}
-        for arm in ARMS:
+        # The provider caches the shared prompt, so the arm that runs second pays less for it. Take turns.
+        for arm in ARMS if n % 2 == 0 else ARMS[::-1]:
             request = {**common, "arm": arm}
             requests[job["id"], arm] = request
             # Only exercise the output schema in memory. Never persist or score these probes.
@@ -115,7 +116,7 @@ def append(stream, row):
 
 def batch(args, contract, jobs, requests, attempts, completed):
     pending = [key for key in requests if key not in completed]
-    selected = list(dict.fromkeys(job for job, arm in pending))[:args.max_jobs]
+    selected = [job for job in dict.fromkeys(job for job, arm in pending) if not args.only or job in args.only][:args.max_jobs]
     keys = [key for key in pending if key[0] in selected]
     limit = Decimal(str(args.max_cost)) if args.max_cost is not None else None
     spent = sum((Decimal(str(a["cost"])) for a in attempts.values()), Decimal(0))
@@ -246,6 +247,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", "--dry-run", action="store_true")
     parser.add_argument("--max-jobs", type=int, default=1, help="unfinished paired jobs per invocation (default 1)")
+    parser.add_argument("--only", type=lambda text: text.split(","), help="run only these job IDs, separated by commas")
     parser.add_argument("--max-cost", type=float, help="cumulative cost ceiling including journaled attempts")
     parser.add_argument("--jobs", type=Path, default=HERE / "jobs.jsonl")
     parser.add_argument("--tasks", type=Path, default=task_bank.DEFAULT, help="frozen public case bank")
@@ -262,6 +264,8 @@ def main(argv=None):
         require(1 <= args.max_jobs <= 40, "--max-jobs must be between 1 and 40")
         if args.max_cost is not None:
             valid_limit(args.max_cost)
+        known = {job["id"] for job in score.rows(args.jobs)}
+        require(not args.only or set(args.only) <= known, "--only names an unknown job")
         if args.plan and not args.resume:
             args.model = args.model if args.model is not None else "plan-only"
             args.effort = args.effort if args.effort is not None else "plan-only"

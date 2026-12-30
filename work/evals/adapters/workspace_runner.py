@@ -349,12 +349,14 @@ def _git_env() -> dict[str, str]:
     }
 
 
-def _run_git(args: list[str], *, cwd: Path | None = None, input_bytes: bytes | None = None) -> subprocess.CompletedProcess[bytes]:
+def _run_git(
+    args: list[str], *, cwd: Path | None = None, input_bytes: bytes | None = None, extra_env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess[bytes]:
     return subprocess.run(
         ["git", *args],
         cwd=str(cwd) if cwd is not None else None,
         input=input_bytes,
-        env=_git_env(),
+        env=_git_env() | (extra_env or {}),
         capture_output=True,
     )
 

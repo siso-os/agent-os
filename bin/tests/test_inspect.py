@@ -11,6 +11,8 @@ BIN = Path(__file__).resolve().parents[1]
 ROOT = BIN.parent
 sys.path.insert(0, str(BIN))
 import inspect_ecosystem as reader
+sys.path.insert(0, str(BIN.parent))
+from work.evals import score
 
 
 class Contract(unittest.TestCase):
@@ -70,12 +72,16 @@ class Contract(unittest.TestCase):
         self.assertNotIn("skills_signed_count", info["counts"], "only verify.py can say that a signature is good")
         self.assertEqual(info["counts"]["skills_unsigned_count"], 0)
         receipt = info["receipts"]["evals"]
-        self.assertEqual(receipt, {"status": "not_run", "jobs_completed": 0, "jobs_target": 40, "score": None})
-        self.assertEqual(facts["results"][0]["status"], "pending")
-        self.assertIsNone(facts["results"][0]["value"])
+        self.assertEqual(receipt, {"status": "measured", "jobs_completed": 40, "jobs_target": 40, "score": 0.0986})
+        shown, contract = facts["results"][0], json.loads((ROOT / reader.EVALS).read_bytes())
+        self.assertEqual((shown["status"], shown["value"], shown["receipt"]),
+                         ("measured", 0.0986, "work/evals/" + contract["results_file"]))
+        # The run measured an older tree, so the facts must not say that it measured this one.
+        self.assertEqual(shown["measuredInputsSha256"], contract["result"]["inputs_sha256"])
+        self.assertNotEqual(shown["measuredInputsSha256"], facts["inputsSha256"])
         for status in ("not_run", "measured"):
             with self.assertRaisesRegex(reader.InspectionError, "eval-evidence"):
-                reader.validate({**info, "receipts": {"evals": {**receipt, "status": status, "score": 0}}})
+                reader.validate({**info, "receipts": {"evals": {**receipt, "jobs_completed": 0, "status": status, "score": 0}}})
 
     def test_duplicate_json_fields_are_invalid(self):
         with self.assertRaisesRegex(reader.InspectionError, "duplicate-key"):
@@ -327,6 +333,13 @@ class GitInventory(unittest.TestCase):
         self.assertIn("eval-evidence", run.stderr)
         self.assertEqual(run.stdout, "")
 
+    def test_a_loss_cannot_be_published_as_a_win(self):
+        contract = self.source.json(reader.EVALS)
+        self.mutate(reader.EVALS, reader.encode({**contract, "result": {**contract["result"], "verdict": "BEATS_STOCK"}}))
+        run = self.run_emitter("--stdout")
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("eval-evidence", run.stderr)
+
     def test_incomplete_79_row_results_cannot_claim_measured_or_score(self):
         contract = self.source.json(reader.EVALS)
         jobs = [reader.decode(line) for line in self.source.read("work/evals/" + contract["jobs_file"]).splitlines() if line.strip()]
@@ -349,11 +362,87 @@ class GitInventory(unittest.TestCase):
                         "checkout_sha256": checkout,
                     }
                 )
-        completed, score_val, proven = reader._validate_eval_results(contract, jobs, rows[:-1])
-        self.assertEqual((completed, score_val, proven), (39, None, False))
+        self.assertEqual(reader._validate_eval_results(contract, jobs, rows[:-1]), (39, None, False, "UNPROVEN"))
+        self.assertEqual(reader._validate_eval_results(contract, jobs, rows), (40, 7.0, True, "BEATS_STOCK"))
 
-        completed_full, score_full, proven_full = reader._validate_eval_results(contract, jobs, rows)
-        self.assertEqual((completed_full, score_full, proven_full), (40, 7.0, True))
+        # A finished run that lost is still measured, and must say that it lost. The scorer must agree every time.
+        def planted(cost, failed=0):
+            return [{**r, "cost": cost, "passed": at >= failed * 2} if r["arm"] == "ours" else r
+                    for at, r in enumerate(rows)]
+        for name, run, verdict in (("dearer", planted(12.0), "DOES_NOT_BEAT_STOCK"),
+                                   ("only 19% cheaper", planted(8.1), "DOES_NOT_BEAT_STOCK"),
+                                   ("cheaper with one job fewer", planted(5.0, 1), "DOES_NOT_BEAT_STOCK"),
+                                   ("20% cheaper", planted(8.0), "BEATS_STOCK")):
+            with self.subTest(name):
+                self.assertEqual(reader._validate_eval_results(contract, jobs, run)[2:], (True, verdict))
+                self.assertEqual(score.judge(contract, jobs, run)["verdict"], verdict)
+
+
+class EvalReceipt(unittest.TestCase):
+    """The published result against its rows. Reads three files, so it needs no copy of the repository."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.files = {"work/evals/" + name: (ROOT / "work/evals" / name).read_bytes()
+                     for name in ("contract.json", "jobs.jsonl", "results.jsonl")}
+        cls.contract = json.loads(cls.files[reader.EVALS])
+        cls.rows = [json.loads(line) for line in cls.files["work/evals/results.jsonl"].splitlines()]
+
+    def receipt(self, contract, rows=None):
+        files = {**self.files, reader.EVALS: reader.encode(contract)}
+        if rows is not None:
+            files["work/evals/results.jsonl"] = b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+        return reader.eval_receipt(Mock(files=files, read=files.__getitem__, json=lambda path: reader.decode(files[path])))
+
+    def test_every_published_number_must_match_the_rows(self):
+        contract = self.contract
+        result, ours = contract["result"], contract["result"]["arms"]["ours"]
+        self.assertEqual(self.receipt(contract)["verdict"], "DOES_NOT_BEAT_STOCK")
+        for name, wrong in (
+            ("jobs_completed", {**contract, "jobs_completed": 39}),
+            ("cheaper_by", {**contract, "result": {**result, "cheaper_by": -0.2}}),
+            ("arm cost", {**contract, "result": {**result, "arms": {**result["arms"], "ours": {**ours, "cost": 3.0}}}}),
+            ("arm passed", {**contract, "result": {**result, "arms": {**result["arms"], "ours": {**ours, "passed": 39}}}}),
+            ("no arms", {**contract, "result": {k: v for k, v in result.items() if k != "arms"}}),
+        ):
+            with self.subTest(name), self.assertRaisesRegex(reader.InspectionError, "eval-evidence"):
+                self.receipt(wrong)
+
+    def test_a_result_without_a_full_run_is_refused(self):
+        contract = self.contract
+        rows = self.rows
+        win = {"verdict": "BEATS_STOCK"}
+        unrun = {**{k: v for k, v in contract.items() if k not in ("result", "results_file")}, "status": "not_run", "jobs_completed": 0}
+        partial = {**{k: v for k, v in contract.items() if k != "result"}, "status": "incomplete"}
+        for name, base, run in (("no results file", unrun, None),
+                                ("a results file that is not there", {**unrun, "results_file": "gone.jsonl"}, None),
+                                ("an empty results file", partial, []),
+                                ("79 rows", partial, rows[:-1])):
+            with self.subTest(name):
+                self.assertEqual(self.receipt(base, run)["status"], "PENDING")
+                with self.assertRaisesRegex(reader.InspectionError, "eval-evidence"):
+                    self.receipt({**base, "result": win}, run)
+
+    def test_an_arm_that_passed_nothing_has_no_price(self):
+        contract = self.contract
+        rows = self.rows
+        jobs = [json.loads(line) for line in self.files["work/evals/jobs.jsonl"].splitlines()]
+
+        def failing(*arms):
+            return [{**row, "passed": row["arm"] not in arms} for row in rows]
+        for arms, verdict in ((("ours",), "DOES_NOT_BEAT_STOCK"), (("ours", "stock"), "DOES_NOT_BEAT_STOCK"),
+                              (("stock",), "UNPROVEN")):
+            with self.subTest(arms):
+                run = failing(*arms)
+                self.assertEqual(score.judge(contract, jobs, run)["verdict"], verdict)
+                self.assertEqual(reader._validate_eval_results(contract, jobs, run),
+                                 (40, None, verdict != "UNPROVEN", verdict))
+        lost = failing("ours")
+        answer = score.judge(contract, jobs, lost)
+        result = {k: v for k, v in contract["result"].items() if k != "cheaper_by"}
+        receipt = self.receipt({**contract, "result": {**result, "arms": answer["arms"]}}, lost)
+        # The facts schema wants a number beside "measured", and there is none.
+        self.assertEqual((receipt["contract_status"], receipt["site_status"], receipt["score"]), ("measured", "failed", None))
 
 
 class Gateway(unittest.TestCase):

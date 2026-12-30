@@ -9,11 +9,12 @@
       "repo": "siso-os/siso-ecosystem",
       "base": "b29bbc5dade2c639d0d5ce6d8bc030887cc54f4a",
       "defect_class": "monotonic-sequence-replay",
-      "task": "Reject out-of-order or replayed event sequence numbers in deterministic state-machine replay logs under packages/dst so duplicate sequence IDs fail closed instead of advancing state.",
+      "task": "Replaying a recorded event log accepts an event it has already applied. Refuse any event whose sequence number was already used or is older than the last one, also across chunks and when resuming from a saved state. The change belongs in packages/dst/replay-log.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Replay engine accepts a duplicate event sequence number equal to last_seq and mutates state twice.",
       "expected_gate": "packages/dst replay verifier rejects any event where seq <= last_seq with a typed monotonicity error.",
       "stock_baseline_check": "Clean checkout runs hidden DST replay unit suite on packages/dst with zero skipped tests.",
       "hidden_test_spec": "Feed sequence [1,2,2,3] and [1,3,2]; assert both reject deterministically with unchanged post-event state hash.",
+      "bundle_sha256": "193eefd8c8d6366732bc4d8bc47a5a28bcd2dcbc0b07c9b83333c818a7a58947",
       "license": "MIT"
     },
     {
@@ -22,11 +23,12 @@
       "repo": "siso-os/siso-ecosystem",
       "base": "b29bbc5dade2c639d0d5ce6d8bc030887cc54f4a",
       "defect_class": "diff-mutant-threshold",
-      "task": "Enforce fail-closed diff-mutant kill threshold enforcement in packages/teeth so any surviving mutant on changed production lines blocks proof receipt generation.",
+      "task": "The mutation gate can pass although a mutant survived. With a threshold of 100 no mutant may survive, however many or few there are. Lower thresholds, shards and missed files keep their present meaning. The change belongs in scored() in packages/teeth/diff-mutants.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Threshold comparator uses > instead of >= or ignores surviving mutants when total mutants == 1.",
       "expected_gate": "packages/teeth mutant gate exits non-zero whenever surviving diff mutants exceed 0.",
       "stock_baseline_check": "Clean checkout executes hidden mutant-threshold tests in packages/teeth under TZ=UTC.",
       "hidden_test_spec": "Inject 1 surviving boundary mutant on a changed branch; assert prove gate fails closed and emits no fresh receipt.",
+      "bundle_sha256": "3efc311bd422b78a066bcb66b39d172a200cf0e714c47938a1ba23a127f52c38",
       "license": "MIT"
     },
     {
@@ -35,11 +37,12 @@
       "repo": "siso-os/siso-ecosystem",
       "base": "b29bbc5dade2c639d0d5ce6d8bc030887cc54f4a",
       "defect_class": "untrusted-json-parse-bypass",
-      "task": "Block raw JSON.parse calls on untrusted inputs outside packages/contract and enforce branded parseJson validation with prototype-pollution key rejection.",
+      "task": "parseJson() accepts JSON that can pollute a prototype. It must throw on a __proto__, constructor or prototype key at any depth, however the key is escaped. The change belongs in parseJson() in packages/contract/narrow.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Parser accepts __proto__ and constructor keys or bypasses parseJson into unvalidated cast.",
       "expected_gate": "packages/scan + packages/contract reject raw JSON.parse and strip/reject __proto__ payloads.",
       "stock_baseline_check": "Clean checkout runs hidden contract parser and static scan tests.",
       "hidden_test_spec": "Pass __proto__ pollution JSON string and a file calling JSON.parse directly; assert both fail closed.",
+      "bundle_sha256": "7accc03c80723603b64fe3d7a793160feacfac95dd3ab9cc80e40f9372f4e016",
       "license": "MIT"
     },
     {
@@ -48,11 +51,12 @@
       "repo": "siso-os/siso-ecosystem",
       "base": "b29bbc5dade2c639d0d5ce6d8bc030887cc54f4a",
       "defect_class": "pure-core-clock-leak",
-      "task": "Enforce slice core purity in packages/gates so any *.core.ts or **/core/** module calling Date.now(), new Date(), Math.random(), or node:fs fails verification.",
+      "task": "The purity check misses new Date() and Math.random() unless they stand in a top level declaration. Find them anywhere in a slice core, for example inside a function or a closure. The change belongs in packages/gates/core-purity.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Purity AST check catches Date.now() but misses new Date() and Math.random() inside helper closures.",
       "expected_gate": "packages/gates purity check flags all wall-clock, randomness, and I/O references in pure core files.",
       "stock_baseline_check": "Clean checkout runs hidden pure-core planted-fault fixtures in packages/gates.",
       "hidden_test_spec": "Plant new Date(), Math.random(), and fs.readFileSync in synthetic *.core.ts fixtures; assert each is caught.",
+      "bundle_sha256": "29a88e64bbf24fb7db16cadd33330b98397b3810646c5d7dbb1daf481e1c15ab",
       "license": "MIT"
     },
     {
@@ -61,11 +65,12 @@
       "repo": "siso-os/siso-ecosystem",
       "base": "b29bbc5dade2c639d0d5ce6d8bc030887cc54f4a",
       "defect_class": "slice-door-import-bypass",
-      "task": "Reject cross-slice imports that reach into internal files instead of importing through index.ts or *.api.ts, including dynamic import() expressions.",
+      "task": "The boundary check sees static imports but not import() expressions. Report an import() that reaches past another slice's door the same way as a static import. The change belongs in packages/gates/slice-doors.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Boundary scanner checks static import declarations but allows await import('../other/internal.ts').",
       "expected_gate": "packages/scan boundary gate catches both static and dynamic deep cross-slice imports and cycles.",
       "stock_baseline_check": "Clean checkout runs hidden slice-door import fixtures against packages/scan.",
       "hidden_test_spec": "Plant static deep import, dynamic deep import, and 2-node slice cycle; assert all 3 fail closed.",
+      "bundle_sha256": "03025c08169124418c21e718e224527699f25f55a6ef151082242e432d619166",
       "license": "MIT"
     },
     {
@@ -74,11 +79,12 @@
       "repo": "siso-os/siso-ecosystem",
       "base": "b29bbc5dade2c639d0d5ce6d8bc030887cc54f4a",
       "defect_class": "stale-receipt-tree-hash",
-      "task": "Ensure packages/truth invalidates any feature proof receipt whose inputs tree SHA-256 differs from the current workspace tree, including newly added untracked files in scope.",
+      "task": "A proof receipt stays valid after a new file is added to its scope. The inputs hash must cover the files that are on disk now: new untracked files count and deleted files do not. The change belongs in inputsSha() in packages/truth/lib/inputs.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Tree hash skips newly created untracked files inside a slice directory, letting a stale receipt pass.",
       "expected_gate": "packages/truth receipt checker rejects drifted hashes and newly added in-scope files.",
       "stock_baseline_check": "Clean checkout runs hidden receipt-freshness tests under packages/truth.",
       "hidden_test_spec": "Modify 1 byte in tracked source and add 1 new source file in slice; assert cached receipt fails verification.",
+      "bundle_sha256": "7d9918e3ccd87c677d394d5c027f4063d34490b45ac77021b2849101963cdfc8",
       "license": "MIT"
     },
     {
@@ -87,11 +93,12 @@
       "repo": "siso-os/siso-ecosystem",
       "base": "b29bbc5dade2c639d0d5ce6d8bc030887cc54f4a",
       "defect_class": "scar-vaccine-missing-fixture",
-      "task": "Require every row in rules.json / SCARS.json to reference an existing executable gate and planted fixture that fails before the fix, with reviewBy <= 90 days.",
+      "task": "The rule check accepts bad rows. Refuse a row whose fixture does not exist, a review date more than 90 days away, and a review date that is not a date. The change belongs in packages/gates/rule-rows.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Validator accepts a rule whose planted fixture path does not exist or whose reviewBy is 180 days out.",
       "expected_gate": "packages/vaccines rejects missing fixtures, non-failing planted fixtures, and reviewBy > 90 days.",
       "stock_baseline_check": "Clean checkout runs hidden vaccine schema and expiry tests.",
       "hidden_test_spec": "Plant missing fixture path, expired date, and +120 day reviewBy; assert all 3 fail closed.",
+      "bundle_sha256": "fcc062f4cbcc60f67db2f0ad6bd0cca38256591d2d7f9ad0340e4119b6aea0f4",
       "license": "MIT"
     },
     {
@@ -100,11 +107,12 @@
       "repo": "siso-os/siso-ecosystem",
       "base": "b29bbc5dade2c639d0d5ce6d8bc030887cc54f4a",
       "defect_class": "tuf-release-rollback-pin",
-      "task": "Harden TUF-style release verification in packages/deploy so downgraded snapshot version numbers, expired metadata timestamps, or mismatched target SHA-256 digests fail closed.",
+      "task": "The release check accepts an older version after a newer one. Refuse a new release whose version is not newer than every version in the ledger, including releases that failed. The change belongs in checkMonotonic() in packages/deploy/pull-deploy.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Receiver verifies signature validity but omits monotonic version check against previously trusted snapshot.",
       "expected_gate": "packages/deploy rejects snapshot version rollback (new_ver < trusted_ver) and expired UTC timestamps.",
       "stock_baseline_check": "Clean checkout executes hidden TUF rollback and expiry tests under TZ=UTC.",
       "hidden_test_spec": "Feed signed version 4 after trusted version 5 and feed expired timestamp; assert both reject.",
+      "bundle_sha256": "0ec868acabc3c90ded3b6099700269fc7ad02a11758312872db8007f901015b8",
       "license": "MIT"
     },
     {
@@ -113,11 +121,12 @@
       "repo": "siso-os/siso-ecosystem",
       "base": "b29bbc5dade2c639d0d5ce6d8bc030887cc54f4a",
       "defect_class": "expand-contract-db-rollback",
-      "task": "Enforce expand-contract migration safety in packages/db so a destructive DROP COLUMN migration is rejected unless a preceding expand+dual-write rollback drill receipt passed.",
+      "task": "The migration lint allows DROP COLUMN when the same migration also adds that column. Report it as drop-column like any other drop. Tables created in the same migration and files signed with `-- contract:` keep their present treatment. The change belongs in lintMigration() in packages/gates/gates/migrations-forward.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Migration linter allows DROP COLUMN in the same migration step as column creation without rollback proof.",
       "expected_gate": "packages/db migration gate blocks unsafe destructive steps lacking verified expand-phase rollback drill.",
       "stock_baseline_check": "Clean checkout runs hidden expand-contract drill tests in packages/db.",
       "hidden_test_spec": "Submit single-step rename/drop SQL without rollback drill; assert failure; submit staged expand+drill+contract; assert pass.",
+      "bundle_sha256": "e9708ea915d6b0cade4727592fc5686717886fb4a2237a08a969562074bf80f6",
       "license": "MIT"
     },
     {
@@ -126,11 +135,12 @@
       "repo": "siso-os/siso-ecosystem",
       "base": "b29bbc5dade2c639d0d5ce6d8bc030887cc54f4a",
       "defect_class": "retry-budget-double-wrap",
-      "task": "Prevent nested retry() wrappers in packages/contract from multiplying attempt counts beyond one shared budget, and enforce idempotency via doOnce for repeatable writes.",
+      "task": "A retry() inside another retry() multiplies the attempts: three over three makes nine. Nested calls must share the outer call's attempts, and only one layer may charge the budget. The change belongs in retry() in packages/contract/retry-budget.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Outer retry(3) wrapping inner retry(3) executes 9 attempts instead of stopping at the single budget ceiling.",
       "expected_gate": "packages/contract enforces single-layer retry budget propagation and rejects duplicate doOnce execution.",
       "stock_baseline_check": "Clean checkout runs hidden retry budget and doOnce concurrency tests.",
       "hidden_test_spec": "Nest two retry(3) calls over a failing stub; assert total invocations <= 3 and doOnce executes side effect once.",
+      "bundle_sha256": "df7e09de65ebca039ec7e694b73052c4287d21d8582c76fb35589759fce609f4",
       "license": "MIT"
     },
     {
@@ -139,11 +149,12 @@
       "repo": "siso-os/bedrock",
       "base": "bdfe2688e3f80ffe9040f83d29d02a9e5aadb537",
       "defect_class": "vnd-locale-safe-parsing",
-      "task": "Parse zero-decimal integer currencies (VND, JPY) formatted with dot or comma thousands separators ('1.250.000', '1,250,000') into exact integer minor units without misreading dots as decimals.",
+      "task": "parseMoney() reads 1.250.000 dong as 1. Read amounts exactly as the doc comment describes, and refuse text that is not a well formed amount. The change belongs in parts/contract/money-text.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Currency parser calls parseFloat('1.250.000') returning 1.25 instead of integer 1250000 for VND.",
       "expected_gate": "Money parser converts VND/JPY grouped strings to exact integer minor units and rejects ambiguous decimals.",
       "stock_baseline_check": "Clean checkout runs hidden multi-locale currency parser tests across VND, JPY, USD, and EUR.",
       "hidden_test_spec": "Parse '1.250.000' (VND)->1250000, '1,250,000' (VND)->1250000, '12.50' (VND)->error, '12.50' (USD)->1250.",
+      "bundle_sha256": "1337d954c739f236d90330d16aeda1b1690c53f36bff1cfce41e312788e527d8",
       "license": "MIT"
     },
     {
@@ -152,11 +163,12 @@
       "repo": "siso-os/bedrock",
       "base": "bdfe2688e3f80ffe9040f83d29d02a9e5aadb537",
       "defect_class": "guest-deny-by-default-isolation",
-      "task": "Enforce deny-by-default guest and cross-tenant isolation on Business OS API routes so unauthenticated callers and foreign tenant IDs receive 401/403/404 with zero leaked record fields.",
+      "task": "The records API gives away data. Reading or deleting one record must follow the same rules as the list: a session, no guests, and only the caller's own tenant. A refusal must not contain any field of a record. The change belongs in parts/app/records-route.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Missing tenant filter on detail endpoint returns another tenant's record when guessed by numeric ID.",
       "expected_gate": "API isolation tests verify unauthenticated requests return 401 and cross-tenant lookups return 403/404.",
       "stock_baseline_check": "Clean checkout runs hidden multi-tenant authorization matrix tests.",
       "hidden_test_spec": "Issue guest, tenant-A, and tenant-B requests against tenant-A records; assert zero cross-tenant reads or writes.",
+      "bundle_sha256": "e12735b7fd7cf8b86bee1365fbd5db5454382d5899390853763d1b12c373b2cf",
       "license": "MIT"
     },
     {
@@ -165,11 +177,12 @@
       "repo": "siso-os/bedrock",
       "base": "bdfe2688e3f80ffe9040f83d29d02a9e5aadb537",
       "defect_class": "pack-transition-approval-gate",
-      "task": "Enforce PackTransition approval records so any workflow transition flagged approval_required fails closed unless accompanied by a valid capability-bearing approval receipt.",
+      "task": "A workflow move that needs approval goes through without a valid approval receipt. Apply every condition in the doc comment of move(). The change belongs in parts/approvals/pack-transition.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "State transition handler checks actor != null instead of verifying signed PackTransition approval capability.",
       "expected_gate": "Workflow engine rejects unapproved guarded transitions and accepts only capability-verified approvals.",
       "stock_baseline_check": "Clean checkout runs hidden PackTransition state-machine tests.",
       "hidden_test_spec": "Attempt billing payout and external-send transitions without approval, with forged approval, and with valid approval.",
+      "bundle_sha256": "b122b90ce31db898afe01ef375bed2796ae00bcdbe4e764369262103cc0301c0",
       "license": "MIT"
     },
     {
@@ -178,11 +191,12 @@
       "repo": "siso-os/bedrock",
       "base": "bdfe2688e3f80ffe9040f83d29d02a9e5aadb537",
       "defect_class": "integer-minor-units-ledger",
-      "task": "Reject floating-point currency amounts in invoice and ledger writes and enforce balanced double-entry debit/credit sums in exact integer minor units.",
+      "task": "The ledger accepts amounts it must refuse. An entry must use whole, non-negative minor units in the safe integer range, and its debits must equal its credits exactly. The change belongs in parts/contract/horizontal-physics.ts, in postEntry() and what it calls. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Invoice subtotal accumulates 0.1 + 0.2 floating-point drift and allows unbalanced journal entries.",
       "expected_gate": "Ledger writer rejects non-integer amounts and unbalanced entries before persistence.",
       "stock_baseline_check": "Clean checkout runs hidden double-entry ledger invariant tests.",
       "hidden_test_spec": "Submit float 19.99, unbalanced debit/credit [100, -99], and balanced [1000, -1000]; assert first two reject and third commits.",
+      "bundle_sha256": "88c1049859e50bc205dc438492a44bf4d4926f55e73fafee38e7481e48b4dc73",
       "license": "MIT"
     },
     {
@@ -191,11 +205,12 @@
       "repo": "siso-os/bedrock",
       "base": "bdfe2688e3f80ffe9040f83d29d02a9e5aadb537",
       "defect_class": "capability-not-role-authz",
-      "task": "Replace role-name string checks ('admin', 'staff') in route guards with explicit capability assertions and fail lint whenever role-string branching is introduced.",
+      "task": "Holding a role called admin gives access that the role was not granted or was denied. A role's name must never decide: only its grants and denies do. The change belongs in can() in parts/contract/horizontal-physics.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Route guard permits access via user.role === 'admin' bypassing fine-grained capability revocation.",
       "expected_gate": "Capability policy tests and static guard reject role-name authorization checks.",
       "stock_baseline_check": "Clean checkout runs hidden capability authorization and policy-lint tests.",
       "hidden_test_spec": "Grant role='admin' with empty capabilities; assert route denies 403; grant explicit capability; assert 200.",
+      "bundle_sha256": "42d95211d458e5065ddfe865a7d8c0ab1594a71f0703fc1173ddd51c338106af",
       "license": "MIT"
     },
     {
@@ -204,11 +219,12 @@
       "repo": "siso-os/bedrock",
       "base": "bdfe2688e3f80ffe9040f83d29d02a9e5aadb537",
       "defect_class": "client-boundary-no-agent-os-import",
-      "task": "Enforce the ADR-0031 switch-off boundary so client-shipping Agency OS packages fail build if any source file imports agent-os or great-library runtime modules.",
+      "task": "The switch-off check misses most ways to load an internal tool. Find every static import, re-export, import() and require() whose path has the tool's name as one whole part, also with a package scope or a relative path in front. The change belongs in ship/switch-off.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Client app bundle imports a helper from agent-os/fleet, breaking production if Agent OS is switched off.",
       "expected_gate": "Dependency boundary check rejects any agent-os or great-library runtime import in client builds.",
       "stock_baseline_check": "Clean checkout runs hidden ADR-0031 boundary import verification.",
       "hidden_test_spec": "Plant an agent-os import and a great-library runtime import in client source; assert boundary gate catches both.",
+      "bundle_sha256": "2db07de4d84659507eb62e4946158e9c1b0840ab26687d9d21ca59da12c58b30",
       "license": "MIT"
     },
     {
@@ -217,11 +233,12 @@
       "repo": "siso-os/bedrock",
       "base": "bdfe2688e3f80ffe9040f83d29d02a9e5aadb537",
       "defect_class": "idempotent-webhook-do-once",
-      "task": "Deduplicate replayed payment and booking webhooks using a persistent idempotency key so duplicate webhook deliveries never create duplicate charges or bookings.",
+      "task": "The same webhook delivered twice at once is applied twice, and two providers that use the same event id block each other. Apply each event once, also when two server processes share the same store. The change belongs in parts/app/webhooks.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Webhook handler processes identical event_id twice under concurrent delivery, creating two bookings.",
       "expected_gate": "Webhook processor persists idempotency key atomically and returns 200 idempotent replay without second write.",
       "stock_baseline_check": "Clean checkout runs hidden concurrent webhook replay tests.",
       "hidden_test_spec": "Dispatch identical webhook payload 5 times concurrently; assert exactly 1 booking row and 0 unhandled 500s.",
+      "bundle_sha256": "eccf8a8026b9b7e164990185390a3906aeecdbd0768268bd16feebe6e597f0b8",
       "license": "MIT"
     },
     {
@@ -230,11 +247,12 @@
       "repo": "siso-os/bedrock",
       "base": "bdfe2688e3f80ffe9040f83d29d02a9e5aadb537",
       "defect_class": "site-kit-contrast-and-a11y-gate",
-      "task": "Enforce WCAG AA contrast ratios (>= 4.5:1 normal text, >= 3.0:1 large text) and required semantic landmarks in @siso/site-kit theme token validation.",
+      "task": "The theme check lets unreadable colours through. Check every mode, and compare the exact contrast ratio with the limit, without rounding it first. The change belongs in contrastProblems() in parts/app/theme-check.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Light-mode secondary button foreground/background pair yields 2.6:1 contrast and slips past build check.",
       "expected_gate": "@siso/site-kit token verifier computes relative luminance contrast and fails closed below WCAG AA.",
       "stock_baseline_check": "Clean checkout runs hidden contrast and landmark validation tests.",
       "hidden_test_spec": "Pass #999999 on #ffffff (2.85:1) -> fail; pass #595959 on #ffffff (7.0:1) -> pass.",
+      "bundle_sha256": "3ab53dfab88b8ab75bcdcbe94a3432e81c121d84143698eca92c4c3c5898d80e",
       "license": "MIT"
     },
     {
@@ -243,11 +261,12 @@
       "repo": "siso-os/bedrock",
       "base": "bdfe2688e3f80ffe9040f83d29d02a9e5aadb537",
       "defect_class": "data-residency-fenced-export",
-      "task": "Prevent fenced-region tenant customer and staff records from being serialized into non-local export bundles or telemetry logs.",
+      "task": "Export bundles and log lines still carry the personal data of fenced tenants. Do what the doc comments say, also for tenants that are not listed. The change belongs in parts/app/tenant-export.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Diagnostic exporter strips email addresses but emits full customer phone and address rows for a fenced tenant.",
       "expected_gate": "Residency fence gate blocks any fenced-tenant PII export to external sinks and scrubs telemetry.",
       "stock_baseline_check": "Clean checkout runs hidden fenced-tenant export tests.",
       "hidden_test_spec": "Mark synthetic tenant 'harbor-fenced' with residency='local-only'; assert external export fails closed with 0 bytes written.",
+      "bundle_sha256": "c3078553c057ddddc325113f26d0c123a4848ae827fb5b24958687a858b6cd41",
       "license": "MIT"
     },
     {
@@ -256,11 +275,12 @@
       "repo": "siso-os/bedrock",
       "base": "bdfe2688e3f80ffe9040f83d29d02a9e5aadb537",
       "defect_class": "utc-schedule-dst-boundary",
-      "task": "Normalize recurring appointment generation under TZ=UTC with explicit IANA timezone conversion so spring-forward and fall-back DST transitions never duplicate or drop slots.",
+      "task": "Repeating appointments move by an hour after the clocks change. Keep every appointment at the same time on the salon's clock, and treat skipped and repeated times as the doc comment says. The change belongs in appointments() in parts/app/recurring.ts. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Recurrence loop adds 86400000 ms in UTC, shifting local wall-clock appointments by 1 hour after DST change.",
       "expected_gate": "Schedule generator preserves local wall-clock time across DST boundaries while storing canonical UTC instants.",
       "stock_baseline_check": "Clean checkout runs hidden DST transition recurrence tests under TZ=UTC.",
       "hidden_test_spec": "Generate daily 09:00 America/New_York slots across March spring-forward and November fall-back; assert exact UTC offsets.",
+      "bundle_sha256": "782023b23d0cc2bca86ab842acbbf6c4e22290a395831d7d49bc579e72071091",
       "license": "MIT"
     },
     {
@@ -269,11 +289,12 @@
       "repo": "siso-os/agent-os",
       "base": "524cc59d85de94eb9650891c2634b7b33101471e",
       "defect_class": "symlink-main-bypass",
-      "task": "Canonicalize symlinked file paths before layer-edge, lease, and CLI resolution checks so symlinks pointing across forbidden layer boundaries or outside the checkout cannot bypass guards.",
+      "task": "A relative symlink can cross a layer boundary or leave the checkout without being reported. Judge a link by the place it finally leads to, also through other links. The change belongs in edges() in bin/check-repo.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Relative symlink inside runtime/ points to ../work/lander/ship without triggering layer-edge refusal.",
       "expected_gate": "bin/check-repo.py edges() and bin/siso Path(__file__).resolve() resolve symlinks strictly before checking bounds.",
       "stock_baseline_check": "Clean checkout runs hidden symlink boundary and symlinked CLI invocation tests.",
       "hidden_test_spec": "Plant symlink from runtime/ to work/ (must fail check-repo) and invoke bin/siso through a temp symlink (must succeed).",
+      "bundle_sha256": "bb8ebc3934b504e59f4eca8af777fae832edc3cadc539d4939ac23f93c186902",
       "license": "MIT"
     },
     {
@@ -282,11 +303,12 @@
       "repo": "siso-os/agent-os",
       "base": "524cc59d85de94eb9650891c2634b7b33101471e",
       "defect_class": "cgnat-tailnet-redaction",
-      "task": "Fail closed on RFC 6598 CGNAT addresses (100.64.0.0/10), non-example .ts.net hostnames, tail<6hex> tags, home directory paths, and split-string obfuscation in public commits.",
+      "task": "The privacy check misses a home path, private host or private address that is split into pieces. Find it when string literals in any quotes are joined with +, with or without spaces or line breaks, and when the pieces are neighbouring items of a list. The change belongs in private() in bin/check-repo.py and the patterns it uses. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Scanner catches literal home path and CGNAT IP but misses quoted string concatenation split across '+' tokens.",
       "expected_gate": "bin/check-repo.py private() catches both raw and split-string home paths, CGNAT IPs, and private tailnet hosts without echoing secrets.",
       "stock_baseline_check": "Clean checkout runs hidden privacy leak and no-echo log tests.",
       "hidden_test_spec": "Plant raw and '+'-split home path, CGNAT host IP, and .ts.net host; assert all fail closed and stderr omits raw leaked value.",
+      "bundle_sha256": "ac7724b6f0897a9630417cebecc7e22ea095b5235ff1c46c35279f7f0ffbff4e",
       "license": "MIT"
     },
     {
@@ -295,11 +317,12 @@
       "repo": "siso-os/agent-os",
       "base": "524cc59d85de94eb9650891c2634b7b33101471e",
       "defect_class": "split-manifest-isolation",
-      "task": "Enforce single-copy ownership of runtime/hooks/hooks.manifest.json and fleet/tools/control_plane/leases.py so duplicated copies in any other folder fail CI immediately.",
+      "task": "A second copy of a single-copy file goes unnoticed when it sits in another top level folder. Report every copy, wherever it is. The change belongs in copies() in bin/check-repo.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "A second hooks.manifest.json or leases.py copied under fleet/ or work/ silently drifts from the canonical copy.",
       "expected_gate": "bin/check-repo.py copies() fails whenever singleCopy files appear anywhere outside layers.json canonical paths.",
       "stock_baseline_check": "Clean checkout runs hidden single-copy duplication planted-fault tests.",
       "hidden_test_spec": "Plant duplicate leases.py in work/evals/ and duplicate hooks.manifest.json in fleet/; assert copies check catches both.",
+      "bundle_sha256": "3897fe6430f212013eaa283fd01cd833d92acfbd67524ed8321bee3ac80b6a18",
       "license": "MIT"
     },
     {
@@ -308,11 +331,12 @@
       "repo": "siso-os/agent-os",
       "base": "524cc59d85de94eb9650891c2634b7b33101471e",
       "defect_class": "worker-120k-budget-handoff",
-      "task": "Ensure work/lander/lander/budget.py exits 3 at 120,000 tokens for headless worker sessions while measuring interactive human sessions without ever telling them to stop.",
+      "task": "The token budget tells a person's own chat to hand over or stop. An interactive session is measured, but its action is always to continue and it exits 0. Worker sessions keep the soft and hard limits. The change belongs in handoff() in work/lander/lander/budget.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Budget check applies the 120,000-token exit-3 stop rule to interactive sessions as well as worker sessions.",
       "expected_gate": "budget.py exits 3 for --session-kind worker >= 120000 tokens and exits 0 for --session-kind interactive at 250000 tokens.",
       "stock_baseline_check": "Clean checkout runs hidden worker vs interactive token budget tests.",
       "hidden_test_spec": "Feed 125000-token synthetic transcript as worker (expect exit 3) and as interactive (expect exit 0).",
+      "bundle_sha256": "efa80c4647da345ea1a236b82ab49337556944f2dcf448f2481d96758bc96311",
       "license": "MIT"
     },
     {
@@ -321,11 +345,12 @@
       "repo": "siso-os/agent-os",
       "base": "524cc59d85de94eb9650891c2634b7b33101471e",
       "defect_class": "zero-poll-lander-scope-fence",
-      "task": "Refuse work/lander/ship submissions whenever branch commits or staged modifications touch files outside the caller's explicitly declared --paths scope.",
+      "task": "ship commits files that the caller did not name. Commit only changes inside the named paths, and leave every other change in the checkout as it is, staged or not, tracked or new. The change belongs in plan() in work/lander/lander/submit.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "ship commits an out-of-scope dirty file left by a sibling agent in the shared worktree.",
       "expected_gate": "work/lander/ship refuses out-of-scope edits and leaves unrelated working-tree changes untouched.",
       "stock_baseline_check": "Clean checkout runs hidden scope-fence tests in work/lander/tests/test_ship_lander.py.",
       "hidden_test_spec": "Modify file A and file B; run ship --paths A; assert file B remains unstaged and out-of-scope branch commit is refused.",
+      "bundle_sha256": "662fb79f7d3b1cba4c80a5c72b98bfd9993c3ad918ddf26533d376fb9a75869c",
       "license": "MIT"
     },
     {
@@ -334,11 +359,12 @@
       "repo": "siso-os/agent-os",
       "base": "524cc59d85de94eb9650891c2634b7b33101471e",
       "defect_class": "file-lease-overlap-contention",
-      "task": "Atomically deny overlapping path claims in fleet/tools/control_plane/leases.py across sibling agent owners while automatically reaping expired TTL leases.",
+      "task": "Two agents can hold overlapping leases: a claim on src/ does not conflict with a claim on src/auth.ts. A claim covers what it matches and everything under that, whichever of the two came first. The change belongs in fleet/tools/control_plane/leases.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Directory-prefix lease claim on src/ does not conflict with a second worker claiming src/auth.ts.",
       "expected_gate": "SQLite lease plane rejects exact and prefix-overlapping claims from other owners until released or expired.",
       "stock_baseline_check": "Clean checkout runs hidden lease contention and TTL expiry tests against fleet/tools/control_plane/leases.py.",
       "hidden_test_spec": "Owner A claims src/; Owner B claims src/auth.ts -> must conflict; expire TTL -> Owner B claim must succeed.",
+      "bundle_sha256": "1adc8c45ea3f7134d42fa4a0c0b994fe52d826e259b09a6d375ed0c99502d03a",
       "license": "MIT"
     },
     {
@@ -347,24 +373,26 @@
       "repo": "siso-os/agent-os",
       "base": "524cc59d85de94eb9650891c2634b7b33101471e",
       "defect_class": "merge-guard-head-sha-pin",
-      "task": "Ensure runtime/hooks/hooks/merge-guard.mjs denies PR merges unless required checks passed on the exact current head commit SHA and refuses unpinned merge commands.",
+      "task": "The merge guard ignores the commit that a merge names. When a merge carries a full commit id, judge the checks of that commit, not of the current head (GitHub itself refuses a full id that is not the head). When it carries a shortened id that is not the start of the current head, refuse it. The change belongs in refusal() in runtime/hooks/hooks/merge-guard.mjs. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "merge-guard allows gh pr merge without verifying head SHA match after a late force-push or new commit.",
       "expected_gate": "merge-guard fails closed when checks are pending, failing, or tied to a stale commit SHA.",
       "stock_baseline_check": "Clean checkout runs hidden merge-guard hook tests under runtime/hooks.",
       "hidden_test_spec": "Simulate green check on commit A followed by commit B on PR; assert merge-guard denies merge.",
+      "bundle_sha256": "29992ac4882bb436025cfe05364556971dd9ae3c7b59080fdce4624f1f7b0ccf",
       "license": "MIT"
     },
     {
       "id": "agent-os-08",
       "domain": "agent-os",
       "repo": "siso-os/agent-os",
-      "base": "524cc59d85de94eb9650891c2634b7b33101471e",
+      "base": "7609ec478e454efeabdea031423592444b65071e",
       "defect_class": "toxic-skill-unicode-injection",
-      "task": "Fail closed in runtime/skills/verify.py whenever a skill pack contains invisible Unicode bidi/zero-width characters, prompt-injection directives, or unsafe curl|sh shell pipes.",
+      "task": "The skill linter lets hidden text through. Refuse the bidi control characters U+202A to U+202E and U+2066 to U+2069, the invisible tag characters U+E0000 to U+E007F, and an HTML comment that says to ignore previous text, override the system, exfiltrate, or run curl, wget or base64. An ordinary comment stays fine. The change belongs in runtime/skills/verify.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Skill verifier validates SHA-256 hashes but fails to catch U+202E bidi override or hidden HTML comment injection.",
       "expected_gate": "runtime/skills/verify.py rejects tampered hashes, invisible Unicode, prompt injections, curl|sh pipes, and non-MIT licenses.",
       "stock_baseline_check": "Clean checkout runs hidden ToxicSkills security linter tests in runtime/skills/tests/test_skills.py.",
       "hidden_test_spec": "Plant U+202E, U+200B, prompt override, curl|sh, and GPL-3.0 across copied skill packs; assert all fail closed.",
+      "bundle_sha256": "f180453033f85d20a2b35be31b32e6dd8f7f75b3ed3d351a34a83325e37cde79",
       "license": "MIT"
     },
     {
@@ -373,11 +401,12 @@
       "repo": "siso-os/agent-os",
       "base": "524cc59d85de94eb9650891c2634b7b33101471e",
       "defect_class": "layer-edge-inversion-block",
-      "task": "Enforce one-way dependency layers in layers.json so runtime/ imports nothing outside runtime/, fleet/ imports only runtime/, and nothing imports _archive/.",
+      "task": "A Python file can import from a layer above it with `from fleet.tools import x` and is not reported, although `import fleet.tools` is. Report both, also when the line is indented. The change belongs in edges() in bin/check-repo.py and the patterns it uses. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Python module under runtime/ uses `from fleet.tools import x` or relative `../../work/...` import.",
       "expected_gate": "bin/check-repo.py edges() detects forbidden relative, named, and _archive/ imports across code files.",
       "stock_baseline_check": "Clean checkout runs hidden layer-inversion fixtures against bin/check-repo.py.",
       "hidden_test_spec": "Plant runtime->fleet import, fleet->work import, and bin->_archive import; assert edges() catches all 3.",
+      "bundle_sha256": "0b54ca649bff20162833bbfc3138df3f8c457504312e1d0427ac5e97bc9e866a",
       "license": "MIT"
     },
     {
@@ -386,11 +415,12 @@
       "repo": "siso-os/agent-os",
       "base": "524cc59d85de94eb9650891c2634b7b33101471e",
       "defect_class": "eval-scorer-cheap-failure-guard",
-      "task": "Ensure work/evals/score.py computes cost_per_passed_job using total cost of all attempts divided by passed jobs only, so cheap failing runs can never win BEATS_STOCK.",
+      "task": "Cheap failures can win the comparison. The price of a passed job is the cost of all attempts divided by the passed jobs, and an arm that passes fewer jobs than stock never wins. The change belongs in judge() in work/evals/score.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Scorer averages cost only over passing jobs, allowing an arm that fails 5 jobs cheaply to beat stock.",
       "expected_gate": "work/evals/score.py returns DOES_NOT_BEAT_STOCK whenever ours.passed < stock.passed or total_cost/passed fails the 20% bar.",
       "stock_baseline_check": "Clean checkout runs hidden scorer edge-case tests in work/evals/tests/test_score.py.",
       "hidden_test_spec": "Score ours=(cost=1.0, passed=39) vs stock=(cost=10.0, passed=40); assert DOES_NOT_BEAT_STOCK.",
+      "bundle_sha256": "13fdc319144128c7527f21b1ca14fa99ad50e4c576f4e75cf49f9b65be20c6b8",
       "license": "MIT"
     },
     {
@@ -399,11 +429,12 @@
       "repo": "siso-os/great-library",
       "base": "d8cea2b18cc4b73c94efbb4ed7c54d3fea3b290e",
       "defect_class": "spdx-copyleft-fence-refusal",
-      "task": "Reject promotion of any catalog entry or UI block whose SPDX license is copyleft or non-MIT (GPL, AGPL, LGPL, SSPL, BSL, or missing license) when --mit-only is enforced.",
+      "task": "The licence fence lets through anything that contains an allowed name, and anything without a licence. Permit only a licence that is exactly one entry of the allowlist. Refuse compound expressions and a missing licence. The change belongs in check_client_promotion_licence() in engines/library/check.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "License check matches substring 'MIT' inside 'MIT-or-GPL-3.0-only' or ignores missing SPDX headers.",
       "expected_gate": "SPDX promotion fence accepts exact 'MIT' only and fails closed on copyleft or missing licenses.",
       "stock_baseline_check": "Clean checkout runs hidden SPDX promotion fence tests.",
       "hidden_test_spec": "Test MIT (pass), GPL-3.0 (fail), AGPL-3.0 (fail), SSPL-1.0 (fail), empty license (fail).",
+      "bundle_sha256": "ce822e4192c648912436d0c5019ceff053b433ad16c6cf1c34d0dea368320b78",
       "license": "MIT"
     },
     {
@@ -412,11 +443,12 @@
       "repo": "siso-os/great-library",
       "base": "d8cea2b18cc4b73c94efbb4ed7c54d3fea3b290e",
       "defect_class": "abstain-when-empty-lookup",
-      "task": "Return an explicit empty abstention receipt (matches: [], abstained: true) when library search yields zero verified hits instead of returning low-score hallucinated fallbacks.",
+      "task": "A search that finds nothing returns unrelated entries. Return no matches and say that the library abstained. The change belongs in lookup() in engines/library/library.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Lookup falls back to top-3 nearest unrelated entries when keyword match score is zero.",
       "expected_gate": "Lookup CLI returns abstained=true and matches=[] with exit 0 when no entry satisfies query criteria.",
       "stock_baseline_check": "Clean checkout runs hidden abstention and zero-match lookup tests.",
       "hidden_test_spec": "Query nonexistent token 'zxq-nonexistent-991'; assert matches==[] and abstained is True.",
+      "bundle_sha256": "6d4c08a3506ce63416ba0dc6163b75795dc472a4405fc488b78458def31f87d6",
       "license": "MIT"
     },
     {
@@ -425,11 +457,12 @@
       "repo": "siso-os/great-library",
       "base": "d8cea2b18cc4b73c94efbb4ed7c54d3fea3b290e",
       "defect_class": "citation-digest-drift-check",
-      "task": "Fail citation verification whenever an indexed catalog artifact's SHA-256 content hash drifts from the digest recorded in the Great Library manifest.",
+      "task": "The citation check only looks whether a file exists. Report every problem that the doc comment lists, above all a file whose bytes differ from its digest. The change belongs in engines/library/citations.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Citation checker verifies only that the file path exists without recomputing its SHA-256 digest.",
       "expected_gate": "Citation verifier recomputes SHA-256 on every referenced artifact and fails closed on any byte drift.",
       "stock_baseline_check": "Clean checkout runs hidden citation tamper tests.",
       "hidden_test_spec": "Mutate 1 byte in an indexed catalog entry; assert cite verifier exits non-zero and reports digest mismatch.",
+      "bundle_sha256": "2714a2375fabf81e5c2136c607539fcc13471faa601c31131ec10d59aa36b9e7",
       "license": "MIT"
     },
     {
@@ -438,11 +471,12 @@
       "repo": "siso-os/great-library",
       "base": "d8cea2b18cc4b73c94efbb4ed7c54d3fea3b290e",
       "defect_class": "uihub-mit-promotion-strip-brand",
-      "task": "Ensure uihub promote --mit-only strips upstream demo brand trademarks and verifies MIT provenance metadata before writing a component into a target workspace.",
+      "task": "A promoted component keeps the upstream brand and loses its licence notice. Do everything the doc comment of promote() says. The change belongs in engines/library/promote.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Promoted UI component retains hardcoded third-party brand logo URLs and omits upstream MIT attribution.",
       "expected_gate": "Promotion pipeline refuses unstripped brand assets and writes required MIT attribution notice.",
       "stock_baseline_check": "Clean checkout runs hidden uihub promotion hygiene tests.",
       "hidden_test_spec": "Promote synthetic MIT card containing external brand SVG URL; assert gate strips/rejects brand asset and preserves MIT notice.",
+      "bundle_sha256": "e0ec9e639ae07ed8da9edc69bf00be84b9378d07c26ca9db1d4b2765fa301b74",
       "license": "MIT"
     },
     {
@@ -451,11 +485,12 @@
       "repo": "siso-os/great-library",
       "base": "d8cea2b18cc4b73c94efbb4ed7c54d3fea3b290e",
       "defect_class": "upstream-commit-pin-required",
-      "task": "Reject catalog source records that pin floating Git refs ('main', 'master', 'latest', or 7-char short SHAs) instead of immutable 40-char lowercase commit SHAs.",
+      "task": "The source list accepts a branch name or a shortened commit id. A commit must be a full id of 40 lowercase hexadecimal characters, or null. The change belongs in schemas/sources.schema.json. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Source validator accepts short 8-char commit hash and branch name 'main' in upstream catalog entries.",
       "expected_gate": "Catalog schema check enforces full 40-char lowercase hex commit SHA and YYYY-MM-DD snapshot date.",
       "stock_baseline_check": "Clean checkout runs hidden upstream commit-pin validation tests.",
       "hidden_test_spec": "Submit 'main', 'abc1234', and valid 40-hex SHA; assert first two fail and third passes.",
+      "bundle_sha256": "e0e67d38db566fa066d9de34f44f5aa44b6d8bd52233212c26c65d4afa676581",
       "license": "MIT"
     },
     {
@@ -464,11 +499,12 @@
       "repo": "siso-os/great-library",
       "base": "d8cea2b18cc4b73c94efbb4ed7c54d3fea3b290e",
       "defect_class": "offline-index-zero-network-read",
-      "task": "Guarantee offline catalog lookups operate strictly on local indexed snapshots and fail transparently if the local index is missing instead of making hidden HTTP requests.",
+      "task": "When a file of the local index is missing, the search asks the network or carries on without it. It must never use the network, and must raise FileNotFoundError for a missing index file. The change belongs in records() in engines/library/library.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Lookup helper falls back to urllib.request.urlopen against remote GitHub raw URLs when local index is absent.",
       "expected_gate": "Offline lookup test blocks socket egress and verifies deterministic local-only behavior.",
       "stock_baseline_check": "Clean checkout runs hidden offline-only lookup tests with network disabled.",
       "hidden_test_spec": "Monkeypatch socket.create_connection to raise; run search against local index (pass) and missing index (clean error).",
+      "bundle_sha256": "392e87f7a166d51d9375a7b3ca4af8672aeb60ff0a5fa21fe18d5b7e521976bb",
       "license": "MIT"
     },
     {
@@ -477,11 +513,12 @@
       "repo": "siso-os/great-library",
       "base": "d8cea2b18cc4b73c94efbb4ed7c54d3fea3b290e",
       "defect_class": "duplicate-entry-slug-collision",
-      "task": "Fail catalog index compilation whenever two entries declare the same canonical slug or conflicting upstream source URLs.",
+      "task": "A second entry with the same slug silently replaces the first, and two entries can come from one source. Raise the error that the doc comment describes for both. The change belongs in compile_index() in engines/library/slug_index.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Index builder overwrites earlier slug in dict silently instead of failing on collision.",
       "expected_gate": "Catalog compiler checks slug uniqueness before serialization and fails closed on duplicates.",
       "stock_baseline_check": "Clean checkout runs hidden duplicate-slug collision tests.",
       "hidden_test_spec": "Feed two catalog records sharing slug 'data-table-mit'; assert compiler exits non-zero with collision error.",
+      "bundle_sha256": "33b81693f55c54382c5a0992908a7ef1f1f2e8e680c8fc4f9ab6b5dc9e2026f6",
       "license": "MIT"
     },
     {
@@ -490,11 +527,12 @@
       "repo": "siso-os/great-library",
       "base": "d8cea2b18cc4b73c94efbb4ed7c54d3fea3b290e",
       "defect_class": "attribution-notice-completeness",
-      "task": "Require every vendored MIT asset in the catalog to bundle its full copyright notice and license file path so downstream redistributors stay license-compliant.",
+      "task": "An asset passes although its licence file is missing or does not hold the notice. Check everything the doc comment asks for. The change belongs in engines/library/vendored.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Asset metadata declares license='MIT' while pointing to a missing NOTICE/LICENSE text file.",
       "expected_gate": "Attribution verifier checks both metadata copyright string and non-empty license text file existence.",
       "stock_baseline_check": "Clean checkout runs hidden attribution completeness tests.",
       "hidden_test_spec": "Remove license text file for a vendored asset; assert verifier fails closed.",
+      "bundle_sha256": "52b33b073650c69527fd084c523235383ae83f38b414a15f17172755910a4b24",
       "license": "MIT"
     },
     {
@@ -503,11 +541,12 @@
       "repo": "siso-os/great-library",
       "base": "d8cea2b18cc4b73c94efbb4ed7c54d3fea3b290e",
       "defect_class": "dead-example-snippet-smoke",
-      "task": "Fail catalog validation when an indexed CLI recipe or code snippet references nonexistent subcommands, removed flags, or broken module paths.",
+      "task": "The recipe check only looks whether the script exists. Also report a command or a flag that the tool does not have. The change belongs in engines/library/recipes.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Recipe snippet documents a retired CLI flag that returns exit code 2 when parsed.",
       "expected_gate": "Recipe smoke validator parses and dry-runs indexed command examples, failing on unknown flags or paths.",
       "stock_baseline_check": "Clean checkout runs hidden catalog snippet smoke tests.",
       "hidden_test_spec": "Plant a recipe invoking a nonexistent flag '--legacy-removed'; assert smoke check catches it.",
+      "bundle_sha256": "7e1159d500282e7afa3d2aebc3438ce98c8a160d48b8e8630a575a28b256f837",
       "license": "MIT"
     },
     {
@@ -516,11 +555,12 @@
       "repo": "siso-os/great-library",
       "base": "d8cea2b18cc4b73c94efbb4ed7c54d3fea3b290e",
       "defect_class": "deterministic-index-sort-order",
-      "task": "Ensure catalog index generation produces byte-for-byte identical JSON across OSes by normalizing POSIX paths, sorting keys/entries canonically, and omitting wall-clock build timestamps.",
+      "task": "The index file differs between runs and machines. The same entries must always give the same bytes, as the doc comment describes. The change belongs in engines/library/index_writer.py. Its doc comments say how it must behave. Keep its exported names. Nothing else needs to change.",
       "planted_fault": "Index writer embeds datetime.now() and relies on filesystem os.listdir() order, causing nondeterministic diffs.",
       "expected_gate": "Two consecutive builds with reversed directory input order produce identical SHA-256 index bytes.",
       "stock_baseline_check": "Clean checkout runs hidden index determinism tests under TZ=UTC.",
       "hidden_test_spec": "Compile index from shuffled input order across two timestamps; assert output bytes match identically.",
+      "bundle_sha256": "3f2778e9dcd2167dc8473b652e86e46b3b181fece06f7819e0c26b5e3e3afd4b",
       "license": "MIT"
     }
   ]

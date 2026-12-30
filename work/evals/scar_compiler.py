@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compile, verify, and export the frozen 40-job scar-to-eval suite (work/evals/jobs.jsonl).
 
-Stdlib-only Python 3.12+. Never fabricates benchmark results: live LLM runs stay
-honestly marked status='not_run' / measured_runs=0 until two-arm results exist.
+Stdlib-only Python 3.12+. Never makes up a result: status comes from contract.json, and
+measured_runs counts the rows of its results_file (0 when it names none).
 
 Usage:
     python3 work/evals/scar_compiler.py --verify [--json]
@@ -46,6 +46,7 @@ REQUIRED_SCAR_KEYS = frozenset(
         "expected_gate",
         "stock_baseline_check",
         "hidden_test_spec",
+        "bundle_sha256",
         "license",
     }
 )
@@ -116,7 +117,7 @@ def sha256_text(text: str) -> str:
 
 
 def compute_hidden_tests_sha256(scar: dict[str, Any]) -> str:
-    """Deterministic SHA-256 over the hidden test specification for a scar job."""
+    """SHA-256 over a job's public test specification and the digest of its private test files."""
     spec_payload = {
         "id": scar["id"],
         "domain": scar["domain"],
@@ -124,6 +125,7 @@ def compute_hidden_tests_sha256(scar: dict[str, Any]) -> str:
         "planted_fault": scar["planted_fault"],
         "expected_gate": scar["expected_gate"],
         "hidden_test_spec": scar["hidden_test_spec"],
+        "bundle_sha256": scar["bundle_sha256"],
     }
     return sha256_text(canonical_json(spec_payload))
 
@@ -170,6 +172,8 @@ def compile_scar_row(scar: dict[str, Any], deny_terms: list[str] | None = None) 
         raise ValueError(f"scar {scar['id']}: repo must be public siso-os/* or example/*")
     if not SHA1_RE.fullmatch(str(scar["base"])):
         raise ValueError(f"scar {scar['id']}: base must be a 40-char lowercase hex commit SHA")
+    if not SHA256_RE.fullmatch(str(scar["bundle_sha256"])):
+        raise ValueError(f"scar {scar['id']}: bundle_sha256 must pin the private hidden test files")
     if not SLUG_RE.fullmatch(str(scar["id"])) or not SLUG_RE.fullmatch(str(scar["defect_class"])):
         raise ValueError(f"scar {scar['id']}: id and defect_class must be kebab-case slugs")
 
@@ -293,6 +297,14 @@ def verify_bases(
     return checked, findings
 
 
+def measured_runs(contract: dict[str, Any]) -> int:
+    """Rows of the published run. score.py says whether they count."""
+    name = contract.get("results_file")
+    if not name or not (HERE / str(name)).is_file():
+        return 0
+    return sum(1 for line in (HERE / str(name)).read_text(encoding="utf-8").splitlines() if line.strip())
+
+
 def verify_jobs(
     jobs_path: Path,
     *,
@@ -321,6 +333,12 @@ def verify_jobs(
                 findings.append(
                     {"rule": "evals/bad-provenance", "job": "", "message": "provenance.previous_suite_sha256 must be a 64-char sha256"}
                 )
+
+    results_name = contract.get("results_file")
+    if results_name and not (HERE / str(results_name)).is_file():
+        findings.append(
+            {"rule": "evals/missing-results", "job": "", "message": f"contract.json names {results_name}, which is missing"}
+        )
 
     if not jobs_path.is_file():
         return {
@@ -462,7 +480,7 @@ def verify_jobs(
         **({"bases_checked": bases_checked} if bases_checked else {}),
         "suite_sha256": suite_sha,
         "eval_status": str(contract.get("status", "not_run")),
-        "measured_runs": 0,
+        "measured_runs": measured_runs(contract),
         "findings": findings,
     }
 
@@ -496,7 +514,7 @@ def export_harbor(jobs: list[dict[str, Any]], contract: dict[str, Any]) -> dict[
         "format_license": "Apache-2.0",
         "dataset_license": "MIT",
         "eval_status": str(contract.get("status", "not_run")),
-        "measured_runs": 0,
+        "measured_runs": measured_runs(contract),
         "task_count": len(tasks),
         "tasks": tasks,
     }
@@ -530,7 +548,7 @@ def export_inspect(jobs: list[dict[str, Any]], contract: dict[str, Any]) -> dict
         "format_license": "MIT",
         "dataset_license": "MIT",
         "eval_status": str(contract.get("status", "not_run")),
-        "measured_runs": 0,
+        "measured_runs": measured_runs(contract),
         "sample_count": len(samples),
         "samples": samples,
     }
