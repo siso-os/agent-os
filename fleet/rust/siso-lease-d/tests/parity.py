@@ -60,21 +60,25 @@ class Server:
         self.db = str(db)
         env = dict(os.environ, **({"SISO_CONTROL_TOKEN": token} if token else {}))
         argv = [*command, "--db", self.db, "serve", "--port", "0"]
-        self.process = subprocess.Popen(
-            argv + (["--coordinator-id", coordinator] if coordinator else []),
-            env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-        )
-        self.banner = self.process.stderr.readline()
+        # A file and not a pipe: Python writes a traceback for every request it hangs up on, and would wait on a full pipe.
+        self.said = pathlib.Path(f"{self.db}.stderr")
+        with self.said.open("w") as said:
+            self.process = subprocess.Popen(
+                argv + (["--coordinator-id", coordinator] if coordinator else []), env=env, stdout=subprocess.DEVNULL, stderr=said,
+            )
+        until = time.time() + 60
+        while "\n" not in self.said.read_text() and self.process.poll() is None and time.time() < until:
+            time.sleep(0.01)
+        self.banner = self.said.read_text().partition("\n")[0] + "\n"
         found = re.search(r"http://127\.0\.0\.1:(\d+)", self.banner)
         if not found:
-            raise SystemExit(f"{argv} did not start: {self.banner}{self.process.stderr.read()}")
+            raise SystemExit(f"{argv} did not start: {self.said.read_text()}")
         self.port = int(found[1])
         self.url = f"http://127.0.0.1:{self.port}"
 
     def stop(self, how=signal.SIGTERM):
         self.process.send_signal(how)
         self.process.wait()
-        self.process.stderr.close()
 
     def ask(self, method, path, body=None, headers=None):
         """(status, body text), or ("dropped", "") when the server hung up without an answer."""
