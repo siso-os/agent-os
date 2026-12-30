@@ -254,7 +254,7 @@ test('real repository passes wrapper --check with honest UNPROVEN 0/40 eval stat
   const parsed = JSON.parse(run.stdout);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.counts.hooks, 26);
-  assert.equal(parsed.counts.rustCrates, 2);
+  assert.equal(parsed.counts.rustCrates, 3);
   assert.equal(parsed.counts.evalTasks, 40);
   assert.equal(parsed.counts.evalCompleted, 0);
   assert.equal(parsed.counts.evalStatus, 'UNPROVEN');
