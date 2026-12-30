@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { overlay } from '../hooks/lib/overlay.mjs';
@@ -345,7 +345,9 @@ test('model-guard allows explicit audited [WAIVER:scout-model <owner words and d
   assert.match(lines[0].reason, /owner 2026-12-30/);
 
   // Banned model (Sol) and omitted model name are STILL denied even with a valid scout waiver
-  const realTools = join(root, '..', '..', 'fleet', 'tools');
+  // In this repo the rule is at ../../fleet; in a released kit it is beside the hooks at ../fleet.
+  const realTools = ['../fleet/tools', '../../fleet/tools'].map((dir) => join(root, dir)).find((dir) => existsSync(join(dir, 'control_plane', 'route.py')));
+  assert.ok(realTools, 'the model rule ships with the hooks');
   const bannedWithWaiver = run('hooks/model-guard.mjs', {
     tool_name: 'mcp__t3-code__delegate_task',
     tool_input: {
