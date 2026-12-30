@@ -114,15 +114,16 @@ class CheckRepo(unittest.TestCase):
         manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
         by_id = {entry['id']: entry for entry in manifest['tools']}
 
-        # Real local Cargo crate exists and stays local
-        room = by_id['siso-room-fast']
-        self.assertEqual(room.get('availability'), 'local')
-        self.assertFalse(room.get('external', False))
-        self.assertEqual(room.get('src'), 'rust/siso-room-fast/Cargo.toml')
-        self.assertTrue((REPO / 'fleet' / room['src']).is_file())
+        # Real local Cargo crates exist and stay local
+        for crate in ('siso-room-fast', 'siso-codegraphd'):
+            entry = by_id[crate]
+            self.assertEqual(entry.get('availability'), 'local', crate)
+            self.assertFalse(entry.get('external', False), crate)
+            self.assertEqual(entry.get('src'), f'rust/{crate}/Cargo.toml')
+            self.assertTrue((REPO / 'fleet' / entry['src']).is_file(), crate)
 
         # Crates outside this public repo are classified honestly as external with no bogus local src
-        for ext_id in ('siso-codegraphd', 'siso-history'):
+        for ext_id in ('siso-history',):
             entry = by_id[ext_id]
             self.assertEqual(entry.get('availability'), 'external', ext_id)
             self.assertTrue(entry.get('external'), ext_id)

@@ -49,7 +49,7 @@ Live disk component counts below are scanned directly from this checkout and enf
 |---|---|---|
 | Canonical hooks | **26** | [`runtime/hooks/hooks/`](runtime/hooks/hooks) |
 | Fleet CLI commands | **106** | [`fleet/bin/`](fleet/bin) |
-| Rust crates | **3** (`siso-hook-fast`, `siso-lease-d`, `siso-room-fast`) | [`fleet/rust/`](fleet/rust) |
+| Rust crates | **4** (`siso-codegraphd`, `siso-hook-fast`, `siso-lease-d`, `siso-room-fast`) | [`fleet/rust/`](fleet/rust) |
 | Frozen eval tasks | **40** (`DOES_NOT_BEAT_STOCK`: 40/40 live runs) | [`work/evals/jobs.jsonl`](work/evals/jobs.jsonl) |
 | Pinned Bedrock | **`v3.43.2`** | [`wiring-gate.config.json`](wiring-gate.config.json) · [`ECOSYSTEM.json`](ECOSYSTEM.json) |
 <!-- frontdoor-counts:end -->

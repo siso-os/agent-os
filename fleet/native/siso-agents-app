@@ -1,0 +1,37 @@
+#!/bin/bash
+# siso-agents-app [PATH]: build "SISO Agents.app" on this Mac, once. It holds the permissions every agent here works with
+# (siso-agents.c says why), so one that is already there is never replaced: a new copy would have none.
+set -euo pipefail
+app="${1:-/Applications/SISO Agents.app}"
+[ -e "$app" ] && { codesign --verify "$app" && echo "already here: $app"; exit; }
+src="$(dirname "$(readlink -f "$0")")/siso-agents.c"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+in="$tmp/SISO Agents.app/Contents"
+mkdir -p "$in/MacOS"
+/usr/bin/clang -O2 -o "$in/MacOS/SISO Agents" "$src"
+{
+  cat <<'X'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.siso.agents</string>
+<key>CFBundleName</key><string>SISO Agents</string>
+<key>CFBundleExecutable</key><string>SISO Agents</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>1</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSBackgroundOnly</key><true/>
+X
+  # macOS refuses without asking when the app doesn't say what it wants something for, and adding a line later would change the app.
+  for may in AppBundles AppData AppleEvents AppleMusic AudioCapture BluetoothAlways Calendars CalendarsFullAccess Camera Contacts DesktopFolder DocumentsFolder \
+             DownloadsFolder FileProviderDomain LocalNetwork Location LocationAlwaysAndWhenInUse Microphone Motion NetworkVolumes \
+             PhotoLibrary PhotoLibraryAdd Reminders RemindersFullAccess RemovableVolumes ScreenCapture SpeechRecognition SystemAdministration; do
+    echo "<key>NS${may}UsageDescription</key><string>Your agents work with this.</string>"
+  done
+  echo "</dict></plist>"
+} > "$in/Info.plist"
+plutil -lint -s "$in/Info.plist"
+codesign --sign - "$tmp/SISO Agents.app"
+mv "$tmp/SISO Agents.app" "$app"
+echo "built: $app"
