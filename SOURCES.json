@@ -80,6 +80,55 @@
             "fleet/bin/tests/test_siso_gateway_codemode.mjs"
           ],
           "notes": "Code Mode v2 (/mcp/code-mode) with R4 origin/discoveryError fail-closed fix; machine-specific defaults scrubbed."
+        },
+        {
+          "name": "siso-gh-route",
+          "repo": "private fleet upstream, ported public-safe here by its owner",
+          "commit": "653a2982a576bc6f22a4a2c704e3b39a0593cd43",
+          "date": "2026-12-25",
+          "license": "MIT",
+          "files": [
+            "fleet/native/siso_gh_route.c",
+            "fleet/bin/tests/test_gh_route_native.py"
+          ],
+          "notes": "--version added: it prints the real gh's version first."
+        },
+        {
+          "name": "siso-codegraphd",
+          "repo": "private fleet upstream, ported public-safe here by its owner",
+          "commit": "a56ff526cfcca4a86757c477d374b358697146cc",
+          "date": "2026-12-27",
+          "license": "MIT",
+          "files": [
+            "fleet/rust/siso-codegraphd"
+          ],
+          "notes": "Repo aliases come from SISO_CODEGRAPHD_ALIASES or the overlay; the benchmark receipt, made on a private repo, was left out."
+        },
+        {
+          "name": "ftrace",
+          "repo": "siso-ecosystem, packages/deploy",
+          "commit": "75d1bffc6d0dc2168a7ef261611c2b566dfc7d2d",
+          "date": "2026-12-23",
+          "license": "MIT",
+          "files": [
+            "fleet/bin/ftrace.c"
+          ],
+          "notes": "Two behaviours differ, as the head of the file says."
+        },
+        {
+          "name": "mac-agent-job",
+          "repo": "private fleet upstream, ported public-safe here by its owner",
+          "commit": "8a7041d98bbed61d4aa68bc5fec976eefab85020",
+          "date": "2026-12-22",
+          "license": "MIT",
+          "files": [
+            "fleet/native/mac-agent-job",
+            "fleet/native/mac-agent-job.c",
+            "fleet/native/siso-agents-app",
+            "fleet/native/siso-agents.c",
+            "fleet/bin/tests/test_mac_agent_job.py"
+          ],
+          "notes": "Comments made public-safe; --version added to mac-agent-job."
         }
       ]
     },

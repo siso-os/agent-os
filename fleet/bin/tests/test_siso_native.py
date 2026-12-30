@@ -539,16 +539,15 @@ mkdir -p "$out" && printf '#!/bin/sh\\necho %s\\n' "$word" > "$out/$bin" && chmo
         self.assertEqual(real_pw["built"], ["siso-proc-probe"])
 
     def test_external_manifest_entries_skip_prewarm_and_refuse_local_ensure(self) -> None:
-        rep = prewarm_manifest(MANIFEST, ids=["siso-codegraphd", "siso-history"], strict=True)
+        rep = prewarm_manifest(MANIFEST, ids=["siso-history"], strict=True)
         self.assertTrue(rep["ok"])
         self.assertEqual(rep["built"], [])
         self.assertEqual(rep["failed"], [])
-        self.assertEqual(sorted(rep["skipped"]), ["siso-codegraphd", "siso-history"])
-        self.assertEqual(rep["results"]["siso-codegraphd"]["status"], "skipped_external")
+        self.assertEqual(rep["skipped"], ["siso-history"])
         self.assertEqual(rep["results"]["siso-history"]["status"], "skipped_external")
 
         ens = subprocess.run(
-            [str(CLI), "ensure", "--id", "siso-codegraphd", "--manifest", str(MANIFEST)],
+            [str(CLI), "ensure", "--id", "siso-history", "--manifest", str(MANIFEST)],
             capture_output=True,
             text=True,
         )

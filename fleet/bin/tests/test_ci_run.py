@@ -570,6 +570,20 @@ class CiRunTest(unittest.TestCase):
         self.assertEqual({net, git, own, mine, tracked} & self.cached(), {own, mine})
 
     @linux
+    def test_a_standing_server_and_every_kind_of_write_are_never_reused(self):
+        """Each of these was missed by the tracer: a server the suite did not start, and writes other than open, unlink and rename."""
+        w(self.root, "kept.txt", "x")
+        bad = {self.suite("standing", "socket.socket(socket.AF_INET, socket.SOCK_DGRAM).connect(('127.0.0.1', 9))")}
+        for name, code in {"chmod": "os.chmod(F, 0o644)", "utime": "os.utime(F, (1, 1))", "truncate": "os.truncate(F, 1)",
+                           "link": "os.link(F, F + '.2'); os.unlink(F + '.2')", "symlink": "os.symlink('x', F + '.3'); os.unlink(F + '.3')",
+                           "through": "os.symlink(F, os.environ['TMPDIR'] + '/l'); open(os.environ['TMPDIR'] + '/l', 'w').write('x')"}.items():
+            bad.add(self.suite(name, code.replace("F", "(ROOT + '/kept.txt')")))
+        fine = self.suite("fine", "s = socket.socket(socket.AF_UNIX); s.bind(os.environ['TMPDIR'] + '/s'); s.listen(); "
+                                  "socket.socket(socket.AF_UNIX).connect(os.environ['TMPDIR'] + '/s')")
+        self.cached()
+        self.assertEqual((bad | {fine}) & self.cached(), {fine})
+
+    @linux
     def test_what_leaves_no_mark_outside_is_reused(self):
         """22 Dec: these four reran a dozen suites on every pull request."""
         there = self.suite("there", "os.makedirs(ROOT + '/steps', exist_ok=True)")
