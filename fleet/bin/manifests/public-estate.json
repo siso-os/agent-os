@@ -1,6 +1,11 @@
 {
-  "latest": {"bedrock": "v3.43.2"},
+  "latest": {"bedrock": "v3.46.0"},
   "releases": {
+    "99100e1fadf140083df41a7b2cd7a554570bf846": "v3.46.0",
+    "c1069667453f4daa4fc67434a0b2bcad127aead5": "v3.45.2",
+    "0e57bc11670e9abba7e4dbe3eeb4cf469dbddd33": "v3.45.1",
+    "125c049ebdeeb74953c2082ca0ca5357588f6b5b": "v3.45.0",
+    "53058cb91eb78fe8f1d97c42eca2bf6607f57135": "v3.44.0",
     "0994ba8267f9dfbfe2aa50d52ba77b9a51a16cda": "v3.43.2",
     "103c52edefb6567254b487bfe8c81010fd3df251": "v3.43.1",
     "ad465b4251ffade4479137c6e82e5ca28a39e340": "v3.43.0",

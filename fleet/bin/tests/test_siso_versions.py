@@ -84,11 +84,14 @@ class Versions(unittest.TestCase):
         self.assertEqual((drift["status"], drift["commits"]), ("drift", sorted([old, latest])))
 
     def test_public_estate_checks_required_sources_and_stale_pins(self):
-        latest = "0994ba8267f9dfbfe2aa50d52ba77b9a51a16cda"
-        old = "103c52edefb6567254b487bfe8c81010fd3df251"
+        # Read from the shipped manifest, newest first, so a Bedrock release does not break this test.
+        estate = json.loads((CLI.parent / "manifests/public-estate.json").read_text())
+        version = estate["latest"]["bedrock"]
+        latest, old = list(estate["releases"])[:2]
+        self.assertEqual(estate["releases"][latest], version)
         publisher = self.base / "siso-ecosystem"
         publisher.mkdir()
-        (publisher / "package.json").write_text(json.dumps({"name": "@siso/ecosystem", "version": "3.43.2"}))
+        (publisher / "package.json").write_text(json.dumps({"name": "@siso/ecosystem", "version": version.removeprefix("v")}))
 
         def consumer(name, sha, ref=True):
             root = self.base / name
