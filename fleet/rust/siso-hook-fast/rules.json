@@ -4,7 +4,7 @@
   "bddd6c1df3067587547e28114298e7f4df29703195859ecb552b1bda4ad5fc1d": "hooks/lib/houses.mjs",
   "06e52c4d879d8428628801011d8773daa5de5765b1aa8ff1219b1832aa3c1280": "hooks/lib/overlay.mjs",
   "3b131b44cb8433ad3d6dedeff5fc1a5ab034b2413caa9b58cc17beff1fc63ab2": "hooks/lib/privacy.mjs",
-  "20672f4dd405903256a5d01740e2f4deae17ea7954b177775246b2b7d74503df": "hooks/lib/verification.mjs",
+  "87bc7773448bb736fb0f3b7c961ed55bac9224e28b4de3c0e797ba6234d66bb7": "hooks/lib/verification.mjs",
   "d96a709bc94345a4946e65a37f939397b6d7cd61bb788858e6c13bf927573a18": "hooks/safety-guard.mjs"
  },
  "merge-guard": {
@@ -62,7 +62,7 @@
  "verification-state": {
   "22707236c1c6a365d940803a9e66d8a3cae9014130ae2e894418c7bc81b0f0ec": "hooks/lib/common.mjs",
   "06e52c4d879d8428628801011d8773daa5de5765b1aa8ff1219b1832aa3c1280": "hooks/lib/overlay.mjs",
-  "20672f4dd405903256a5d01740e2f4deae17ea7954b177775246b2b7d74503df": "hooks/lib/verification.mjs",
+  "87bc7773448bb736fb0f3b7c961ed55bac9224e28b4de3c0e797ba6234d66bb7": "hooks/lib/verification.mjs",
   "b8c101cf4b3f25c8a1edd2bff2ec9c8963247f0d3ac756b112ac4d3a057b273b": "hooks/verification-state.mjs"
  },
  "pending-stop": {
@@ -70,7 +70,7 @@
   "793c7da92624e1f20022767a1ac8bc6414fa5803a1c4d0b00e265ff5494d61c0": "hooks/lib/exec-signal.mjs",
   "06e52c4d879d8428628801011d8773daa5de5765b1aa8ff1219b1832aa3c1280": "hooks/lib/overlay.mjs",
   "64d47a5ed42a059bb1ce35f9a300d4dd8252e265dbd8c77e9c02ba504bb57c05": "hooks/lib/report-guard.mjs",
-  "20672f4dd405903256a5d01740e2f4deae17ea7954b177775246b2b7d74503df": "hooks/lib/verification.mjs",
+  "87bc7773448bb736fb0f3b7c961ed55bac9224e28b4de3c0e797ba6234d66bb7": "hooks/lib/verification.mjs",
   "cf08d22e24bece7c2ba44d2d59e4f3d2bcf839a463a8daa8cdd1f3df94d1ca91": "hooks/pending-stop.mjs"
  }
 }

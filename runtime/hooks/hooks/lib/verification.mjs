@@ -328,10 +328,17 @@ function isCheckTaskName(name) {
   return parts.some((p) => CHECK_TASK_WORDS.has(p));
 }
 
+// A house whose test runner has a name of its own (`lane.sh`) says so in SISO_CHECK_SCRIPTS, file names with a comma between
+// them; else every "done" after its real, passing tests is sent back.
+function isHouseCheckScript(base) {
+  return String(process.env.SISO_CHECK_SCRIPTS || '').split(',').some((name) => name.trim() !== '' && name.trim() === base);
+}
+
 function isRepoCheckScript(scriptPath) {
   const value = String(scriptPath || '').trim();
   if (!value || SYSTEM_BIN_PATH.test(value)) return false;
   const base = posix.basename(value);
+  if (isHouseCheckScript(base)) return true;
   if (CHECK_TEST_FILE.test(base) || TEST_DIR_SEGMENT.test(value)) return true;
   return CHECK_SCRIPT_STEM.test(base.replace(/\.[^.]+$/, ''));
 }
