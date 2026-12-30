@@ -21,12 +21,11 @@ if (process.argv.includes('--client')) {
       && redactSecrets(command) !== command) denyPreTool('Remove private data from the outbound command.');
   process.exit(0);
 }
-// Send guard. A 'queue' send waits behind the target's whole turn; 'auto' starts an idle thread and steers a running
-// one. So a send in any other mode becomes auto, and the message still goes, at once. A fresh-context send can never
-// steer, so it keeps the mode it asked for.
-// Because every send steers into a running turn, a send must also be worth the interruption: it carries a
-// `[from <name>] request|answer|blocked:` header so the receiver knows an agent wrote it, an ack is refused, and each
-// sender->target pair gets one request or blocker per 30 minutes and one answer per message received. The budget
+// Send guard. Peer messages must queue behind the target's running turn instead of steering it mid-flight and
+// pulling it off track before its task is done. Any non-restart send without freshContext becomes mode: 'queue'
+// (which still wakes an idle thread immediately). A fresh-context send never steers and keeps its mode.
+// Every send must also carry a `[from <name>] request|answer|blocked:` header, pure acks/agreements are refused, and
+// each sender->target pair gets one request or blocker per 30 minutes and one answer per message received. The budget
 // lives in one JSONL shared by every seat on the machine and fails open when it can't be read or written.
 if (toolName === 'mcp__t3-code__t3_thread_send') {
   const input = payload.tool_input;
@@ -37,8 +36,8 @@ if (toolName === 'mcp__t3-code__t3_thread_send') {
       process.exit(0);
     }
   }
-  if (input && typeof input === 'object' && !input.freshContext && !['auto', 'steer', 'restart'].includes(input.mode)) {
-    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...input, mode: 'auto' } } }));
+  if (input && typeof input === 'object' && !input.freshContext && !['queue', 'restart'].includes(input.mode)) {
+    process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: 'PreToolUse', updatedInput: { ...input, mode: 'queue' } } }));
   }
   process.exit(0);
 }
@@ -367,7 +366,7 @@ function isAck(body) {
   const text = body.toLowerCase().trim();
   if (!text) return true;
   if (text.length > 160 || /[?\d]|https?:|#\w/.test(text)) return false;
-  const phrases = /\b(thank you|thanks|thx|ty|cheers|received|got it|got this|ok|okay|noted|on it|will do|ack|acknowledged|understood|roger|copy that|sounds good|great|perfect|appreciated|nice|cool|all good|done)\b/g;
+  const phrases = /\b(thank you|thanks|thx|ty|cheers|received|got it|got this|ok|okay|noted|on it|will do|ack|acknowledged|understood|roger|copy that|sounds good|sounds fair|makes sense|agreed|agree|confirmed|standing by|holding|great|perfect|appreciated|nice|cool|all good|done)\b/g;
   const filler = new Set(['and', 'all', 'it', 'the', 'that', 'this', 'your', 'message', 'msg', 'a', 'i', 'im', 'ill', 'will', 'so', 'much', 'very', 'for', 'too', 'yes', 'yep', 'sure', 'here', 'now', 'mate', 'team', 'both', 'again', 'loud', 'clear']);
   const words = text.replace(phrases, ' ').replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(Boolean);
   return words.every((word) => filler.has(word));
