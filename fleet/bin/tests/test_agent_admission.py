@@ -34,19 +34,21 @@ class Admission(unittest.TestCase):
                              (snapshot(reasons=["memory-pressure"]), normal()), (snapshot(ram_mib=67), normal())]:
             self.assertEqual(ROOM["agent_decision"](room, sample, [])["slots"], 0)
 
-    def test_a_machine_busy_with_builds_still_takes_agents(self):
-        # 22 Dec 2026: other agents' builds held the Mini at load 187 on 10, and it refused every new agent with 2.8 GiB free.
-        # 25 Dec 2026: CI moved off Mini (ours -> GitHub, a client's -> GCP), so Mini caps per-agent reserve at 384 MiB (2818 // 384 = 7).
-        busy = dict(normal(), load1=190.0, load5=187.6, p90_harness_mib=700)
-        result = ROOM["agent_decision"](snapshot(ram_mib=2818), busy, [])
+    def test_a_machine_busy_with_builds_still_takes_agents_until_sustained_overload(self):
+        # Moderate build load still admits new thinking agents on the Mini (reserve capped at 384 MiB: 2818 // 384 = 7).
+        moderate = dict(normal(), load1=18.0, load5=12.0, p90_harness_mib=700)
+        result = ROOM["agent_decision"](snapshot(ram_mib=2818), moderate, [])
         self.assertEqual((result["verdict"], result["slots"], result["reasons"]), ("available", 7, []))
-        # The owner works on the laptop and other work runs on the worker.
-        # Both refuse new agents after sustained overload but allow short spikes.
-        for host in ("laptop", "worker"):
-            result = ROOM["agent_decision"](snapshot(host=host), busy, [])
+        # Sustained overload (load5 >= cores*2) or runaway spike (load1 >= cores*3) gates ALL hosts including Mini.
+        overloaded = dict(normal(), load1=156.44, load5=132.17, p90_harness_mib=700)
+        runaway = dict(normal(), load1=32.0, load5=8.0, p90_harness_mib=700)
+        for host in ("mini", "laptop", "worker"):
+            result = ROOM["agent_decision"](snapshot(host=host), overloaded, [])
             self.assertEqual((result["slots"], result["reasons"]), (0, ["sustained load"]))
-            calm = ROOM["agent_decision"](snapshot(host=host, ram_mib=2818), dict(busy, load5=3.0), [])
-            self.assertEqual((calm["verdict"], calm["slots"]), ("available", 3))
+            spike = ROOM["agent_decision"](snapshot(host=host), runaway, [])
+            self.assertEqual((spike["slots"], spike["reasons"]), (0, ["sustained load"]))
+            calm = ROOM["agent_decision"](snapshot(host=host, ram_mib=2818), dict(overloaded, load1=4.0, load5=3.0), [])
+            self.assertEqual((calm["verdict"], calm["slots"]), ("available", 7 if host == "mini" else 3))
 
     def test_family_only_once_without_arguments_or_ids_in_receipt(self):
         rows = ("912345 1 99 /System/T3\n2 912345 2048 /opt/claude\n3 2 1024 /bin/claude\n"

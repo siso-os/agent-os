@@ -31,18 +31,26 @@ fn the_incident_refuses_every_start_with_an_empty_job_list() {
 }
 
 #[test]
-fn a_machine_busy_with_builds_still_takes_agents() {
-    let mut busy = normal();
-    (busy.load1, busy.load5, busy.workers.p90_harness_mib) = (190.0, 187.6, 700);
-    let d = agent_decision(room("mini", 2818, 8192, &[]), busy.clone(), &[]);
+fn a_machine_busy_with_builds_still_takes_agents_until_sustained_overload() {
+    let mut moderate = normal();
+    (moderate.load1, moderate.load5, moderate.workers.p90_harness_mib) = (18.0, 12.0, 700);
+    let d = agent_decision(room("mini", 2818, 8192, &[]), moderate.clone(), &[]);
     assert_eq!((d.verdict, d.slots, d.reserve_mib, d.reasons), ("available", 7, 384, vec![]));
-    for host in ["laptop", "worker"] {
-        let d = agent_decision(room(host, 6144, 8192, &[]), busy.clone(), &[]);
-        assert_eq!((d.slots, d.reasons), (0, vec!["sustained load"]));
-        let mut calm = busy.clone();
-        calm.load5 = 3.0;
+
+    let mut overloaded = normal();
+    (overloaded.load1, overloaded.load5, overloaded.workers.p90_harness_mib) = (156.44, 132.17, 700);
+    let mut runaway = normal();
+    (runaway.load1, runaway.load5, runaway.workers.p90_harness_mib) = (32.0, 8.0, 700);
+    for host in ["mini", "laptop", "worker"] {
+        let d = agent_decision(room(host, 6144, 8192, &[]), overloaded.clone(), &[]);
+        assert_eq!((d.slots, d.reasons), (0, vec!["sustained load"]), "{host} sustained load5");
+        let r = agent_decision(room(host, 6144, 8192, &[]), runaway.clone(), &[]);
+        assert_eq!((r.slots, r.reasons), (0, vec!["sustained load"]), "{host} runaway load1");
+        let mut calm = overloaded.clone();
+        (calm.load1, calm.load5) = (4.0, 3.0);
         let d = agent_decision(room(host, 2818, 8192, &[]), calm, &[]);
-        assert_eq!((d.verdict, d.slots, d.reserve_mib), ("available", 3, 875));
+        let expected = if host == "mini" { (7, 384) } else { (3, 875) };
+        assert_eq!((d.verdict, d.slots, d.reserve_mib), ("available", expected.0, expected.1));
     }
 }
 

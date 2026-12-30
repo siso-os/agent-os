@@ -378,10 +378,9 @@ def legacy_starts(root, stamp):
 
 
 def agent_decision(room, sample, starts):
-    """Agents wait on the network about 95% of the time; builds and tests are what fill the processors, and those have
-    their own gate (`siso-room burst`). So the Mini refuses a new agent for real memory or disk pressure, never because
-    it is busy. The laptop and the worker also refuse at twice their processors for five minutes: the owner works on one
-    and other work runs on the other."""
+    """Agents wait on the network most of the time, so moderate build bursts still admit new agents. Every host —
+    including the Mini — refuses new starts under sustained load (`load5 >= cores * 2`) or runaway spikes
+    (`load1 >= cores * 3`) so bursts cannot spiral into swap and I/O thrashing."""
     cores = count(sample["cores"])
     p90_base = count(sample.get("p90_harness_mib", sample["p90_family_mib"]))
     if room["host"] == "mini":
@@ -389,9 +388,9 @@ def agent_decision(room, sample, starts):
     else:
         estimate = max(256, min(1536, math.ceil(1.25 * p90_base)))
     recent = len(starts)
-    # Transient 1-minute CPU bursts from tests/builds must NOT block new thinking agents.
+    # Transient 1-minute CPU bursts from tests/builds below the runaway ceiling do not block thinking agents.
     reasons = [r for r in room["reasons"] if r not in AGENT_NON_BLOCKING_REASONS]
-    if room["host"] != "mini" and sample["load5"] >= cores * 2:
+    if sample["load5"] >= cores * 2 or sample["load1"] >= cores * 3:
         reasons.append("sustained load")
     by_memory = (room["ram_mib"] - sum(peak for _, peak in starts)) // estimate
     by_storage = room["disk_mib"] // AGENT_DISK_MIB - recent
