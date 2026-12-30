@@ -24,7 +24,7 @@ The installer writes versioned source under `~/.siso/agent-hooks/`, merges SISO-
 | `context-guard` | `baseline` | Warns when the conversation crosses a configurable size threshold |
 | `safety-guard` | `baseline` | Blocks destructive broad commands, privacy leaks in public commands, and cross-house T3 launches |
 | `skill-events` | `baseline` | Logs privacy-reduced skill invocation telemetry without prompts or replies |
-| `verify-stop` | `baseline` | Requires a post-mutation verification command before a completion claim |
+| `verify-stop` | `baseline` | Requires a post-mutation verification command before a completion claim. A test runner with a name of its own is named in `SISO_CHECK_SCRIPTS=lane.sh,other.sh` |
 | `verification-state` | `baseline` | Tracks file mutations and verification commands from tool lifecycle events |
 | `pending-stop` | `baseline` | Stops a turn ending while the session's own background command or PR is still open |
 | `scar-distill` | `baseline` | Asks once a session for a test, a `SCARS.json` row or a `siso-scar capture` when a reply says a real fault was fixed and nothing guards it (`SISO_SCAR_DISTILL=0` turns it off) |

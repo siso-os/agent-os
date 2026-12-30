@@ -650,3 +650,27 @@ test('pending-stop ignores failed gh pr create that prints an existing PR URL', 
   });
   assert.equal(out.stdout.trim(), '');
 });
+
+test('SISO_CHECK_SCRIPTS names a house test runner: a passing run counts, a failing or unread one does not', () => {
+  const before = process.env.SISO_CHECK_SCRIPTS;
+  const passed = { output: { stdout: ' Test Files  1 passed (1)\n      Tests  4 passed (4)', stderr: '' } };
+  const failed = { output: { stdout: ' Test Files  1 failed (1)\n      Tests  1 failed | 3 passed (4)', stderr: '' } };
+  const runs = [
+    'bash bin/lane.sh src/a',
+    'timeout 600 bin/lane.sh src/a 2>&1 | tail -5',
+    'cd pkg/one && bash ../../bin/lane.sh src/a 2>&1 | grep -E "Tests|FAIL"'
+  ];
+  try {
+    delete process.env.SISO_CHECK_SCRIPTS;
+    for (const cmd of runs) assert.equal(analyzeShellCommand(cmd, passed).verifiedAtEnd, false, `unnamed: ${cmd}`);
+    process.env.SISO_CHECK_SCRIPTS = 'other.sh, lane.sh';
+    for (const cmd of runs) assert.equal(analyzeShellCommand(cmd, passed).verifiedAtEnd, true, cmd);
+    for (const cmd of runs.slice(1)) assert.equal(analyzeShellCommand(cmd, failed).verifiedAtEnd, false, `failing: ${cmd}`);
+    for (const cmd of ['cat bin/lane.sh', 'bash bin/lane.sh --help', 'bash /tmp/lane.sh a', 'bash bin/not-lane.sh a']) {
+      assert.equal(analyzeShellCommand(cmd, passed).verifiedAtEnd, false, cmd);
+    }
+  } finally {
+    if (before === undefined) delete process.env.SISO_CHECK_SCRIPTS;
+    else process.env.SISO_CHECK_SCRIPTS = before;
+  }
+});
