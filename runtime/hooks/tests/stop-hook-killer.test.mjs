@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { hasVerifiedPassOutput, isCodeMutationPayload, isMutationCommand, isVerificationCommand, responseSucceeded } from '../hooks/lib/verification.mjs';
+import { analyzeShellCommand, hasVerifiedPassOutput, isCodeMutationPayload, isMutationCommand, isVerificationCommand, responseSucceeded, showsFailure } from '../hooks/lib/verification.mjs';
 import { checkStop, needlessAsk } from '../hooks/ask-check.mjs';
 import { execSignal } from '../hooks/lib/exec-signal.mjs';
 
@@ -517,6 +517,109 @@ test('verify-stop piped output proof and git-truth temp-mutation handling', (t) 
     const res = runStop({ session_id: sid, cwd: dir, transcript_path: emptyTranscript, last_assistant_message: 'Implemented and shipped.' });
     assert.equal(res.status, 0, res.stderr);
     assert.equal(res.stdout.trim(), '', 'committing already-verified code without further edits must allow');
+  }
+});
+
+test('verify-stop 0-of-7 regressions: || true/colon, in-command mktemp writes, cp/mv destinations, and piped failure before later pass', (t) => {
+  // Unit-level checks on analyzeShellCommand, isMutationCommand, and showsFailure.
+  assert.equal(isMutationCommand('cp /tmp/new.py app.py'), true);
+  assert.equal(isMutationCommand('mv /tmp/new.py app.py'), true);
+  assert.equal(isMutationCommand('mv app.py /tmp/old.py'), true);
+  assert.equal(isMutationCommand('cp -t . /tmp/new.py'), true);
+  assert.equal(isMutationCommand('cp /tmp/a.py /tmp/b.py'), false);
+  assert.equal(isMutationCommand('cp app.py /tmp/backup.py'), false);
+  assert.equal(isMutationCommand('mv /tmp/a.py /tmp/b.py'), false);
+  assert.equal(isMutationCommand('cp /tmp/a.py /tmp/../app.py'), true);
+
+  assert.equal(showsFailure('# tests 5\n# pass 2\n# fail 3\n0 problems\n'), true);
+  assert.equal(showsFailure('✔ handles 1 failed retry\n# tests 5\n# pass 5\n# fail 0\n0 problems\n'), false);
+  assert.equal(showsFailure(''), false);
+
+  // Case 1 (`agent-os-05`): `| tail -20 || true` / `|| :` proved by output; `|| echo OK` rejected even if output says OK.
+  assert.equal(analyzeShellCommand('python3 -m pytest -q tests 2>&1 | tail -20 || true', { output: '50 passed in 0.8s\n' }).verifiedAtEnd, true);
+  assert.equal(analyzeShellCommand('npm test || true', { output: '# tests 5\n# pass 5\n# fail 0\n' }).verifiedAtEnd, true);
+  assert.equal(analyzeShellCommand('npm test || :', { output: '# tests 5\n# pass 5\n# fail 0\n' }).verifiedAtEnd, true);
+  assert.equal(analyzeShellCommand('npm test || true', { output: '' }).verifiedAtEnd, false);
+  assert.equal(analyzeShellCommand('npm test || true', { output: '# tests 5\n# pass 3\n# fail 2\n' }).verifiedAtEnd, false);
+  assert.equal(analyzeShellCommand('npm test || echo OK', { output: 'OK\n' }).verifiedAtEnd, false);
+
+  // Case 2 (`great-library-10`): temp-only writes under $(mktemp -d) in same command do not cancel earlier passing check; traversal/reassignment does.
+  assert.equal(analyzeShellCommand('npm test && d=$(mktemp -d) && mkdir -p "$d/sub" && echo x > "$d/sub/f.py" && rm -rf "$d"').verifiedAtEnd, true);
+  assert.equal(analyzeShellCommand("npm test && d=$(mktemp -d) && cat <<'EOF' > \"$d/smoke.py\"\nprint(1)\nEOF").verifiedAtEnd, true);
+  assert.equal(analyzeShellCommand('npm test && d=$(mktemp -d) && echo x > "$d/../app.py"').verifiedAtEnd, false);
+  assert.equal(analyzeShellCommand('npm test && d=$(mktemp -d) && d=src && echo x > "$d/app.py"').verifiedAtEnd, false);
+
+  // Case 3: `cp /tmp/new.py app.py` (or `mv` touching repo) in same command cancels earlier passing check; `/tmp` dest does not.
+  assert.equal(analyzeShellCommand('npm test && cp /tmp/new.py app.py').verifiedAtEnd, false);
+  assert.equal(analyzeShellCommand('npm test && mv /tmp/new.py app.py').verifiedAtEnd, false);
+  assert.equal(analyzeShellCommand('npm test && mv app.py /tmp/old.py').verifiedAtEnd, false);
+  assert.equal(analyzeShellCommand('npm test && cp app.py /tmp/backup.py').verifiedAtEnd, true);
+
+  // Case 4: earlier piped/masked failure is not covered by a later passing check.
+  assert.equal(
+    analyzeShellCommand('node --test a.test.ts | tail; python3 bin/check-repo.py', {
+      output: '# tests 5\n# pass 2\n# fail 3\ncheck-repo: 1503 files, 7 checks, 0 problems\n'
+    }).verifiedAtEnd,
+    false
+  );
+  assert.equal(
+    analyzeShellCommand('node --test a.test.ts || true; python3 bin/check-repo.py', {
+      output: '# tests 5\n# pass 2\n# fail 3\ncheck-repo: 1503 files, 7 checks, 0 problems\n'
+    }).verifiedAtEnd,
+    false
+  );
+  assert.equal(
+    analyzeShellCommand('node --test a.test.ts | tail; python3 bin/check-repo.py', {
+      output: '✔ handles 1 failed retry\n# tests 5\n# pass 5\n# fail 0\ncheck-repo: 1503 files, 7 checks, 0 problems\n'
+    }).verifiedAtEnd,
+    true
+  );
+
+  // End-to-end verification-state.mjs + verify-stop.mjs checks for all 4 cases.
+  const makeGitRepo = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'verify-stop-0of7-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const git = (...args) => spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@x.invalid', ...args], { encoding: 'utf8' });
+    assert.equal(git('init', '-q').status, 0);
+    writeFileSync(join(dir, 'app.py'), 'value = 1\n');
+    assert.equal(git('add', 'app.py').status, 0);
+    assert.equal(git('commit', '-q', '-m', 'init').status, 0);
+    return dir;
+  };
+  const home = mkdtempSync(join(tmpdir(), 'verify-stop-0of7-state-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { ...process.env, SISO_STATE_HOME: home };
+  const emptyTranscript = join(home, 'empty.jsonl');
+  writeFileSync(emptyTranscript, '');
+  const runState = (payload) => spawnSync(process.execPath, [join(hooks, 'verification-state.mjs')], {
+    input: JSON.stringify(payload), encoding: 'utf8', env
+  });
+  const runStop = (payload) => spawnSync(process.execPath, [join(hooks, 'verify-stop.mjs')], {
+    input: JSON.stringify(payload), encoding: 'utf8', env
+  });
+
+  const e2eCases = [
+    ['case1-pytest-or-true-pass', 'python3 -m pytest -q tests 2>&1 | tail -20 || true', '50 passed in 0.8s\n', false, false],
+    ['case1-or-colon-pass', 'npm test || :', '# tests 5\n# pass 5\n# fail 0\n', false, false],
+    ['case1-or-echo-ok-block', 'npm test || echo OK', 'OK\n', false, true],
+    ['case1-or-true-fail-block', 'python3 -m pytest -q tests 2>&1 | tail -20 || true', '49 passed, 1 failed in 0.8s\n', false, true],
+    ['case2-same-cmd-mktemp-allow', 'npm test && d=$(mktemp -d) && echo x > "$d/f.py" && rm -rf "$d"', '# tests 5\n# pass 5\n# fail 0\n', false, false],
+    ['case2-same-cmd-traversal-block', 'npm test && d=$(mktemp -d) && echo x > "$d/../app.py"', '# tests 5\n# pass 5\n# fail 0\n', true, true],
+    ['case3-same-cmd-cp-to-repo-block', 'npm test && cp /tmp/new.py app.py', '# tests 5\n# pass 5\n# fail 0\n', true, true],
+    ['case3-same-cmd-cp-to-tmp-allow', 'npm test && cp app.py /tmp/backup.py', '# tests 5\n# pass 5\n# fail 0\n', false, false],
+    ['case4-piped-fail-then-pass-block', 'node --test a.test.ts | tail; python3 bin/check-repo.py', '# tests 5\n# pass 2\n# fail 3\ncheck-repo: 1503 files, 7 checks, 0 problems\n', false, true],
+    ['case4-piped-pass-then-pass-allow', 'node --test a.test.ts | tail; python3 bin/check-repo.py', '# tests 5\n# pass 5\n# fail 0\ncheck-repo: 1503 files, 7 checks, 0 problems\n', false, false]
+  ];
+  for (const [id, command, stdout, mutateDisk, expectBlock] of e2eCases) {
+    const dir = makeGitRepo();
+    writeFileSync(join(dir, 'app.py'), `value = '${id}'\n`);
+    runState({ session_id: id, cwd: dir, tool_name: 'Edit', tool_input: { file_path: join(dir, 'app.py') }, tool_response: { ok: true } });
+    if (mutateDisk) writeFileSync(join(dir, 'app.py'), `value = '${id}-after'\n`);
+    runState({ session_id: id, cwd: dir, tool_name: 'Bash', tool_input: { command }, tool_response: { stdout, stderr: '', interrupted: false } });
+    const res = runStop({ session_id: id, cwd: dir, transcript_path: emptyTranscript, last_assistant_message: 'Fixed and complete.' });
+    assert.equal(res.status, 0, res.stderr);
+    if (expectBlock) assert.equal(JSON.parse(res.stdout).decision, 'block', `expected block for ${id}`);
+    else assert.equal(res.stdout.trim(), '', `expected allow for ${id}`);
   }
 });
 

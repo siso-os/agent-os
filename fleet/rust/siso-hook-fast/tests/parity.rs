@@ -187,6 +187,10 @@ fn cases(work: &Path) -> Vec<Case> {
         ("node --test a.test.ts | tail -12", "# tests 5\n# pass 3\n# fail 2\n"),
         ("python3 bin/check-repo.py | tail -5", "check-repo: 1503 files, 7 checks, no problems\n"),
         ("pytest | tail -5", "50 passed in 0.8s\n"),
+        ("python3 -m pytest -q tests 2>&1 | tail -20 || true", "50 passed in 0.8s\n"),
+        ("npm test || echo OK", "OK\n"),
+        ("cp /tmp/new.py app.py", ""),
+        ("node --test a.test.ts | tail; python3 bin/check-repo.py", "# tests 5\n# pass 2\n# fail 3\ncheck-repo: 1503 files, 7 checks, 0 problems\n"),
     ] {
         let mut call = bash(command);
         call["session_id"] = json!("s");
