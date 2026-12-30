@@ -56,9 +56,10 @@ class GitHub:
         return [p['sha'] for p in json.loads(self.gh('api', f'repos/{repo}/commits/{sha}'))['parents']]
 
     def job_log(self, repo, url):
-        """The log of the Actions job a check points at, or None when it points elsewhere."""
+        """The log of the Actions job a check points at, or None when it points elsewhere.
+        Without the flag gh prints nothing of a log that holds colour codes."""
         job = JOB.search(url or '')
-        return self.gh('api', f'repos/{repo}/actions/jobs/{job.group(1)}/logs') if job else None
+        return self.gh('api', f'repos/{repo}/actions/jobs/{job.group(1)}/logs', '--allow-escape-sequences') if job else None
 
     def merge(self, repo, pr, sha):
         self.gh('pr', 'merge', str(pr), '--repo', repo, '--squash', '--match-head-commit', sha, '--delete-branch')

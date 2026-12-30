@@ -244,7 +244,7 @@ def why_red(repo, check):
     if not check.get('databaseId'):
         return first_line(check.get('description') or '')
     try:
-        log = subprocess.run(['gh', 'api', f"repos/{repo}/actions/jobs/{check['databaseId']}/logs"], capture_output=True, text=True, errors='replace', timeout=60)
+        log = subprocess.run(['gh', 'api', f"repos/{repo}/actions/jobs/{check['databaseId']}/logs", '--allow-escape-sequences'], capture_output=True, text=True, errors='replace', timeout=60)
     except subprocess.TimeoutExpired:
         return ''
     script = False
