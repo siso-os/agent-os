@@ -55,7 +55,7 @@
  "model-guard": {
   "22707236c1c6a365d940803a9e66d8a3cae9014130ae2e894418c7bc81b0f0ec": "hooks/lib/common.mjs",
   "06e52c4d879d8428628801011d8773daa5de5765b1aa8ff1219b1832aa3c1280": "hooks/lib/overlay.mjs",
-  "f8fdb91bd571df9e28e99ea81eccf95f450b38bbef7b8d9ded8fc9e9337656ca": "hooks/model-guard.mjs"
+  "e8e74572c65cd9941ce7872c353a81f9639e9b9c243f68d45f858a16da2397f8": "hooks/model-guard.mjs"
  },
  "read-dedupe": {
   "22707236c1c6a365d940803a9e66d8a3cae9014130ae2e894418c7bc81b0f0ec": "hooks/lib/common.mjs",

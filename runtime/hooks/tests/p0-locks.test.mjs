@@ -293,3 +293,76 @@ test('model-guard caps writers in a Git checkout only: a project folder that is 
     assert.equal(denied('create_threads', { threads: [{ ...writer, projectId: 'proj' }, { ...writer, projectId: 'proj' }] }, root), capped, `two at once, by project, in ${root}`);
   }
 });
+
+test('model-guard allows explicit audited [WAIVER:scout-model <owner words and date>] without weakening banned-model gates', () => {
+  const waiverLog = join(mkdtempSync(join(tmpdir(), 'siso-scout-waiver-')), 'waivers.jsonl');
+  const env = { SISO_MODEL_RULE_TOOLS: fakeTools, SISO_SCOUT_WAIVER_LOG: waiverLog };
+
+  // Without waiver, Astra on research is refused and guidance names [WAIVER:scout-model ...]
+  const deniedNoWaiver = run('hooks/model-guard.mjs', {
+    tool_name: 'mcp__t3-code__delegate_task',
+    tool_input: { role: 'research', task: 'inspect UI', target: { providerInstanceId: 'sisoHubCodex', model: 'gpt-6.3-astra' } },
+  }, [], env);
+  assert.match(deniedNoWaiver.stdout, /"deny"/);
+  assert.match(deniedNoWaiver.stdout, /\[WAIVER:scout-model/);
+
+  // Empty or trivial waivers are still refused
+  for (const badTask of ['[WAIVER:scout-model] inspect UI', '[WAIVER:scout-model: ok] inspect UI']) {
+    const res = run('hooks/model-guard.mjs', {
+      tool_name: 'mcp__t3-code__delegate_task',
+      tool_input: { role: 'research', task: badTask, target: { providerInstanceId: 'sisoHubCodex', model: 'gpt-6.3-astra' } },
+    }, [], env);
+    assert.match(res.stdout, /"deny"/, badTask);
+  }
+
+  // Valid owner waiver allows approved non-scout model & effort and logs structured audit receipt
+  const allowed = run('hooks/model-guard.mjs', {
+    tool_name: 'mcp__t3-code__delegate_task',
+    tool_input: {
+      role: 'research',
+      task: '[WAIVER:scout-model owner 2026-12-30: Astra only sub-agents] inspect UI components',
+      target: { providerInstanceId: 'sisoHubCodex', model: 'gpt-6.3-astra', options: { reasoningEffort: 'high' } },
+    },
+  }, [], env);
+  assert.equal(allowed.stdout, '');
+
+  const allowedAgy = run('hooks/model-guard.mjs', {
+    toolCall: {
+      name: 'mcp_t3-code_a7dd9d11_delegate_task',
+      args: {
+        role: 'research',
+        task: '[WAIVER:scout-model owner 2026-12-30: Astra only sub-agents] inspect UI',
+        target: { providerInstanceId: 'sisoHubCodex', model: 'gpt-6.3-astra' },
+      },
+    },
+  }, ['--agy'], env);
+  assert.equal(allowedAgy.stdout, '{}');
+
+  const lines = readFileSync(waiverLog, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].role, 'research');
+  assert.deepEqual(lines[0].models, ['gpt-6.3-astra']);
+  assert.match(lines[0].reason, /owner 2026-12-30/);
+
+  // Banned model (Sol) and omitted model name are STILL denied even with a valid scout waiver
+  const realTools = join(root, '..', '..', 'fleet', 'tools');
+  const bannedWithWaiver = run('hooks/model-guard.mjs', {
+    tool_name: 'mcp__t3-code__delegate_task',
+    tool_input: {
+      role: 'research',
+      task: '[WAIVER:scout-model owner 2026-12-30: test] inspect UI',
+      target: { providerInstanceId: 'sisoHubCodex', model: 'gpt-6.2-sol' },
+    },
+  }, [], { ...env, SISO_MODEL_RULE_TOOLS: realTools });
+  assert.match(bannedWithWaiver.stdout, /gpt-6\.2-sol is denied/);
+
+  const omittedModelWithWaiver = run('hooks/model-guard.mjs', {
+    tool_name: 'mcp__t3-code__delegate_task',
+    tool_input: {
+      role: 'research',
+      task: '[WAIVER:scout-model owner 2026-12-30: test] inspect UI',
+      target: { providerInstanceId: 'sisoHubCodex' },
+    },
+  }, [], env);
+  assert.match(omittedModelWithWaiver.stdout, /"deny"/);
+});

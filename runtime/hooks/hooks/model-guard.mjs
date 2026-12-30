@@ -11,7 +11,7 @@
 //    scout-tier threads, and replacement launches. A project folder that is no Git checkout has no cap.
 // Supports Claude and Antigravity (--agy).
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { safeId, stateRoot, stripToolName as strip, writeJsonAtomic } from './lib/common.mjs';
@@ -39,6 +39,8 @@ const SCOUT_CHOICES = 'gemini-helium, claude-haiku-5-5, or claude-sonnet-5-5 on 
 const GOOGLE_LOGIN = /^antigravity/i;
 const SCOUT_TITLE_RE = /^(?:scout|research|audit|review)\b|\b(?:read[- ]?only)\b/i;
 const WAIVER_RE = /\[WAIVER:multi-writer\b/i;
+const SCOUT_WAIVER_RE = /\[WAIVER:scout-model\b([^\]]*)\]/i;
+const MIN_SCOUT_WAIVER_REASON_LEN = 6;
 const GUARDED = new RegExp(`(^|[^A-Za-z0-9])(${LAUNCH.join('|')})([^A-Za-z0-9_]|$)`);
 const LEGACY = /^(?:claude[-_. ]?)?(?:(?:opus|sonnet|haiku)[-_. ]?[1-4](?![0-9])(?:[-_.][0-9]+)*|[1-4](?:[-_.][0-9]+)*[-_. ]?(?:opus|sonnet|haiku))(?:[-_.@].*)?$/i;
 const ALLOW_LEGACY = process.env.SISO_MODEL_GUARD_ALLOW_LEGACY === '1';
@@ -159,6 +161,36 @@ function isRemoteLaunch(input, item) {
   return !local || envId !== local;
 }
 
+function extractScoutWaiver(input, item) {
+  for (const obj of [input, item]) {
+    if (!obj || typeof obj !== 'object') continue;
+    for (const k of ['task', 'message', 'prompt', 'title']) {
+      if (typeof obj[k] !== 'string') continue;
+      const m = SCOUT_WAIVER_RE.exec(obj[k]);
+      if (!m) continue;
+      const reason = m[1].replace(/^[\s:=-]+/, '').trim();
+      if (reason.replace(/\s+/g, '').length >= MIN_SCOUT_WAIVER_REASON_LEN) return reason.slice(0, 160);
+    }
+  }
+  return null;
+}
+
+function logScoutWaiver({ tool, role, models, efforts: effs, reason }) {
+  try {
+    const file = process.env.SISO_SCOUT_WAIVER_LOG || join(stateRoot(), 'scout-waivers.jsonl');
+    mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+    const entry = JSON.stringify({
+      ts: new Date().toISOString(),
+      tool,
+      role,
+      models,
+      efforts: effs,
+      reason,
+    });
+    appendFileSync(file, `${entry}\n`, { mode: 0o600 });
+  } catch {}
+}
+
 function checkScoutTier(tool, input) {
   const isNative = NATIVE.has(tool);
   const items = tool === 'create_threads' && Array.isArray(input.threads) ? input.threads : [input];
@@ -175,12 +207,18 @@ function checkScoutTier(tool, input) {
       return `model guard: read-only/scout delegate (role=${label}) must explicitly use ${SCOUT_CHOICES}.`;
     }
     const badModels = chosen.filter((m) => !isScoutModel(m, item));
-    if (badModels.length) {
-      return `model guard: read-only/scout delegate (role=${label}) must use ${SCOUT_CHOICES} (got ${badModels.join(', ')}).`;
-    }
-    const badEfforts = efforts(item).filter((e) => !SCOUT_EFFORTS.has(String(e).trim().toLowerCase()));
-    if (badEfforts.length) {
-      return `model guard: read-only/scout delegate (role=${label}) must run at medium or low effort (got ${badEfforts.join(', ')}).`;
+    const itemEfforts = efforts(item);
+    const badEfforts = itemEfforts.filter((e) => !SCOUT_EFFORTS.has(String(e).trim().toLowerCase()));
+    if (badModels.length || badEfforts.length) {
+      const waiver = extractScoutWaiver(input, item);
+      if (waiver) {
+        logScoutWaiver({ tool, role: label, models: chosen, efforts: itemEfforts, reason: waiver });
+        continue;
+      }
+      if (badModels.length) {
+        return `model guard: read-only/scout delegate (role=${label}) must use ${SCOUT_CHOICES} (got ${badModels.join(', ')}), or add [WAIVER:scout-model <owner words and date>] when the owner explicitly chose this model.`;
+      }
+      return `model guard: read-only/scout delegate (role=${label}) must run at medium or low effort (got ${badEfforts.join(', ')}), or add [WAIVER:scout-model <owner words and date>] when the owner explicitly chose it.`;
     }
   }
   return null;
