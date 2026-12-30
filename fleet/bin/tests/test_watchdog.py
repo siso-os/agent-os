@@ -4,6 +4,7 @@ import contextlib
 import copy
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -338,7 +339,7 @@ class TestCiDetectorsAndHeal(unittest.TestCase):
             "now": NOW_ISO,
             "ci": {
                 "runs": [
-                    ci_run(501, workflow="ci", status="queued", labels=["self-hosted", "linux-arm64"]),
+                    ci_run(501, workflow="ci", status="queued", created_at="2026-12-29T11:44:00Z", labels=["self-hosted", "linux-arm64"]),
                     ci_run(502, workflow="docs", status="queued", labels=["ubuntu-24.04"]),
                 ],
                 "runners": [
@@ -363,6 +364,19 @@ class TestCiDetectorsAndHeal(unittest.TestCase):
         )
         res_req = wd.evaluate(snap)
         self.assertEqual(fault_kinds(res_req), ["runner_offline"])
+
+    def test_a_runner_made_on_demand_is_offline_only_once_a_run_waited_too_long(self):
+        def faults(*ages, **runner):
+            box = {"id": 1, "name": "on-demand-1", "repo": "example-org/agent-os", "status": "offline", "labels": ["self-hosted", "linux-x64"], **runner}
+            runs = [ci_run(n, status="queued", event="pull_request", head_branch=f"t/{n}", created_at=at, labels=["self-hosted", "linux-x64"]) for n, at in enumerate(ages, 1)]
+            return fault_kinds(wd.evaluate({"now": NOW_ISO, "ci": {"runs": runs, "runners": [box] if runner.get("status") != "none" else []}}))
+
+        young, limit, old = "2026-12-29T11:59:00Z", "2026-12-29T11:45:00Z", "2026-12-29T11:44:59Z"
+        self.assertEqual(faults(young, limit), [])
+        self.assertEqual(faults(young, old), ["runner_offline"])
+        self.assertEqual(faults(young, ""), ["runner_offline"], "a run of unknown age counts as old")
+        self.assertEqual(faults(young, required=True), ["runner_offline"], "one that must always be there is missed at once")
+        self.assertEqual(faults(young, status="none"), ["runner_offline"], "no runner was ever registered for these labels")
 
     def test_ci_queue_jam_backlog_and_long_running_job(self):
         # 2 queued > 15m -> clean; 3 queued at 15m exact -> clean
@@ -584,7 +598,8 @@ class TestRoutingAndCooldown(unittest.TestCase):
 class TestCLI(unittest.TestCase):
     def _run_cli(self, argv: list[str]) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), mock.patch.dict(os.environ):
+            os.environ.pop("SISO_FLEET_ORG", None)  # the machine's own fleet, which a test must not read
             rc = wd.main(argv)
         return rc, out.getvalue(), err.getvalue()
 
