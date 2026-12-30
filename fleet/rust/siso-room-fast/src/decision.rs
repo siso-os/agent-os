@@ -64,15 +64,16 @@ pub struct Decision {
     pub reasons: Vec<&'static str>,
 }
 
-/// Agents mostly wait on the network, so the Mini refuses one only for memory or disk. The laptop and the worker
-/// also refuse after five minutes at twice their processors: the owner works on one and other work runs on the other.
+/// Agents mostly wait on the network, so normal build spikes do not block them. Every host — including the Mini —
+/// refuses new starts under sustained load (`load5 >= cores * 2`) or runaway spikes (`load1 >= cores * 3`) so
+/// bursts cannot spiral into I/O and swap thrashing.
 pub fn agent_decision(room: Room, sample: Sample, starts: &[Start]) -> Decision {
     let (least, most, share) = if room.host == "mini" { MINI_RESERVE } else { RESERVE };
     let reserve_mib = ((share * sample.workers.p90_harness_mib as f64).ceil() as i128).clamp(least, most);
     let recent = starts.len() as i128;
     let mut reasons = room.reasons.clone();
     reasons.retain(|r| !matches!(*r, "high load" | "desktop CPU stalls"));
-    if room.host != "mini" && sample.load5 >= (sample.cores * 2) as f64 {
+    if sample.load5 >= (sample.cores * 2) as f64 || sample.load1 >= (sample.cores * 3) as f64 {
         reasons.push("sustained load");
     }
     let by_memory = (room.ram_mib - starts.iter().map(|s| s.1).sum::<i128>()).div_euclid(reserve_mib);
