@@ -730,7 +730,16 @@ class SisoSeatsTests(unittest.TestCase):
         self.seats("install", check=True)
         self.push_change("kit/hooks/hooks/subagent-no-ask.mjs", "process.exit(1);\n")
         node = self.tmp / "node"
-        node.write_text("#!/bin/sh\nkill -9 $PPID\n")
+        # With PROBES=4, sibling probes can be orphaned and reparented to a subreaper (e.g. ftrace)
+        # before reading $PPID; snapshot $PPID once and only kill our actual siso-seats parent.
+        node.write_text(
+            "#!/bin/sh\n"
+            "p=$PPID\n"
+            f'if [ "$p" -eq 1 ] || [ "$p" -eq {os.getpid()} ] || [ "$p" -eq {os.getppid()} ]; then exit 0; fi\n'
+            'case "$(ps -o args= -p "$p" 2>/dev/null)" in\n'
+            '  *bin/siso-seats*) kill -9 "$p" 2>/dev/null || true ;;\n'
+            "esac\n"
+        )
         node.chmod(0o755)
         self.assertLess(self.seats("update", env={"SISO_SEATS_NODE": str(node)}, subproc=True).returncode, 0)
         self.assertEqual(self.installed(), self.sha1)
