@@ -882,21 +882,67 @@ export function responseText(response) {
   return '';
 }
 
+/** True when the output holds a failure count above zero or a crash (ignoring individual passing test-title lines). */
+export function showsFailure(output) {
+  const clean = responseText(output).replace(ANSI_ESCAPE_RE, '').trim();
+  if (!clean) return false;
+  if (HARD_FAILURE_PATTERNS.some((re) => re.test(clean))) return true;
+  const rest = clean
+    .split(/\r?\n/)
+    .filter((line) => !PASSING_TEST_LINE_RE.test(line))
+    .join('\n');
+  return NON_PASS_LINE_FAILURE_PATTERNS.some((re) => re.test(rest));
+}
+
 /**
  * Returns true ONLY when piped command output shows an unambiguous passing check/test summary
  * and zero failure/error counts or crash/missing-tool diagnostics.
  */
 export function hasVerifiedPassOutput(output) {
   const clean = responseText(output).replace(ANSI_ESCAPE_RE, '').trim();
-  if (!clean) return false;
-  if (HARD_FAILURE_PATTERNS.some((re) => re.test(clean))) return false;
+  if (!clean || showsFailure(clean)) return false;
   const nonPassText = clean
     .split(/\r?\n/)
     .filter((line) => !PASSING_TEST_LINE_RE.test(line))
     .join('\n');
   if (!nonPassText.trim()) return false;
-  if (NON_PASS_LINE_FAILURE_PATTERNS.some((re) => re.test(nonPassText))) return false;
   return PASS_SUMMARY_PATTERNS.some((re) => re.test(nonPassText));
+}
+
+function isMaskedFallback(segments, at, nextOp) {
+  if (nextOp !== '||') return false;
+  for (let j = at + 1; j < segments.length; j += 1) {
+    const t = segments[j].text.trim();
+    if (t) return /^(?:true|:)$/.test(t);
+  }
+  return false;
+}
+
+// True when every file this one command writes is under the temp folder, by path or through a variable set from a plain mktemp.
+function writesOnlyTemp(text, tempVars = EMPTY_SET) {
+  if (splitPipeline(text).length > 1) return false;
+  const words = text.trim().match(/"(?:\\.|[^"\\])*"|'[^']*'|[^\s"']+/g) || [];
+  if (words.length === 0) return false;
+  const isTemp = (word) => {
+    const w = String(word || '').replace(/^["']|["']$/g, '');
+    if (w.split('/').includes('..')) return false;
+    if (/^\/(?:private\/)?(?:var\/)?tmp\/.|^\/dev\/shm\/./.test(w)) return true;
+    const v = w.match(/^\$\{?(\w+)\}?(?:\/|$)/);
+    return Boolean(v && tempVars.has(v[1]));
+  };
+  const bare = text.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, (q) => (/^"[^\s"]*"$/.test(q) ? q.slice(1, -1) : 'Q'));
+  const redirects = [...bare.matchAll(/(?:^|[^0-9&>=-])>{1,2}\s*(?!&)(\S+)/g)].map((m) => m[1]).filter((t) => t !== '/dev/null');
+  if (!redirects.every(isTemp)) return false;
+  const files = words.slice(1).filter((w) => !w.startsWith('-'));
+  switch (words[0]) {
+    case 'mkdir': case 'touch': case 'rm': case 'mv': case 'truncate': return files.length > 0 && files.every(isTemp);
+    case 'cp':
+      if (words.some((w) => w === '-t' || w.startsWith('--target-directory'))) return false;
+      return files.length > 1 && isTemp(files.at(-1));
+    case 'sed': return files.length > 1 && files.slice(1).every(isTemp);
+    case 'echo': case 'printf': case 'cat': return redirects.length > 0;
+    default: return false;
+  }
 }
 
 function analyzeVerificationSegments(command, opts = {}) {
@@ -906,22 +952,29 @@ function analyzeVerificationSegments(command, opts = {}) {
   let sawVerification = false;
   let verifiedAtEnd = false;
   let pipedVerificationAtEnd = false;
-  for (const { text, nextOp } of segments) {
+  let sawPiped = false;
+  for (const [at, { text, nextOp }] of segments.entries()) {
     if (!text.trim()) continue;
     const segVer = evaluateSegmentVerification(text, state, depth, false);
-    if (segVer && nextOp !== '||') {
+    const masked = isMaskedFallback(segments, at, nextOp);
+    if (segVer && (nextOp !== '||' || masked)) {
       sawVerification = true;
-      if (segVer === 'direct') {
+      if (segVer === 'direct' && !masked) {
         verifiedAtEnd = true;
         pipedVerificationAtEnd = false;
       } else {
         verifiedAtEnd = false;
         pipedVerificationAtEnd = true;
+        sawPiped = true;
       }
     }
   }
   const verifiedByOutput = pipedVerificationAtEnd && opts.output !== undefined && hasVerifiedPassOutput(opts.output);
-  return { sawVerification, verifiedAtEnd: verifiedAtEnd || verifiedByOutput, pipedVerificationAtEnd };
+  return {
+    sawVerification,
+    verifiedAtEnd: (verifiedAtEnd && !(sawPiped && opts.output !== undefined && showsFailure(opts.output))) || verifiedByOutput,
+    pipedVerificationAtEnd
+  };
 }
 
 export function isMutationCommand(command) {
@@ -934,9 +987,10 @@ export function isMutationCommand(command) {
     .replace(/[=-]>/g, '  ');
   // Purely redirecting output to /tmp/ or piping a verification command into tee /tmp/... is not a repo code mutation.
   const hasFileRedirect = /(?:^|[^<>0-9-])>{1,2}\s*(?!&)(?!\/tmp\/|\/var\/tmp\/|\/dev\/null\b)\S/.test(stripped);
-  const hasCmdMutation = /(?:^|[;&|]\s*)(?:(?:sudo|env|command|timeout\s+\S+)\s+)*(?:sed\s+(?:[^\n;&|]*\s)?-i\b|perl\s+(?:[^\n;&|]*\s)?-pi\b|(?:cp|mv|rm|touch|mkdir|install|truncate|patch)\b(?!\s+(?:-[a-zA-Z]+\s+)*\/(?:tmp|var\/tmp)\/)|git\s+(?:apply|checkout|reset|restore|clean)\b|npm\s+(?:install|uninstall|update)\b)/i.test(stripped);
+  const hasCmdMutation = /(?:^|[;&|]\s*)(?:(?:sudo|env|command|timeout\s+\S+)\s+)*(?:sed\s+(?:[^\n;&|]*\s)?-i\b|perl\s+(?:[^\n;&|]*\s)?-pi\b|(?:cp|mv)\b|(?:rm|touch|mkdir|install|truncate|patch)\b(?!\s+(?:-[a-zA-Z]+\s+)*\/(?:tmp|var\/tmp)\/)|git\s+(?:apply|checkout|reset|restore|clean)\b|npm\s+(?:install|uninstall|update)\b)/i.test(stripped);
   const hasNonTmpTee = /(?:^|[;&|]\s*)tee\b(?!\s+(?:-a\s+)*\/(?:tmp|var\/tmp)\/)/i.test(stripped);
-  return hasFileRedirect || hasCmdMutation || (hasNonTmpTee && !isVerificationCommand(raw));
+  const rawMut = hasFileRedirect || hasCmdMutation || (hasNonTmpTee && !isVerificationCommand(raw));
+  return rawMut && !writesOnlyTemp(raw);
 }
 
 export function isVerificationCommand(command, output) {
@@ -953,26 +1007,35 @@ export function analyzeShellCommand(command, opts = {}) {
   const state = { pipefail: Boolean(opts.pipefail), inTempDir: Boolean(opts.inTempDir), stack: [] };
   const depth = opts.depth ?? 0;
   let sawMutation = false;
+  const tempVars = new Set();
   let sawVerification = false;
   let verifiedAtEnd = false;
   let pipedVerificationAtEnd = false;
-  for (const { text, nextOp } of segments) {
+  let sawPiped = false;
+  for (const [at, { text, nextOp }] of segments.entries()) {
     if (!text.trim()) continue;
-    const segMut = isMutationCommand(text);
+    const made = text.trim().match(/^(?:(?:local|export)\s+)?(\w+)=["']?\$\(mktemp(?:\s+(?:-d|-q|-u|-t\s+[\w.-]+|\/(?:var\/)?tmp\/[\w.X-]+))*\s*\)["']?$/);
+    if (made) tempVars.add(made[1]);
+    else for (const m of text.matchAll(/(?:^|\s)(\w+)=/g)) tempVars.delete(m[1]);
+    // `cp /tmp/new.py app.py` writes the repo: what counts is where a copy goes, not where it comes from.
+    const segMut = (isMutationCommand(text) || /^(?:cp|mv)\s/.test(text.trim())) && !writesOnlyTemp(text, tempVars);
     const segVer = evaluateSegmentVerification(text, state, depth, true);
     if (segMut) {
       sawMutation = true;
       verifiedAtEnd = false;
       pipedVerificationAtEnd = false;
     }
-    if (segVer && !segMut && nextOp !== '||') {
+    // `check || true` / `check || :` hides the exit code just as a pipe does, so there too only the output can prove it.
+    const masked = isMaskedFallback(segments, at, nextOp);
+    if (segVer && !segMut && (nextOp !== '||' || masked)) {
       sawVerification = true;
-      if (segVer === 'direct') {
+      if (segVer === 'direct' && !masked) {
         verifiedAtEnd = true;
         pipedVerificationAtEnd = false;
       } else {
         verifiedAtEnd = false;
         pipedVerificationAtEnd = true;
+        sawPiped = true;
       }
     }
   }
@@ -980,7 +1043,8 @@ export function analyzeShellCommand(command, opts = {}) {
   return {
     sawMutation,
     sawVerification,
-    verifiedAtEnd: verifiedAtEnd || verifiedByOutput,
+    // A later check that passes does not cover a piped/masked one whose output shows failures.
+    verifiedAtEnd: (verifiedAtEnd && !(sawPiped && opts.output !== undefined && showsFailure(opts.output))) || verifiedByOutput,
     pipedVerificationAtEnd
   };
 }
