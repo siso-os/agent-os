@@ -984,6 +984,9 @@ def check_ci(
     # 3a. runner_offline: required self-hosted runner offline while runs are queued for its label
     # Group queued label requirements by (repo, tuple(labels))
     queued_reqs: dict[tuple[str, tuple[str, ...]], list[int]] = {}
+    # A runner made on demand registers because a run waits, so between two runs it is offline and nothing is wrong. It is a fault
+    # once a run waited past the jam limit. A run of unknown age counts as old.
+    fresh: set[int] = set()
     for run in runs:
         if not isinstance(run, dict):
             continue
@@ -993,6 +996,9 @@ def check_ci(
             continue
         repos_seen.add(repo)
         status = (_first_str(run, "status") or "").lower()
+        since = _try_parse_time(_first_str(run, "created_at", "createdAt"))
+        if since and (now - since).total_seconds() <= queue_jam_wait_min * 60:
+            fresh.add(rid)
 
         # Check run-level labels when queued
         if status in QUEUED_RUN_STATUSES:
@@ -1030,6 +1036,8 @@ def check_ci(
 
         if not online or offline_required:
             unique_runs = sorted(set(waiting_run_ids))
+            if matching and not offline_required and fresh.issuperset(unique_runs):
+                continue
             offline_names = sorted({_first_str(r, "name") or str(r.get("id", "unknown")) for r in (offline_required or offline_all)})
             label_str = ",".join(label_tuple)
             if not matching:
