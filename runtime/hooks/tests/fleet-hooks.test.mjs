@@ -841,15 +841,20 @@ test('model-guard never denies when the rule cannot be read: missing, crashing, 
   }
 });
 
-test('model-guard is never blind: with no key and no siso-os-live it reads the rule beside siso-route or in ~/Projects/siso-os', () => {
-  const byRoute = mkdtempSync(join(tmpdir(), 'guard-home-')), byProjects = mkdtempSync(join(tmpdir(), 'guard-home-'));
+test('model-guard is never blind: a kit has the rule beside its hooks, and hooks alone read the one beside siso-route', () => {
+  const kit = mkdtempSync(join(tmpdir(), 'guard-kit-')), empty = mkdtempSync(join(tmpdir(), 'guard-home-')), byRoute = mkdtempSync(join(tmpdir(), 'guard-home-'));
+  cpSync(join(root, 'hooks'), join(kit, 'hooks', 'hooks'), { recursive: true });
+  const ask = (model, HOME) => spawnSync(process.execPath, [join(kit, 'hooks/hooks/model-guard.mjs')], { input: JSON.stringify(delegate({ model })),
+    encoding: 'utf8', env: { PATH: process.env.PATH, HOME, TMPDIR: tmpdir(), SISO_OVERLAY: '0' } }).stdout;
+  assert.match(ask('gpt-6.2-sol', empty), /could not be read/, 'the hooks alone, with no rule anywhere: said, not hidden');
   mkdirSync(join(byRoute, '.local', 'bin'), { recursive: true });
   symlinkSync(join(ruleRoot, 'bin', 'siso-route'), join(byRoute, '.local', 'bin', 'siso-route'));
-  mkdirSync(join(byProjects, 'Projects'));
-  symlinkSync(ruleRoot, join(byProjects, 'Projects', 'siso-os'));
-  for (const HOME of [byRoute, byProjects]) {
-    assert.match(modelGuard(delegate({ provider: 'codex', model: 'gpt-6.2-sol' }), { HOME, SISO_MODEL_RULE_TOOLS: '' }).deny, /denied/, HOME);
-    assert.equal(modelGuard(delegate({ provider: 'claudeAgent', model: 'claude-opus-5-5' }), { HOME, SISO_MODEL_RULE_TOOLS: '' }).raw, '', HOME);
+  assert.match(ask('gpt-6.2-sol', byRoute), /denied \(Sol\)/, 'the hooks alone, beside siso-route');
+  mkdirSync(join(kit, 'fleet', 'tools', 'control_plane'), { recursive: true });
+  writeFileSync(join(kit, 'fleet', 'tools', 'control_plane', 'route.py'), "def launch_refusal(model, helper=False):\n    return 'the rule of this kit' if 'sol' in model else None\n");
+  for (const HOME of [empty, byRoute]) {
+    assert.match(ask('gpt-6.2-sol', HOME), /"deny".*the rule of this kit/, 'a kit: its own rule, before any other');
+    assert.equal(ask('claude-sonnet-5-6', HOME), '');
   }
 });
 

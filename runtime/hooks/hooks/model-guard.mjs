@@ -1,25 +1,28 @@
 #!/usr/bin/env node
 // PreToolUse (Agent | Task | T3 delegate_task, create_threads, t3_thread_launch/configure, t3_project_create/update |
 // deferred tool_call/call_mcp_tool | Bash acp-mcp-call):
-// 1. Every model name goes to siso-os control_plane.route.launch_refusal; legacy Claude <5 and malformed guarded launches
+// 1. Every model name goes to fleet/tools control_plane.route.launch_refusal; legacy Claude <5 and malformed guarded launches
 //    fail closed.
 // 2. Read-only/scout delegates require a small model at medium/low effort (review stays unrestricted): gemini-helium,
 //    claude-haiku-5-5, or claude-sonnet-5-5 on a Google login. That last one has its own weekly allowance: on 23 Dec 2026
 //    Gemini was at 0% until the 26th and our Claude plans at 74% and 85%, while it sat at 93% left and this rule refused it.
 // 3. Writer cap blocks >1 concurrent writer sharing the same checkout without explicit waiver ([WAIVER:multi-writer...]),
 //    while exempting isolated worktrees (isolation:"worktree" / workspaceStrategy.type:"worktree"), remote launches,
-//    scout-tier threads, and replacement launches.
+//    scout-tier threads, and replacement launches. A project folder that is no Git checkout has no cap.
 // Supports Claude and Antigravity (--agy).
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { safeId, stateRoot, stripToolName as strip, writeJsonAtomic } from './lib/common.mjs';
 import { overlay } from './lib/overlay.mjs';
 
 const beside = (bin) => { try { return join(dirname(dirname(realpathSync(bin))), 'tools'); } catch { return null; } };
-const TOOLS = [process.env.SISO_MODEL_RULE_TOOLS, join(homedir(), '.local', 'share', 'siso-os-live', 'tools'),
-  beside(join(homedir(), '.local', 'bin', 'siso-route')), join(homedir(), 'Projects', 'siso-os', 'tools')]
+// An installed kit has the rule beside its hooks. Until 30 Dec 2026 only places outside the release were looked at; the rule moved out
+// of them and every model went unchecked. siso-route is for an install of the hooks alone. SISO_MODEL_RULE_TOOLS, when set, is the
+// only place.
+const TOOLS = (process.env.SISO_MODEL_RULE_TOOLS ? [process.env.SISO_MODEL_RULE_TOOLS]
+  : [join(import.meta.dirname, '../../fleet/tools'), beside(join(homedir(), '.local', 'bin', 'siso-route'))])
   .find((dir) => dir && existsSync(join(dir, 'control_plane', 'route.py')));
 const PYTHON = process.env.SISO_MODEL_GUARD_PYTHON || 'python3';
 const MODEL_KEYS = new Set(['model', 'models', 'fallback', 'fallbackmodel', 'fallbackmodels', 'modeloverride']);
@@ -213,41 +216,18 @@ function normWorktree(p) {
   return s || '__root__';
 }
 
-function checkWriterCap(tool, input) {
-  if (!WRITER_TOOLS.has(tool)) return null;
-  const items = tool === 'create_threads' && Array.isArray(input.threads) ? input.threads : [input];
-  const writers = [];
-  for (const item of items) {
-    if (!item || typeof item !== 'object') continue;
-    if (hasWriterWaiver(input, item)) continue;
-    if (isIsolatedWorktree(input, item)) continue;
-    if (isRemoteLaunch(input, item)) continue;
-    const role = String(item.role || input.role || '').trim().toLowerCase();
-    if (NON_WRITER_ROLES.has(role) || item.readOnly === true) continue;
-    // Scout-tier launches (Helium/Haiku) are never treated as conflicting writers.
-    if (!role && isScoutTierModelOnly(item)) continue;
-    const projectId = item.projectId || item.target?.projectId || input.projectId || input.target?.projectId || null;
-    const ws = item.workspaceStrategy || input.workspaceStrategy;
-    const explicitPath = ws?.type === 'existing_worktree' ? ws.worktreePath : null;
-    writers.push({ item, projectId, explicitPath });
+// Two writers get in each other's way only inside one Git checkout. A folder of many repos is none, and has no isolation:"worktree"
+// to offer, so the cap there refused every helper. A folder that is unknown or not on this disk still counts as a checkout.
+function isCheckout(folder) {
+  if (!folder || !existsSync(folder)) return true;
+  for (let at = resolve(folder); ; at = dirname(at)) {
+    if (existsSync(join(at, '.git'))) return true;
+    if (dirname(at) === at) return false;
   }
-  if (!writers.length) return null;
+}
 
-  // Same-call batch cap: launching >1 non-worktree writer into the same project/checkout in one create_threads call.
-  const seenCheckouts = new Map();
-  for (const w of writers) {
-    const key = `${w.projectId || '__current__'}::${normWorktree(w.explicitPath)}`;
-    seenCheckouts.set(key, (seenCheckouts.get(key) || 0) + 1);
-    if (seenCheckouts.get(key) > 1) {
-      const label = w.projectId || 'current project';
-      return `model guard: writer cap blocks launching >1 concurrent writer sharing the same checkout in ${label}. Use isolation:"worktree" / workspaceStrategy.type:"worktree", or add [WAIVER:multi-writer: <reason>].`;
-    }
-  }
-
-  // Top-level replacement thread launches (t3_thread_launch) are exempt from the local active-writer DB block so
-  // threads rotating at 2,000 items or standing leads can launch cleanly without deadlocking.
-  if (tool === 't3_thread_launch') return null;
-
+// The T3 database and the thread that is launching, or null where neither can be told.
+function callerStore() {
   const explicitDb = process.env.SISO_T3_DB;
   const callerEnv = process.env.T3CODE_THREAD_ID || '';
   const agyConv = process.env.ANTIGRAVITY_CONVERSATION_ID || '';
@@ -271,7 +251,53 @@ function checkWriterCap(tool, input) {
       callerWorktree = normWorktree(wt);
     }
   }
+  return { dbPath, callerId, callerProject, callerWorktree };
+}
 
+function writerFolder(store, { projectId, explicitPath }) {
+  if (explicitPath || !store) return explicitPath;
+  const project = projectId || store.callerProject;
+  if (project === store.callerProject && store.callerWorktree !== '__root__') return store.callerWorktree;
+  return project && querySqlite(store.dbPath, `SELECT workspace_root FROM projection_projects WHERE project_id = ${sqlQuote(project)} LIMIT 1;`);
+}
+
+function checkWriterCap(tool, input) {
+  // Top-level replacement thread launches (t3_thread_launch) are exempt, so threads rotating at 2,000 items or standing leads can
+  // launch cleanly without deadlocking.
+  if (!WRITER_TOOLS.has(tool) || tool === 't3_thread_launch') return null;
+  const items = tool === 'create_threads' && Array.isArray(input.threads) ? input.threads : [input];
+  const launched = [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    if (hasWriterWaiver(input, item)) continue;
+    if (isIsolatedWorktree(input, item)) continue;
+    if (isRemoteLaunch(input, item)) continue;
+    const role = String(item.role || input.role || '').trim().toLowerCase();
+    if (NON_WRITER_ROLES.has(role) || item.readOnly === true) continue;
+    // Scout-tier launches (Helium/Haiku) are never treated as conflicting writers.
+    if (!role && isScoutTierModelOnly(item)) continue;
+    const projectId = item.projectId || item.target?.projectId || input.projectId || input.target?.projectId || null;
+    const ws = item.workspaceStrategy || input.workspaceStrategy;
+    const explicitPath = ws?.type === 'existing_worktree' ? ws.worktreePath : null;
+    launched.push({ projectId, explicitPath });
+  }
+  if (!launched.length) return null;
+  const store = callerStore();
+  const writers = launched.filter((w) => isCheckout(writerFolder(store, w)));
+
+  // Same-call batch cap: launching >1 non-worktree writer into the same project/checkout in one create_threads call.
+  const seenCheckouts = new Map();
+  for (const w of writers) {
+    const key = `${w.projectId || '__current__'}::${normWorktree(w.explicitPath)}`;
+    seenCheckouts.set(key, (seenCheckouts.get(key) || 0) + 1);
+    if (seenCheckouts.get(key) > 1) {
+      const label = w.projectId || 'current project';
+      return `model guard: writer cap blocks launching >1 concurrent writer sharing the same checkout in ${label}. Use isolation:"worktree" / workspaceStrategy.type:"worktree", or add [WAIVER:multi-writer: <reason>].`;
+    }
+  }
+
+  if (!store) return null;
+  const { dbPath, callerId, callerProject, callerWorktree } = store;
   for (const w of writers) {
     const targetProject = w.projectId || callerProject;
     if (!targetProject) continue;
@@ -412,9 +438,9 @@ function main() {
       : null;
   }
   let found; try { found = refusals(models, !provider); } catch { found = null; }
-  if (!found) return { note: `model guard: the model rule (siso-os control_plane.route) could not be read from ${TOOLS || 'any siso-os tools'}, so ${models.join(', ')} went unchecked.` };
+  if (!found) return { note: `model guard: the model rule (control_plane/route.py) could not be read from ${TOOLS || 'this release or beside siso-route'}, so ${models.join(', ')} went unchecked.` };
   const denied = found.filter((why, i) => why && !(ALLOW_LEGACY && isLegacy(models[i])));
-  if (denied.length) return { deny: `model guard: ${denied.join('; ')}. Name an approved model in full: claude-opus-5-6, claude-sonnet-5-6, claude-haiku-5-5, gemini-helium, gemini-4-neon, gpt-6.3-astra. Any Sol is denied. A new family goes in siso-os tools/control_plane/route.py.` };
+  if (denied.length) return { deny: `model guard: ${denied.join('; ')}. Name an approved model in full: claude-opus-5-6, claude-sonnet-5-6, claude-haiku-5-5, gemini-helium, gemini-4-neon, gpt-6.3-astra. Any Sol is denied. A new family goes in agent-os fleet/tools/control_plane/route.py.` };
   if (parsedStruct) {
     const scoutDeny = checkScoutTier(tool, input);
     if (scoutDeny) return { deny: scoutDeny };
