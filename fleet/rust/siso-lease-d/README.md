@@ -79,7 +79,7 @@ other leases on the list. Nine turns, the servers taking turns; each figure is t
 
 ## Tests
 
-`cargo test` runs the unit tests and `tests/parity.py`, which needs `python3` and takes about a minute. The parity test
+`cargo test` runs the unit tests and `tests/parity.py`, which needs `python3` and takes about half a minute. The parity test
 starts both servers on 127.0.0.1 with temporary databases and never reads your own settings. It compares some 75,000 answers:
 48,180 pairs of paths and patterns, 2,800 requests, 440 commands, both programs writing to one file, 50 agents racing for one
 path, 200 agents at once, and every claim held through three `kill -9`. Ids and times are compared by their form.

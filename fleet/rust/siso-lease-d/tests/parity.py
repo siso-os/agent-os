@@ -271,7 +271,7 @@ def requests(rng, py, rs, count):
                      ("POST", "/claim", {"owner": "new", "repo": "late", "paths": "*", "id": "late0"})]
             for k, ttl in enumerate((0, -3, float("nan"), False)):
                 both(py, rs, "POST", "/claim", {"owner": "late", "repo": "late", "paths": f"p{k}", "id": f"late{k}", "ttl_min": ttl, "force": True}, names)
-                time.sleep(0.2)
+                time.sleep(0.1)
                 for call in rng.sample(calls, 3):
                     both(py, rs, *call, names)
             both(py, rs, "POST", "/release", {"owner": "new"}, names)
@@ -524,7 +524,7 @@ def crowd(folder, rust):
         crew = [threading.Thread(target=work, args=(k,)) for k in range(20)]
         for t in crew:
             t.start()
-        time.sleep(1)
+        time.sleep(0.4)
         server.stop(signal.SIGKILL)
         stop.set()
         for t in crew:
