@@ -29,15 +29,71 @@ test('isMutationCommand ignores read-only redirects, arrows, quoted text, and /t
   ]) assert.equal(isMutationCommand(cmd), true, cmd);
 });
 
-test('isVerificationCommand recognizes unittest, tsgo, oxlint, check-repo, and --check', () => {
+test('isVerificationCommand recognizes real checks and rejects non-checks, /tmp scripts, and unguarded pipes', () => {
   for (const cmd of [
     'python3 -B -m unittest tests/test_org.py',
     'python3 -B bin/check-repo.py',
+    'python3 -B fleet/rust/siso-hook-fast/pin.py --check',
+    'python3 -B bin/emit-site-facts.py --check-tree',
     'npx tsgo --noEmit',
     'npm run check:fast',
     'sh -n bin/siso',
-    'cargo clippy'
-  ]) assert.equal(isVerificationCommand(cmd), true, cmd);
+    'cargo clippy',
+    'node --test a.test.ts',
+    'pytest',
+    'npm test',
+    'cargo test',
+    'tsc --noEmit',
+    'bin/check',
+    './bin/check',
+    'node bin/siso-hooks.mjs doctor',
+    'node_modules/.bin/tsc --noEmit',
+    'set -o pipefail && node --test a.test.ts | tail -40',
+    'set -euo pipefail\nnode --test a.test.ts | tail -40',
+    'set -euo pipefail; pytest 2>&1 | tee /tmp/pytest.log',
+    'bash -o pipefail -c "node --test a.test.ts | tail -40"',
+    'node --test a.test.ts >/tmp/out.log 2>&1',
+    '/opt/siso/bin/quiet-pass -- npm test',
+    "/opt/siso/bin/siso-spill run --label test --sh 'npm test'",
+    '(cd packages/web && npm test)'
+  ]) assert.equal(isVerificationCommand(cmd), true, `expected true: ${cmd}`);
+
+  for (const cmd of [
+    'rm /tmp/t.test.ts',
+    'ls node_modules/.bin/tsc',
+    'git grep -n "theme-check"',
+    'cat tests/verify.test.mjs',
+    'echo "npm test"',
+    'test -f src/app.ts',
+    'node /tmp/check.mjs',
+    'python3 /tmp/verify.py',
+    'python3 -B /tmp/verify.py --check',
+    'bash /tmp/test.sh',
+    'sh /var/tmp/test.sh',
+    'bash /dev/shm/test.sh',
+    'node $TMPDIR/check.mjs',
+    'node "${TMPDIR}/check.mjs"',
+    '/tmp/check.sh',
+    'node --test /tmp/a.test.ts',
+    'pytest /tmp/test_foo.py',
+    'cd /tmp && node check.mjs',
+    'node --test a.test.ts | tail -40',
+    'node --test a.test.ts 2>&1 | tail -40',
+    'node --test a.test.ts |& tail -40',
+    'pytest | head -20',
+    'set +o pipefail && node --test a.test.ts | tail -40',
+    'bash -c "node --test a.test.ts | tail -40"',
+    'npm test || true',
+    'npm test &',
+    '! npm test',
+    'pytest --version',
+    'tsc --help',
+    'npx playwright install chromium',
+    'node -e "console.log(\'test\')"',
+    'python3 -c "print(\'verify\')"',
+    "python3 - <<'EOF'\nprint('pytest')\nEOF",
+    'python3 -B fleet/rust/siso-hook-fast/pin.py'
+  ]) assert.equal(isVerificationCommand(cmd), false, `expected false: ${cmd}`);
 });
 
 test('responseSucceeded accepts passing Claude Code Bash stdout containing HTTP status or exit-code text', () => {
@@ -168,6 +224,102 @@ test('verify-stop git + compound-command gate: blocks unverified heredoc edits, 
     writeFileSync(join(repo, 'app.ts'), 'export const value = 6;\n');
     const afterReEdit = runStop({ session_id: 'separate-pass', cwd: repo, transcript_path: transcript, last_assistant_message: 'All set.' });
     assert.equal(JSON.parse(afterReEdit.stdout).decision, 'block', 'unverified edit after passing test must block');
+  }
+});
+
+test('verify-stop tightened gate: blocks non-checks, /tmp scripts, unguarded pipes, and clean-tree-pass then heredoc edit; allows real checks and pipefail pipes', (t) => {
+  const makeGitRepo = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'verify-stop-tight-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const git = (...args) => spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@x.invalid', ...args], { encoding: 'utf8' });
+    assert.equal(git('init', '-q').status, 0);
+    writeFileSync(join(dir, 'app.ts'), 'export const value = 1;\n');
+    assert.equal(git('add', 'app.ts').status, 0);
+    assert.equal(git('commit', '-q', '-m', 'init').status, 0);
+    return dir;
+  };
+  const home = mkdtempSync(join(tmpdir(), 'verify-stop-tight-state-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { ...process.env, SISO_STATE_HOME: home };
+  const emptyTranscript = join(home, 'empty.jsonl');
+  writeFileSync(emptyTranscript, '');
+  const runState = (payload) => spawnSync(process.execPath, [join(hooks, 'verification-state.mjs')], {
+    input: JSON.stringify(payload), encoding: 'utf8', env
+  });
+  const runStop = (payload) => spawnSync(process.execPath, [join(hooks, 'verify-stop.mjs')], {
+    input: JSON.stringify(payload), encoding: 'utf8', env
+  });
+
+  // 1-5: Non-check commands, /tmp scripts, and unguarded piped checks after an edit MUST block at Stop.
+  const bogusProofs = [
+    ['rm-tmp-test', 'rm /tmp/t.test.ts'],
+    ['ls-tsc', 'ls node_modules/.bin/tsc'],
+    ['git-grep-check', 'git grep -n "theme-check"'],
+    ['node-tmp-script', 'node /tmp/check.mjs'],
+    ['python-tmp-script', 'python3 /tmp/verify.py'],
+    ['bash-tmp-script', 'bash /tmp/test.sh'],
+    ['node-tmpdir-script', 'node $TMPDIR/check.mjs'],
+    ['python-vartmp-script', 'python3 /var/tmp/verify.py'],
+    ['bash-devshm-script', 'bash /dev/shm/test.sh'],
+    ['piped-without-pipefail', 'node --test a.test.ts | tail -40']
+  ];
+  for (const [id, command] of bogusProofs) {
+    const repo = makeGitRepo();
+    writeFileSync(join(repo, 'app.ts'), `export const value = '${id}';\n`);
+    runState({ session_id: `block-${id}`, cwd: repo, tool_name: 'Edit', tool_input: { file_path: join(repo, 'app.ts') }, tool_response: { ok: true } });
+    runState({ session_id: `block-${id}`, cwd: repo, tool_name: 'Bash', tool_input: { command }, tool_response: { exit_code: 0 } });
+    const res = runStop({ session_id: `block-${id}`, cwd: repo, transcript_path: emptyTranscript, last_assistant_message: 'Fixed and complete.' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(JSON.parse(res.stdout).decision, 'block', `expected Stop to block after edit + ${command}`);
+  }
+
+  // 6 & 8: Real repo checks and pipefail-guarded piped checks after an edit MUST allow Stop.
+  const validProofs = [
+    ['pipefail-and', 'set -o pipefail && node --test a.test.ts | tail -40'],
+    ['pipefail-euo', 'set -euo pipefail\nnode --test a.test.ts | tail -40'],
+    ['node-test', 'node --test a.test.ts'],
+    ['pytest', 'pytest'],
+    ['npm-test', 'npm test'],
+    ['cargo-test', 'cargo test'],
+    ['tsc-noemit', 'tsc --noEmit'],
+    ['bin-check', 'bin/check']
+  ];
+  for (const [id, command] of validProofs) {
+    const repo = makeGitRepo();
+    writeFileSync(join(repo, 'app.ts'), `export const value = '${id}';\n`);
+    runState({ session_id: `allow-${id}`, cwd: repo, tool_name: 'Edit', tool_input: { file_path: join(repo, 'app.ts') }, tool_response: { ok: true } });
+    runState({ session_id: `allow-${id}`, cwd: repo, tool_name: 'Bash', tool_input: { command }, tool_response: { exit_code: 0 } });
+    const res = runStop({ session_id: `allow-${id}`, cwd: repo, transcript_path: emptyTranscript, last_assistant_message: 'Fixed and complete.' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), '', `expected Stop to allow after edit + ${command}`);
+  }
+
+  // 7: Real repo test passes on clean tree, THEN `python3 - <<'EOF'` edits a tracked file -> Stop MUST block
+  // (even when the older clean-tree pass is in the transcript and no Edit/Write tool was used).
+  for (const withLastMessage of [true, false]) {
+    const repo = makeGitRepo();
+    const sid = `clean-then-heredoc-${withLastMessage ? 'msg' : 'tx'}`;
+    const heredocEdit = "python3 - <<'EOF'\nfrom pathlib import Path\nPath('app.ts').write_text('export const value = 42;\\n')\nEOF";
+    const tx = join(home, `${sid}.jsonl`);
+    writeFileSync(tx, [
+      JSON.stringify({ message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command: 'npm test' } }] } }),
+      JSON.stringify({ message: { content: [{ type: 'tool_result', tool_use_id: 't1', is_error: false, content: 'ok' }] } }),
+      JSON.stringify({ message: { content: [{ type: 'tool_use', id: 't2', name: 'Bash', input: { command: heredocEdit } }] } }),
+      JSON.stringify({ message: { content: [{ type: 'tool_result', tool_use_id: 't2', is_error: false, content: '' }] } }),
+      JSON.stringify({ message: { content: [{ type: 'text', text: 'Implemented and complete.' }] } })
+    ].join('\n'));
+
+    // Step 1: test passes on clean tree -> must persist git fingerprint ('clean').
+    runState({ session_id: sid, cwd: repo, tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_response: { exit_code: 0 } });
+    // Step 2: heredoc edit mutates tracked app.ts without Edit/Write tool or shell redirect.
+    writeFileSync(join(repo, 'app.ts'), 'export const value = 42;\n');
+    runState({ session_id: sid, cwd: repo, tool_name: 'Bash', tool_input: { command: heredocEdit }, tool_response: { exit_code: 0 } });
+    // Step 3: Stop MUST block despite the earlier clean-tree pass in state/transcript.
+    const stopPayload = { session_id: sid, cwd: repo, transcript_path: tx };
+    if (withLastMessage) stopPayload.last_assistant_message = 'Implemented and complete.';
+    const res = runStop(stopPayload);
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(JSON.parse(res.stdout).decision, 'block', `clean-tree pass followed by python3 heredoc edit must block (${sid})`);
   }
 });
 

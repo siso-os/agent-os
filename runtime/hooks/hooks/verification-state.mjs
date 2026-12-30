@@ -19,16 +19,15 @@ try {
 
   if (verifiedAtEnd) {
     const gitState = gitDirtyCodeState(payload.cwd);
-    if (previous?.mutation_observed || mutation || (gitState && gitState.files.length > 0)) {
-      writeJsonAtomic(path, {
-        schema_version: 1,
-        session_id: payload.session_id || payload.sessionId || previous?.session_id || 'unknown',
-        mutation_observed: true,
-        verified_after_mutation: true,
-        verified_git_fingerprint: gitState?.fingerprint ?? null,
-        updated_at: new Date().toISOString()
-      });
-    }
+    const sawMutation = Boolean(previous?.mutation_observed || mutation || (gitState && gitState.files.length > 0));
+    writeJsonAtomic(path, {
+      schema_version: 1,
+      session_id: payload.session_id || payload.sessionId || previous?.session_id || 'unknown',
+      mutation_observed: sawMutation,
+      verified_after_mutation: true,
+      verified_git_fingerprint: gitState?.fingerprint ?? null,
+      updated_at: new Date().toISOString()
+    });
   } else if (mutation) {
     writeJsonAtomic(path, {
       schema_version: 1,

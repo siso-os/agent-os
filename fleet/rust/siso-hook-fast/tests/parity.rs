@@ -158,7 +158,23 @@ fn cases(work: &Path) -> Vec<Case> {
         all.push(("session-guard", &[], call.clone(), if log == "t.jsonl" { "silent" } else { "say" }, log == "t.jsonl"));
         all.push(("context-guard", &[], call, "silent", true));
     }
-    for (command, fast) in [("ls -la", true), ("git status", true), ("npm test", false), ("echo a > b.txt", false), ("sed -i s/a/b/ x", false)] {
+    for (command, fast) in [
+        ("ls -la", true),
+        ("git status", true),
+        ("ls node_modules/.bin/tsc", true),
+        ("git grep -n \"theme-check\"", true),
+        ("rm /tmp/t.test.ts", false),
+        ("node /tmp/check.mjs", false),
+        ("node --test a.test.ts | tail -40", false),
+        ("set -o pipefail && node --test a.test.ts | tail -40", false),
+        ("npm test", false),
+        ("pytest", false),
+        ("cargo test", false),
+        ("tsc --noEmit", false),
+        ("bin/check", false),
+        ("echo a > b.txt", false),
+        ("sed -i s/a/b/ x", false),
+    ] {
         let mut call = bash(command);
         call["session_id"] = json!("s");
         call["tool_response"] = json!({ "stdout": "", "stderr": "" });

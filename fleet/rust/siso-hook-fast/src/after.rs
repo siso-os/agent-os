@@ -4,21 +4,23 @@ use crate::{env, guards, line::{has_word, Line}, verdict::Verdict};
 use serde_json::Value;
 use Verdict::{Silent, Unknown};
 
-/// The words isVerificationCommand looks for.
-const VERIFIES: &[&str] = &["test", "tests", "unittest", "pytest", "vitest", "jest", "mocha", "ava", "rspec", "bats", "tox", "nox", "phpunit",
-    "build", "lint", "oxlint", "eslint", "biome", "ruff", "flake8", "pylint", "mypy", "pyright", "typecheck", "tsc", "tsgo", "doctor",
-    "verify", "smoke", "check", "clippy", "vet", "validate", "py_compile", "compileall", "shellcheck", "actionlint", "sh"];
-
+/// Programs that `guards::is_leaf` accepts as safe for walls, yet `verification-state.mjs` must inspect because they
+/// can either verify code (test/lint/typecheck/build/scripts) or mutate files. Everything else in `LEAF` is a pure
+/// read-only inspection tool (`ls`, `cat`, `git status`/`grep`, `rg`, `head`, `tail`, ...) that never triggers
+/// `isVerificationCommand` or `isMutationCommand` (which inspect executables/subcommands rather than arbitrary arguments).
 pub fn verification(line: &Line) -> Verdict {
-    if VERIFIES.iter().any(|w| has_word(line.raw, w)) {
-        return Unknown("verification-state: a check ran");
-    }
-    let changes = |c: &Vec<String>| match c[0].as_str() {
-        "mkdir" | "touch" | "npm" => true,
+    let changes_or_verifies = |c: &Vec<String>| match c[0].as_str() {
+        "mkdir" | "touch" | "npm" | "pnpm" | "yarn" | "node" | "python3" | "python"
+        | "cargo" | "rustc" | "go" | "make" | "pytest" | "ruff" | "mypy" | "eslint"
+        | "oxlint" | "vitest" | "jest" | "actionlint" | "shellcheck" | "gitleaks" => true,
         "sed" => c[1..].iter().any(|a| a.starts_with('-') && !matches!(a.as_str(), "-n" | "-e" | "-E" | "-r")),
         _ => !guards::is_leaf(c),
     };
-    if line.writes || line.cmds.iter().any(changes) { Unknown("verification-state: this may change files") } else { Silent }
+    if line.writes || line.cmds.iter().any(changes_or_verifies) {
+        Unknown("verification-state: may verify or change files")
+    } else {
+        Silent
+    }
 }
 
 pub fn pending(payload: &Value, command: &str) -> Verdict {
