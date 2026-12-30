@@ -143,7 +143,7 @@
       "id": "session-guard",
       "profile": "fleet",
       "file": "hooks/session-guard.mjs",
-      "description": "PreToolUse on Bash: emits one handover hint when a worker chat crosses siso-session-guard context thresholds (280k and 340k tokens). Fails open; silent in helpers."
+      "description": "NOT WIRED: no host starts it. The owner ruled on 13 and 30 Dec 2026 that a chat has no size limit and auto-compact makes the room. It told a chat to hand over at a token or item count."
     },
     {
       "id": "ask-check",
@@ -258,7 +258,6 @@
             { "hook": "subagent-no-ask", "matcher": "^(mcp__.+__)?(AskUserQuestion|ask_question|ask_user_question|request_user_input(_async)?|request_permissions|request_secret|tool_call|call_mcp_tool)$", "timeout": 5 },
             { "hook": "watch-guard", "matcher": "^(mcp__.+__)?(watch_pull_request|schedule_task|tool_call|call_mcp_tool)$", "timeout": 5 },
             { "hook": "watch-guard", "matcher": "^Bash$", "if": "Bash(*watch*)", "timeout": 5 },
-            { "hook": "session-guard", "matcher": "^Bash$", "timeout": 5 },
               { "hook": "ui-kit", "matcher": "^(Write|mcp__t3[-_]code__html_(render|preview))$", "timeout": 5 }
           ],
           "Stop": [
@@ -323,6 +322,6 @@
   ],
   "opt_in": {
     "note": "Shipped but wired to no event. The two env-gated hooks and advisor would start a Node process after every tool call only to exit, and continual-learning would hold the Stop event. To use one, add its command to the host's hook config yourself, plus the env gate named in its file header.",
-    "ids": ["advisor", "continual-learning", "session-cache-pin", "token-budget"]
+    "ids": ["advisor", "continual-learning", "session-cache-pin", "token-budget", "session-guard"]
   }
 }

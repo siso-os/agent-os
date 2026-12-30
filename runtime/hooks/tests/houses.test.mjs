@@ -62,11 +62,20 @@ test('ask-check sends a turn back once when the overlay cannot be read', () => {
   assert.equal(end({ stop_hook_active: true }), '');
 });
 
+test('no host tells a chat to stop for its size', () => {
+  // The owner ruled on 13 and 30 Dec 2026: a chat runs as long as it likes and auto-compact makes the room. A higher number is not a fix.
+  const { profiles } = JSON.parse(readFileSync(join(root, 'hooks.manifest.json'), 'utf8'));
+  const started = Object.entries(profiles).flatMap(([profile, hosts]) => Object.entries(hosts).flatMap(([host, { events }]) =>
+    Object.values(events ?? {}).flat().map(e => `${profile}/${host}/${e.hook}`)));
+  assert.ok(started.length > 20, 'reads the real wiring');
+  assert.deepEqual(started.filter(s => s.endsWith('/session-guard')), []);
+});
+
 test('the manifest starts the hooks it should', () => {
   const manifest = JSON.parse(readFileSync(join(root, 'hooks.manifest.json'), 'utf8'));
   const fleet = manifest.profiles.fleet;
   assert.deepEqual(fleet.claude.events.PreToolUse.map(e => e.hook),
-    ['diet-router', 'merge-guard', 'model-guard', 'model-guard', 'subagent-no-ask', 'watch-guard', 'watch-guard', 'session-guard', 'ui-kit']);
+    ['diet-router', 'merge-guard', 'model-guard', 'model-guard', 'subagent-no-ask', 'watch-guard', 'watch-guard', 'ui-kit']);
   assert.deepEqual(fleet.codex.events.PreToolUse.map(e => e.hook), ['diet-router', 'subagent-no-ask', 'watch-guard', 'ui-kit', 'codex-wall']);
   assert.deepEqual(fleet.antigravity.events.PreToolUse.map(e => e.hook),
     ['diet-router', 'subagent-no-ask', 'model-guard', 'watch-guard', 'ui-kit']);
@@ -85,6 +94,6 @@ test('the manifest starts the hooks it should', () => {
   const unwired = manifest.hooks.filter(h => !active.has(h.id)).map(h => h.id);
   assert.deepEqual(unwired, manifest.opt_in.ids);
   // Off unless someone sets an env gate, or never meant to run: wired, each cost a Node start on every matching call.
-  assert.deepEqual(unwired, ['advisor', 'continual-learning', 'session-cache-pin', 'token-budget']);
+  assert.deepEqual(unwired, ['advisor', 'continual-learning', 'session-cache-pin', 'token-budget', 'session-guard']);
   for (const host of ['codex', 'antigravity']) assert.doesNotMatch(JSON.stringify(manifest.profiles.baseline[host].events), /read-dedupe/);
 });

@@ -123,7 +123,7 @@ class Wiring(unittest.TestCase):
         (self.kit / "dispatch.json").write_text('{"retired": {"context-guard": "x"}}')
         (self.kit / "all.mjs").write_text("process.stdout.write('all of them');\n")
         [line] = self.lines("claude", "PreToolUse")
-        self.assertIn("--on Bash=safety-guard,diet-router,merge-guard,model-guard,watch-guard,session-guard ", line)
+        self.assertIn("--on Bash=safety-guard,diet-router,merge-guard,model-guard,watch-guard ", line)
         self.assertEqual(self.call(line, "git status"), ("", False))
         self.assertEqual(self.call(line, "git stash"), ("all of them", True))
 

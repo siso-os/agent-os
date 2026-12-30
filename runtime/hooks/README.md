@@ -42,7 +42,7 @@ The installer writes versioned source under `~/.siso/agent-hooks/`, merges SISO-
 | `model-guard` | `fleet` | Validates model names against `control_plane.route.launch_refusal`, enforces scout tiering, and caps concurrent writers |
 | `subagent-no-ask` | `fleet` | Denies interactive question, permission, and secret popups across all supported hosts |
 | `watch-guard` | `fleet` | Blocks passive PR watching on auto-landed repos, and any PR watch or bound PR sweep from a chat a person reads (it goes to the background `pr-plumber` lane) |
-| `session-guard` | `fleet` | Emits one handover hint when a worker crosses context thresholds (100k / 120k tokens) |
+| `session-guard` | none | Not wired: a chat has no size limit, auto-compact makes the room. It told a chat to hand over at a token or item count |
 | `ask-check` | `fleet` | Bounces closing replies that needlessly ask for permission on reversible DEV work, and closes that are only a PR ticker in a chat a person reads. `SISO_ROLE=exec` always guards a chat; `pr-plumber` or `builder` never |
 | `end-check` | `fleet` | Runs `.agents/hooks/stop-verify.sh` on Codex/Antigravity turn end when code changed |
 

@@ -527,19 +527,19 @@ class SisoSeatsFastDispatch(unittest.TestCase):
         loader.exec_module(mod)
         self.assertIsNone(mod.fold_module(HOOKS_DIR))
         manifest = mod.read_manifest(HOOKS_DIR / 'hooks.manifest.json', fleet_only=False)
-        self.assertEqual(len(manifest['profiles']['claude']['events']['PreToolUse']), 13)
+        self.assertEqual(len(manifest['profiles']['claude']['events']['PreToolUse']), 12)
 
     def test_installer_wires_dispatcher_refuses_force_push_silent_on_clean_and_unwires(self):
-        # 1. Host not in dispatch.json -> unfolded wiring (all 13 PreToolUse kit lines + user's own hook).
+        # 1. Host not in dispatch.json -> unfolded wiring (all 12 PreToolUse kit lines + user's own hook).
         self.commit_dispatch(['other-host'], 'unfolded')
         for cmd in (('install',), ('update',), ('status',)):
             ran = self.seats(*cmd)
             self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
         unfolded = json.loads((self.home / '.claude/settings.json').read_text(encoding='utf-8'))['hooks']
         self.assertEqual(unfolded['PreToolUse'][0], self.mine)
-        self.assertEqual(len(unfolded['PreToolUse']), 14)
+        self.assertEqual(len(unfolded['PreToolUse']), 13)
 
-        # 2. Enable this host -> PreToolUse shrinks from 13 kit lines to 1 fast-dispatch.mjs line, retired hooks gone.
+        # 2. Enable this host -> PreToolUse shrinks from 12 kit lines to 1 fast-dispatch.mjs line, retired hooks gone.
         this_host = platform.node().split('.')[0]
         self.commit_dispatch([this_host], 'folded')
         for cmd in (('update',), ('update',), ('status',)):
@@ -599,7 +599,7 @@ class SisoSeatsFastDispatch(unittest.TestCase):
         restored = json.loads((self.home / '.claude/settings.json').read_text(encoding='utf-8'))['hooks']
         self.assertNotIn('fast-dispatch.mjs', json.dumps(restored))
         self.assertEqual(restored['PreToolUse'][0], self.mine)
-        self.assertEqual(len(restored['PreToolUse']), 14)
+        self.assertEqual(len(restored['PreToolUse']), 13)
         self.assertEqual(
             {e: sorted(map(json.dumps, g)) for e, g in restored.items()},
             {e: sorted(map(json.dumps, g)) for e, g in unfolded.items()},
