@@ -64,16 +64,28 @@ if (gitState) {
     boundary === 'verified'
     && persisted?.verified_after_mutation
     && gitState.files.length > 0
-    && persisted.verified_git_fingerprint
-    && gitState.fingerprint !== persisted.verified_git_fingerprint
+    && (
+      (persisted.verified_git_fingerprint && gitState.fingerprint !== persisted.verified_git_fingerprint)
+      || (!persisted.verified_git_fingerprint && !persisted.mutation_observed)
+    )
   ) {
     boundary = 'mutation';
   }
 }
 
-const completionText = typeof payload.last_assistant_message === 'string'
+let completionText = typeof payload.last_assistant_message === 'string'
   ? payload.last_assistant_message
   : finalText;
+if (boundary === 'mutation' && !completionText) {
+  for (const event of readJsonLinesReverse(payload.transcript_path)) {
+    const content = event.message?.content || event.content;
+    const blocks = Array.isArray(content) ? content : [];
+    for (const block of blocks) {
+      if (block?.type === 'text' && block.text) completionText = block.text;
+    }
+    if (completionText) break;
+  }
+}
 const COMPLETION = /\b(done|complete|completed|fixed|implemented|shipped|all set)\b/gi;
 const NEGATED = /\b(?:not|no|never|nothing|haven't|hasn't|isn't|aren't|still|to be|remains?)\s+(?:\w+\s+){0,2}$/i;
 const claimsCompletion = [...completionText.matchAll(COMPLETION)]
@@ -90,9 +102,10 @@ if (boundary !== 'mutation' || !claimsCompletion) {
 }
 // Clear the sticky state after blocking once so a later unrelated turn cannot re-block on stale edits.
 try {
-  if (persisted?.mutation_observed) {
+  if (persisted) {
     writeJsonAtomic(statePath, {
       ...persisted,
+      mutation_observed: true,
       verified_after_mutation: true,
       verified_git_fingerprint: gitState?.fingerprint ?? persisted.verified_git_fingerprint ?? null,
       blocked_once_at: new Date().toISOString()
