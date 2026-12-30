@@ -1,0 +1,23 @@
+[package]
+name = "siso-lease-d"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+publish = false
+description = "Lease coordinator and client: the wire protocol, database and command line of siso-lease-plane"
+
+[lib]
+name = "siso_lease_d"
+doctest = false
+
+[[bin]]
+name = "siso-lease-d"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
+
+[workspace]
