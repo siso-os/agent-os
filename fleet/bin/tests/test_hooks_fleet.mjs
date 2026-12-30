@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { cpSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -35,6 +36,17 @@ function runModelGuard(payload) {
     },
   });
 }
+
+test('model-guard in an installed kit, with no other copy of the rule on the machine, refuses Sol and passes Sonnet 5.6', () => {
+  const kit = mkdtempSync(join(tmpdir(), 'guard-kit-')), HOME = mkdtempSync(join(tmpdir(), 'guard-home-'));
+  cpSync(join(HOOKS_ROOT, 'hooks'), join(kit, 'hooks', 'hooks'), { recursive: true });
+  cpSync(join(FLEET_ROOT, 'tools'), join(kit, 'fleet', 'tools'), { recursive: true });
+  const ask = (model) => spawnSync(process.execPath, [join(kit, 'hooks', 'hooks', 'model-guard.mjs')], { encoding: 'utf8',
+    input: JSON.stringify({ tool_name: 'mcp__t3-code__delegate_task', tool_input: { task: 'x', target: { model } } }),
+    env: { PATH: process.env.PATH, HOME, TMPDIR: tmpdir(), SISO_OVERLAY: '0' } }).stdout;
+  assert.match(ask('gpt-6.2-sol'), /"deny".*Sol is not used, any version/);
+  assert.equal(ask('claude-sonnet-5-6'), '');
+});
 
 test('model-guard enforces fleet/tools/control_plane/route.py on every fleet model id', () => {
   const OLD = /(^|[-.])sol([-.[]|$)|gpt-6\.2-astra|gpt-6-astra|terra|minimax|claude-gpt/;

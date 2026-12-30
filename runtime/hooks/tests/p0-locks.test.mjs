@@ -32,15 +32,17 @@ function makeTempGitRepo(remoteUrl) {
   return dir;
 }
 
-function makeFakeT3Db({ threads = [], runs = [], providerThreads = [] }) {
+function makeFakeT3Db({ threads = [], runs = [], providerThreads = [], projects = [] }) {
   const dir = mkdtempSync(join(tmpdir(), 'siso-t3-db-'));
   const dbPath = join(dir, 't3.sqlite');
   const stmts = [
     'CREATE TABLE orchestration_v2_projection_threads (thread_id TEXT PRIMARY KEY, project_id TEXT, title TEXT, deleted_at TEXT, archived_at TEXT, payload_json TEXT);',
     'CREATE TABLE orchestration_v2_projection_runs (run_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT);',
     'CREATE TABLE orchestration_v2_projection_provider_threads (id TEXT PRIMARY KEY, thread_id TEXT, payload_json TEXT);',
+    'CREATE TABLE projection_projects (project_id TEXT PRIMARY KEY, workspace_root TEXT);',
   ];
   const q = (v) => (v === null || v === undefined ? 'NULL' : `'${String(v).replace(/'/g, "''")}'`);
+  for (const p of projects) stmts.push(`INSERT INTO projection_projects VALUES (${q(p.id)}, ${q(p.root)});`);
   for (const t of threads) {
     stmts.push(`INSERT INTO orchestration_v2_projection_threads VALUES (${q(t.id)}, ${q(t.projectId)}, ${q(t.title)}, ${q(t.deletedAt ?? null)}, ${q(t.archivedAt ?? null)}, ${q(JSON.stringify(t.payload || {}))});`);
   }
@@ -269,4 +271,25 @@ test('model-guard enforces scout tiering + shared-checkout writer cap while allo
     tool_input: { role: 'implementation', task: 'edit', target: { environmentId: 'remote-env-1', model: 'claude-opus-5-6' } },
   }, [], { ...env, SISO_T3_DB: dbPath, T3CODE_THREAD_ID: 'shop-lead-1' });
   assert.equal(remoteAllowed.stdout, '');
+});
+
+test('model-guard caps writers in a Git checkout only: a project folder that is none has no worktree to offer', () => {
+  const plain = mkdtempSync(join(tmpdir(), 'siso-many-repos-')), repo = makeTempGitRepo('git@github.com:acme/app.git'), inside = join(repo, 'packages');
+  mkdirSync(inside);
+  const denied = (tool, tool_input, root) => {
+    const { dbPath } = makeFakeT3Db({
+      projects: [{ id: 'proj', root }],
+      threads: ['caller', 'other'].map((id) => ({ id, projectId: 'proj', title: `Implement ${id}`, payload: { modelSelection: { model: 'claude-opus-5-6' } } })),
+      runs: ['caller', 'other'].map((threadId) => ({ id: `r-${threadId}`, threadId, status: 'running' })),
+    });
+    const { stdout } = run('hooks/model-guard.mjs', { tool_name: `mcp__t3-code__${tool}`, tool_input }, [],
+      { SISO_MODEL_RULE_TOOLS: fakeTools, SISO_T3_DB: dbPath, T3CODE_THREAD_ID: 'caller' });
+    return /writer cap/.test(stdout);
+  };
+  const writer = { role: 'implementation', task: 'edit', target: { model: 'claude-opus-5-6' } };
+  for (const [root, capped] of [[plain, false], [repo, true], [inside, true], ['/not/on/this/disk', true]]) {
+    assert.equal(denied('delegate_task', writer, root), capped, `one more writer in ${root}`);
+    assert.equal(denied('create_threads', { threads: [writer, writer] }, root), capped, `two at once in ${root}`);
+    assert.equal(denied('create_threads', { threads: [{ ...writer, projectId: 'proj' }, { ...writer, projectId: 'proj' }] }, root), capped, `two at once, by project, in ${root}`);
+  }
 });
