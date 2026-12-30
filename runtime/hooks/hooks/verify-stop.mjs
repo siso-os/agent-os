@@ -2,7 +2,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { readJsonLinesReverse, readPayload, writeJsonAtomic } from './lib/common.mjs';
 import { recordOutcomeReceipt } from './lib/outcome-receipt.mjs';
-import { analyzeShellCommand, commandFrom, gitDirtyCodeState, isCodeMutationPayload, isMutationTool, isShellTool, responseSucceeded, verificationStatePath } from './lib/verification.mjs';
+import { analyzeShellCommand, commandFrom, gitDirtyCodeState, isCodeMutationPayload, isMutationTool, isShellTool, responseSucceeded, responseText, verificationStatePath } from './lib/verification.mjs';
 
 const startedAt = Date.now();
 const payload = await readPayload();
@@ -16,9 +16,13 @@ try {
   // Fall back to transcript inspection when state is unavailable.
 }
 
+const gitState = gitDirtyCodeState(payload.cwd, persisted?.verified_git_head ?? null);
+const GIT_COMMIT_RE = /\bgit\s+(?:-[^\n;&|]*\s+)*commit\b/;
+
 let finalText = '';
 let boundary = persisted?.verified_after_mutation ? 'verified' : (persisted?.mutation_observed ? 'mutation' : null);
-const successfulResults = new Set();
+const successfulResults = new Map();
+let sawCommitAfter = false;
 
 for (const event of boundary ? [] : readJsonLinesReverse(payload.transcript_path)) {
   const content = event.message?.content || event.content;
@@ -27,22 +31,32 @@ for (const event of boundary ? [] : readJsonLinesReverse(payload.transcript_path
   if (record?.type === 'custom_tool_call' || record?.custom_tool_call) blocks.push(record.custom_tool_call || record);
   if (record?.type === 'custom_tool_call_output' || record?.custom_tool_call_output) blocks.push(record.custom_tool_call_output || record);
   for (const block of blocks) {
-    if (block?.type === 'tool_result' && !block.is_error && block.tool_use_id) successfulResults.add(block.tool_use_id);
-    if (block?.type === 'custom_tool_call_output' && responseSucceeded(block.output) && block.call_id) successfulResults.add(block.call_id);
+    if (block?.type === 'tool_result' && !block.is_error && block.tool_use_id) {
+      successfulResults.set(block.tool_use_id, responseText(block.content));
+    }
+    if (block?.type === 'custom_tool_call_output' && responseSucceeded(block.output) && block.call_id) {
+      successfulResults.set(block.call_id, responseText(block.output));
+    }
     if (block?.type === 'tool_use' || block?.type === 'custom_tool_call') {
       const name = block.name;
       const command = commandFrom(block.input);
       const id = block.id || block.call_id;
       if (isShellTool(name)) {
-        const analysis = analyzeShellCommand(command);
-        if (analysis.verifiedAtEnd && successfulResults.has(id)) {
+        const hasSuccess = successfulResults.has(id);
+        const analysis = analyzeShellCommand(command, hasSuccess ? { output: successfulResults.get(id) } : {});
+        if (analysis.verifiedAtEnd && hasSuccess) {
           boundary = 'verified';
           break;
         }
+        const isCommit = GIT_COMMIT_RE.test(command);
         if (analysis.sawMutation) {
-          boundary = 'mutation';
-          break;
+          const tempOnlyInCleanRepo = gitState !== null && gitState.files.length === 0 && !sawCommitAfter && !isCommit;
+          if (!tempOnlyInCleanRepo) {
+            boundary = 'mutation';
+            break;
+          }
         }
+        if (isCommit) sawCommitAfter = true;
       }
       if (isMutationTool(name) && isCodeMutationPayload({ input: block.input })) {
         boundary = 'mutation';
@@ -54,9 +68,9 @@ for (const event of boundary ? [] : readJsonLinesReverse(payload.transcript_path
   if (boundary) break;
 }
 
-// Inspect tracked git code changes in payload.cwd so edits via Bash heredocs or scripts are always caught,
-// while read-only sessions in clean repos and sessions whose post-edit verification already passed never false-block.
-const gitState = gitDirtyCodeState(payload.cwd);
+// Inspect tracked + untracked repo code changes in payload.cwd (relative to verified_git_head when present)
+// so edits via Bash heredocs, temp helper scripts, or unverified git commits are always caught,
+// while read-only sessions, temp-file-only edits, and committed verified changes never false-block.
 if (gitState) {
   if (boundary === null && gitState.files.length > 0) {
     boundary = 'mutation';
@@ -108,6 +122,7 @@ try {
       mutation_observed: true,
       verified_after_mutation: true,
       verified_git_fingerprint: gitState?.fingerprint ?? persisted.verified_git_fingerprint ?? null,
+      verified_git_head: persisted.verified_git_head ?? gitState?.head ?? null,
       blocked_once_at: new Date().toISOString()
     });
   }

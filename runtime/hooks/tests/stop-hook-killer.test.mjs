@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { isCodeMutationPayload, isMutationCommand, isVerificationCommand, responseSucceeded } from '../hooks/lib/verification.mjs';
+import { hasVerifiedPassOutput, isCodeMutationPayload, isMutationCommand, isVerificationCommand, responseSucceeded } from '../hooks/lib/verification.mjs';
 import { checkStop, needlessAsk } from '../hooks/ask-check.mjs';
 import { execSignal } from '../hooks/lib/exec-signal.mjs';
 
@@ -320,6 +320,203 @@ test('verify-stop tightened gate: blocks non-checks, /tmp scripts, unguarded pip
     const res = runStop(stopPayload);
     assert.equal(res.status, 0, res.stderr);
     assert.equal(JSON.parse(res.stdout).decision, 'block', `clean-tree pass followed by python3 heredoc edit must block (${sid})`);
+  }
+});
+
+test('hasVerifiedPassOutput distinguishes real pass summaries from failures, errors, and truncated output', () => {
+  for (const out of [
+    '# tests 5\n# pass 5\n# fail 0\n',
+    '# fail 0\n# cancelled 0\n# skipped 0\n# duration_ms 12.3\n',
+    'ℹ tests 9\nℹ pass 9\nℹ fail 0\n',
+    'Ran 13 tests in 1.234s\n\nOK\n',
+    'Ran 13 tests in 1.234s\n\nOK (skipped=1)\n',
+    'check-repo: 1503 files, 7 checks, no problems\n',
+    'check-repo: 1503 files, 7 checks, 0 problems\n',
+    '50 passed in 0.84s\n',
+    '\x1b[32m50 passed\x1b[0m in 0.84s\n',
+    'test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s\n',
+    'PASS hooks manifest: 26 portable hooks\n',
+    'Found 0 warnings and 0 errors.\n',
+    'All checks passed!\n',
+    '✔ handles 1 failed retry cleanly\n# tests 5\n# pass 5\n# fail 0\n',
+    { stdout: '50 passed in 0.5s\n', stderr: '' },
+    { stdout: '', stderr: 'Ran 5 tests in 0.1s\n\nOK\n' }
+  ]) assert.equal(hasVerifiedPassOutput(out), true, `expected pass output: ${JSON.stringify(out)}`);
+
+  for (const out of [
+    '',
+    '   \n',
+    'some log line\nstill running\n',
+    '✔ expects 0 errors returned (1ms)\n✔ handles 10 passed items (2ms)\n',
+    'tests/test_a.py::test_one PASSED\ntests/test_a.py::test_two PASSED\n',
+    '# tests 5\n# pass 3\n# fail 2\n',
+    'not ok 1 - broken\n# tests 1\n# pass 0\n# fail 1\n',
+    '# tests 0\n# pass 0\n# fail 0\n',
+    'Ran 0 tests in 0.000s\n\nOK\n',
+    '49 passed, 1 failed in 1.2s\n',
+    'Ran 5 tests in 0.2s\n\nFAILED (failures=1)\n',
+    'test result: FAILED. 18 passed; 1 failed; 0 ignored\n',
+    'check-repo: 1503 files, 7 checks, 2 problems\n',
+    'bash: pytest: command not found\n',
+    'sh: 1: pytest: not found\n',
+    'Traceback (most recent call last):\n  File "t.py", line 1\nAssertionError: boom\n',
+    'SyntaxError: unexpected token\n',
+    'error[E0308]: mismatched types\n',
+    'src/a.ts(3,5): error TS2322: Type string is not assignable\n',
+    { stdout: '50 passed\n', stderr: 'bash: pytest: command not found\n' }
+  ]) assert.equal(hasVerifiedPassOutput(out), false, `expected non-pass output: ${JSON.stringify(out)}`);
+});
+
+test('verify-stop piped output proof and git-truth temp-mutation handling', (t) => {
+  const makeGitRepo = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'verify-stop-v2-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const git = (...args) => spawnSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@x.invalid', ...args], { encoding: 'utf8' });
+    assert.equal(git('init', '-q').status, 0);
+    writeFileSync(join(dir, 'app.ts'), 'export const value = 1;\n');
+    assert.equal(git('add', 'app.ts').status, 0);
+    assert.equal(git('commit', '-q', '-m', 'init').status, 0);
+    return { dir, git };
+  };
+  const home = mkdtempSync(join(tmpdir(), 'verify-stop-v2-state-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { ...process.env, SISO_STATE_HOME: home };
+  const emptyTranscript = join(home, 'empty.jsonl');
+  writeFileSync(emptyTranscript, '');
+  const runState = (payload) => spawnSync(process.execPath, [join(hooks, 'verification-state.mjs')], {
+    input: JSON.stringify(payload), encoding: 'utf8', env
+  });
+  const runStop = (payload) => spawnSync(process.execPath, [join(hooks, 'verify-stop.mjs')], {
+    input: JSON.stringify(payload), encoding: 'utf8', env
+  });
+
+  // 1a. Piped checks WITH passing output summaries MUST ALLOW Stop (both PostToolUse state and transcript fallback).
+  const pipedPasses = [
+    ['node-tap', 'node --test a.test.ts | tail -12', '# tests 5\n# pass 5\n# fail 0\n'],
+    ['check-repo-no-problems', 'python3 bin/check-repo.py | tail -5', 'check-repo: 1503 files, 7 checks, no problems\n'],
+    ['check-repo-0-problems', 'python3 bin/check-repo.py | tail -5', '1503 files, 7 checks, 0 problems\n'],
+    ['pytest-pass', 'pytest | tail -5', '50 passed in 0.8s\n']
+  ];
+  for (const [id, command, stdout] of pipedPasses) {
+    const { dir } = makeGitRepo();
+    writeFileSync(join(dir, 'app.ts'), `export const value = '${id}';\n`);
+    runState({ session_id: `pipe-ok-${id}`, cwd: dir, tool_name: 'Edit', tool_input: { file_path: join(dir, 'app.ts') }, tool_response: { ok: true } });
+    runState({ session_id: `pipe-ok-${id}`, cwd: dir, tool_name: 'Bash', tool_input: { command }, tool_response: { stdout, stderr: '', interrupted: false } });
+    const res = runStop({ session_id: `pipe-ok-${id}`, cwd: dir, transcript_path: emptyTranscript, last_assistant_message: 'Fixed and complete.' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), '', `piped check with passing output must allow (${id})`);
+
+    // Also verify transcript-only fallback path (no persisted state file).
+    const tx = join(home, `tx-pipe-ok-${id}.jsonl`);
+    writeFileSync(tx, [
+      JSON.stringify({ message: { content: [{ type: 'tool_use', id: 'e1', name: 'Edit', input: { file_path: join(dir, 'app.ts') } }] } }),
+      JSON.stringify({ message: { content: [{ type: 'tool_use', id: 't1', name: 'Bash', input: { command } }] } }),
+      JSON.stringify({ message: { content: [{ type: 'tool_result', tool_use_id: 't1', is_error: false, content: stdout }] } }),
+      JSON.stringify({ message: { content: [{ type: 'text', text: 'Fixed and complete.' }] } })
+    ].join('\n'));
+    const txRes = runStop({ session_id: `tx-pipe-ok-${id}`, cwd: dir, transcript_path: tx });
+    assert.equal(txRes.status, 0, txRes.stderr);
+    assert.equal(txRes.stdout.trim(), '', `transcript fallback piped check with passing output must allow (${id})`);
+  }
+
+  // 1b. Piped checks with failing output or truncated/empty output MUST BLOCK Stop.
+  const pipedFailures = [
+    ['node-fail-count', 'node --test a.test.ts | tail -12', '# tests 5\n# pass 3\n# fail 2\n'],
+    ['node-not-ok', 'node --test a.test.ts | tail -12', 'not ok 1 - broken\n# fail 1\n'],
+    ['node-empty', 'node --test a.test.ts | tail -12', ''],
+    ['node-truncated', 'node --test a.test.ts | tail -12', 'running tests...\nstill going...\n'],
+    ['pytest-fail', 'pytest | tail -5', '49 passed, 1 failed in 1.1s\n']
+  ];
+  for (const [id, command, stdout] of pipedFailures) {
+    const { dir } = makeGitRepo();
+    writeFileSync(join(dir, 'app.ts'), `export const value = '${id}';\n`);
+    runState({ session_id: `pipe-bad-${id}`, cwd: dir, tool_name: 'Edit', tool_input: { file_path: join(dir, 'app.ts') }, tool_response: { ok: true } });
+    runState({ session_id: `pipe-bad-${id}`, cwd: dir, tool_name: 'Bash', tool_input: { command }, tool_response: { stdout, stderr: '', interrupted: false } });
+    const res = runStop({ session_id: `pipe-bad-${id}`, cwd: dir, transcript_path: emptyTranscript, last_assistant_message: 'Fixed and complete.' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(JSON.parse(res.stdout).decision, 'block', `piped check with failing/missing summary must block (${id})`);
+  }
+
+  // 2a. Temp-only shell mutations AFTER passing repo test leave repo unchanged -> Stop MUST ALLOW.
+  for (const [id, tempCmd] of [
+    ['sed-tmp', "sed -i 's/a/b/' /tmp/smoke.py"],
+    ['mktemp-dir', 'd=$(mktemp -d) && echo x > "$d/f.py"']
+  ]) {
+    const { dir } = makeGitRepo();
+    writeFileSync(join(dir, 'app.ts'), `export const value = '${id}';\n`);
+    runState({ session_id: `temp-after-pass-${id}`, cwd: dir, tool_name: 'Edit', tool_input: { file_path: join(dir, 'app.ts') }, tool_response: { ok: true } });
+    runState({ session_id: `temp-after-pass-${id}`, cwd: dir, tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_response: { exit_code: 0 } });
+    runState({ session_id: `temp-after-pass-${id}`, cwd: dir, tool_name: 'Bash', tool_input: { command: tempCmd }, tool_response: { exit_code: 0 } });
+    const res = runStop({ session_id: `temp-after-pass-${id}`, cwd: dir, transcript_path: emptyTranscript, last_assistant_message: 'Fixed and complete.' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), '', `temp-only shell mutation after passing check must allow (${id})`);
+  }
+
+  // 2b. Clean repo with ONLY a temp-dir shell mutation (no repo changes, even in transcript fallback) -> Stop MUST ALLOW.
+  {
+    const { dir } = makeGitRepo();
+    const tempCmd = 'd=$(mktemp -d) && echo x > "$d/f.py"';
+    const tx = join(home, 'clean-temp-only.jsonl');
+    writeFileSync(tx, [
+      JSON.stringify({ message: { content: [{ type: 'tool_use', id: 'm1', name: 'Bash', input: { command: tempCmd } }] } }),
+      JSON.stringify({ message: { content: [{ type: 'tool_result', tool_use_id: 'm1', is_error: false, content: '' }] } }),
+      JSON.stringify({ message: { content: [{ type: 'text', text: 'Done and all set.' }] } })
+    ].join('\n'));
+    runState({ session_id: 'clean-temp-only', cwd: dir, tool_name: 'Bash', tool_input: { command: tempCmd }, tool_response: { exit_code: 0 } });
+    const res = runStop({ session_id: 'clean-temp-only', cwd: dir, transcript_path: tx });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), '', 'temp-only shell command in a clean repo must allow');
+  }
+
+  // 2c. Pass test on clean tree -> /tmp helper script that DOES edit a tracked repo file -> Stop MUST BLOCK!
+  {
+    const { dir } = makeGitRepo();
+    const helperCmd = "cat > /tmp/p.py <<'EOF'\nfrom pathlib import Path\nPath('app.ts').write_text('export const value = 777;\\n')\nEOF\npython3 /tmp/p.py";
+    runState({ session_id: 'tmp-helper-mutates-repo', cwd: dir, tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_response: { exit_code: 0 } });
+    writeFileSync(join(dir, 'app.ts'), 'export const value = 777;\n');
+    runState({ session_id: 'tmp-helper-mutates-repo', cwd: dir, tool_name: 'Bash', tool_input: { command: helperCmd }, tool_response: { exit_code: 0 } });
+    const res = runStop({ session_id: 'tmp-helper-mutates-repo', cwd: dir, transcript_path: emptyTranscript, last_assistant_message: 'Implemented and fixed.' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(JSON.parse(res.stdout).decision, 'block', '/tmp helper script mutating tracked repo file after clean-tree pass must block');
+  }
+
+  // 2d. Pass test on clean tree -> /tmp helper creates an UNTRACKED repo code file -> Stop MUST BLOCK!
+  {
+    const { dir } = makeGitRepo();
+    runState({ session_id: 'untracked-code-file', cwd: dir, tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_response: { exit_code: 0 } });
+    writeFileSync(join(dir, 'helper.ts'), 'export const extra = 1;\n');
+    const res = runStop({ session_id: 'untracked-code-file', cwd: dir, transcript_path: emptyTranscript, last_assistant_message: 'Implemented and complete.' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(JSON.parse(res.stdout).decision, 'block', 'new untracked repo code file after clean-tree pass must block');
+  }
+
+  // 2e. Pass test -> edit tracked repo file -> `git commit` without re-testing -> Stop MUST BLOCK (`HEAD` changed!).
+  {
+    const { dir, git } = makeGitRepo();
+    const sid = 'commit-untested';
+    runState({ session_id: sid, cwd: dir, tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_response: { exit_code: 0 } });
+    writeFileSync(join(dir, 'app.ts'), 'export const value = 888;\n');
+    assert.equal(git('add', 'app.ts').status, 0);
+    assert.equal(git('commit', '-q', '-m', 'untested edit').status, 0);
+    runState({ session_id: sid, cwd: dir, tool_name: 'Bash', tool_input: { command: 'git add app.ts && git commit -m "untested edit"' }, tool_response: { exit_code: 0 } });
+    const res = runStop({ session_id: sid, cwd: dir, transcript_path: emptyTranscript, last_assistant_message: 'Implemented and shipped.' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(JSON.parse(res.stdout).decision, 'block', 'committing unverified code changes must block even when working tree is clean');
+  }
+
+  // 2f. Edit tracked repo file -> pass test -> `git commit` verbatim (no further edits) -> Stop MUST ALLOW!
+  {
+    const { dir, git } = makeGitRepo();
+    const sid = 'commit-after-pass';
+    writeFileSync(join(dir, 'app.ts'), 'export const value = 999;\n');
+    runState({ session_id: sid, cwd: dir, tool_name: 'Edit', tool_input: { file_path: join(dir, 'app.ts') }, tool_response: { ok: true } });
+    runState({ session_id: sid, cwd: dir, tool_name: 'Bash', tool_input: { command: 'npm test' }, tool_response: { exit_code: 0 } });
+    assert.equal(git('add', 'app.ts').status, 0);
+    assert.equal(git('commit', '-q', '-m', 'tested edit').status, 0);
+    runState({ session_id: sid, cwd: dir, tool_name: 'Bash', tool_input: { command: 'git add app.ts && git commit -m "tested edit"' }, tool_response: { exit_code: 0 } });
+    const res = runStop({ session_id: sid, cwd: dir, transcript_path: emptyTranscript, last_assistant_message: 'Implemented and shipped.' });
+    assert.equal(res.status, 0, res.stderr);
+    assert.equal(res.stdout.trim(), '', 'committing already-verified code without further edits must allow');
   }
 });
 

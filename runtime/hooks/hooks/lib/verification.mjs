@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { lstatSync, readFileSync, readlinkSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { safeId, stateRoot } from './common.mjs';
 
@@ -35,7 +36,7 @@ export function isMutationTool(name) {
   return editToolNames.has(normalizeToolName(name));
 }
 
-const NON_CODE_PATH = /(?:^|\/)(?:\.siso|\.claude|\.agents|tmp)\/|\.(?:md|markdown|txt|log|csv|svg|png|jpe?g|webp|lock)$/i;
+const NON_CODE_PATH = /(?:^|\/)(?:\.siso|\.claude|\.agents|tmp)\/|\.(?:md|markdown|txt|log|csv|svg|png|jpe?g|webp|lock|tmp|temp|cache|bak|swp|orig|pid)$/i;
 
 export function isCodeFilePath(path) {
   const value = String(path || '').trim();
@@ -470,32 +471,34 @@ function isVerificationStage(rawTokens, ctx) {
   const unwrapped = unwrapWrappers(rawTokens, ctx);
   if (unwrapped.length === 0) return false;
   if (typeof unwrapped[0] === 'object' && unwrapped[0].__nestedScript) {
-    if (ctx.depth >= 3) return false;
+    if (ctx.depth >= 3) return null;
     const nested = ctx.checkMutations ? analyzeShellCommand : analyzeVerificationSegments;
-    return nested(unwrapped[0].__nestedScript, { pipefail: unwrapped[0].pipefail, inTempDir: ctx.inTempDir, depth: ctx.depth + 1 }).verifiedAtEnd;
+    const res = nested(unwrapped[0].__nestedScript, { pipefail: unwrapped[0].pipefail, inTempDir: ctx.inTempDir, depth: ctx.depth + 1 });
+    return res.verifiedAtEnd ? 'direct' : (res.pipedVerificationAtEnd ? 'piped' : null);
   }
   const [execToken, ...args] = unwrapped;
-  if (!execToken || isTempPath(execToken, ctx.inTempDir)) return false;
+  if (!execToken || isTempPath(execToken, ctx.inTempDir)) return null;
   const base = posix.basename(execToken).replace(/\.(?:exe|cmd|bat)$/i, '').toLowerCase();
+  const asDirect = (ok) => (ok ? 'direct' : null);
 
-  if (STANDALONE_VERIFIERS.has(base)) return !hasHelpOrVersionFlag(args) && !hasTempTarget(args, ctx.inTempDir);
-  if (BUNDLERS.has(base)) return !hasHelpOrVersionFlag(args) && !args.some((a) => a === '--watch' || a === '-w' || a === 'serve');
+  if (STANDALONE_VERIFIERS.has(base)) return asDirect(!hasHelpOrVersionFlag(args) && !hasTempTarget(args, ctx.inTempDir));
+  if (BUNDLERS.has(base)) return asDirect(!hasHelpOrVersionFlag(args) && !args.some((a) => a === '--watch' || a === '-w' || a === 'serve'));
 
   const fmtSpec = CHECK_ONLY_FORMATTERS[base];
   if (fmtSpec) {
-    return !hasHelpOrVersionFlag(args)
+    return asDirect(!hasHelpOrVersionFlag(args)
       && args.some((a) => fmtSpec.req.includes(a))
       && !args.some((a) => fmtSpec.forbid.includes(a))
-      && (!fmtSpec.checkTemp || !hasTempTarget(args, ctx.inTempDir));
+      && (!fmtSpec.checkTemp || !hasTempTarget(args, ctx.inTempDir)));
   }
 
   const simpleSpec = SIMPLE_SUBCOMMANDS[base];
   if (simpleSpec) {
-    if (hasHelpOrVersionFlag(args)) return false;
+    if (hasHelpOrVersionFlag(args)) return null;
     const { sub, rest } = skipFlagsAndFindSub(args, simpleSpec.valued ? new Set(simpleSpec.valued) : EMPTY_SET);
     const s = (sub || '').toLowerCase();
-    if (simpleSpec.subs.includes(s)) return !simpleSpec.checkTempTarget || !hasTempTarget(rest, ctx.inTempDir);
-    return Boolean(simpleSpec.flagSub && s === simpleSpec.flagSub[0] && rest.includes(simpleSpec.flagSub[1]));
+    if (simpleSpec.subs.includes(s)) return asDirect(!simpleSpec.checkTempTarget || !hasTempTarget(rest, ctx.inTempDir));
+    return asDirect(Boolean(simpleSpec.flagSub && s === simpleSpec.flagSub[0] && rest.includes(simpleSpec.flagSub[1])));
   }
 
   if (NODE_RUNTIMES.has(base)) {
@@ -513,7 +516,7 @@ function isVerificationStage(rawTokens, ctx) {
     for (let i = 0; i < args.length; i += 1) {
       const a = args[i];
       if (a === '--') { script = args[i + 1] ?? null; scriptArgs = args.slice(i + 2); break; }
-      if (['-e', '--eval', '-p', '--print', '-h', '--help', '-v', '--version'].includes(a)) return false;
+      if (['-e', '--eval', '-p', '--print', '-h', '--help', '-v', '--version'].includes(a)) return null;
       if (a === '--test') { hasTest = true; continue; }
       if (a === '-c' || a === '--check') { hasSyntaxCheck = true; continue; }
       if (a === '--run') { runTask = args[i + 1] ?? ''; i += 1; continue; }
@@ -521,10 +524,10 @@ function isVerificationStage(rawTokens, ctx) {
       if (a.startsWith('-')) { if (!a.includes('=') && valued.has(a)) i += 1; continue; }
       script = a; scriptArgs = args.slice(i + 1); break;
     }
-    if (runTask !== null) return isCheckTaskName(runTask);
-    if (hasTest) return !hasTempTarget(script ? [script, ...scriptArgs] : [], ctx.inTempDir, valued);
-    if (hasSyntaxCheck) return Boolean(script && script !== '-' && !isTempPath(script, ctx.inTempDir));
-    return Boolean(script && script !== '-' && !isTempPath(script, ctx.inTempDir) && isRepoCheckInvocation(script, scriptArgs));
+    if (runTask !== null) return asDirect(isCheckTaskName(runTask));
+    if (hasTest) return asDirect(!hasTempTarget(script ? [script, ...scriptArgs] : [], ctx.inTempDir, valued));
+    if (hasSyntaxCheck) return asDirect(Boolean(script && script !== '-' && !isTempPath(script, ctx.inTempDir)));
+    return asDirect(Boolean(script && script !== '-' && !isTempPath(script, ctx.inTempDir) && isRepoCheckInvocation(script, scriptArgs)));
   }
 
   if (/^(?:python(?:\d+(?:\.\d+)*)?|pypy\d*|py)$/.test(base)) {
@@ -536,7 +539,7 @@ function isVerificationStage(rawTokens, ctx) {
     for (let i = 0; i < args.length; i += 1) {
       const a = args[i];
       if (a === '--') { script = args[i + 1] ?? null; scriptArgs = args.slice(i + 2); break; }
-      if (['-c', '-', '-h', '--help', '-V', '--version'].includes(a)) return false;
+      if (['-c', '-', '-h', '--help', '-V', '--version'].includes(a)) return null;
       if (a === '-m') { mod = args[i + 1] ?? ''; modArgs = args.slice(i + 2); break; }
       if (a.startsWith('-m') && a.length > 2) { mod = a.slice(2); modArgs = args.slice(i + 1); break; }
       if (a.startsWith('-')) { if (!a.includes('=') && valued.has(a)) i += 1; continue; }
@@ -544,19 +547,19 @@ function isVerificationStage(rawTokens, ctx) {
     }
     if (mod !== null) {
       const m = mod.toLowerCase();
-      if (hasHelpOrVersionFlag(modArgs)) return false;
-      if (PYTHON_CHECK_MODULES.has(m)) return !hasTempTarget(modArgs, ctx.inTempDir);
+      if (hasHelpOrVersionFlag(modArgs)) return null;
+      if (PYTHON_CHECK_MODULES.has(m)) return asDirect(!hasTempTarget(modArgs, ctx.inTempDir));
       if (m === 'black' || m === 'isort') {
-        return modArgs.some((a) => ['--check', '--check-only', '--diff'].includes(a)) && !hasTempTarget(modArgs, ctx.inTempDir);
+        return asDirect(modArgs.some((a) => ['--check', '--check-only', '--diff'].includes(a)) && !hasTempTarget(modArgs, ctx.inTempDir));
       }
-      if (m === 'pip') return skipFlagsAndFindSub(modArgs, new Set(['-v', '-q'])).sub === 'check';
+      if (m === 'pip') return asDirect(skipFlagsAndFindSub(modArgs, new Set(['-v', '-q'])).sub === 'check');
       if (m === 'coverage') {
         const { sub, rest } = skipFlagsAndFindSub(modArgs, new Set(['--rcfile', '--data-file']));
-        return sub === 'run' && isVerificationStage(['python3', ...rest], ctx);
+        return sub === 'run' ? isVerificationStage(['python3', ...rest], ctx) : null;
       }
-      return false;
+      return null;
     }
-    return Boolean(script && script !== '-' && !isTempPath(script, ctx.inTempDir) && isRepoCheckInvocation(script, scriptArgs));
+    return asDirect(Boolean(script && script !== '-' && !isTempPath(script, ctx.inTempDir) && isRepoCheckInvocation(script, scriptArgs)));
   }
 
   if (SHELL_NAMES.has(base)) {
@@ -571,7 +574,7 @@ function isVerificationStage(rawTokens, ctx) {
       if (/^-[a-zA-Z]*o$/.test(a)) { if (args[i + 1] === 'pipefail') shellPipefail = true; i += 1; continue; }
       if (/^\+[a-zA-Z]*o$/.test(a)) { if (args[i + 1] === 'pipefail') shellPipefail = false; i += 1; continue; }
       if (a === '--rcfile' || a === '--init-file') { i += 1; continue; }
-      if (a === '--help' || a === '--version') return false;
+      if (a === '--help' || a === '--version') return null;
       if (a.startsWith('--')) continue;
       if (a.startsWith('-') && a.length > 1) {
         if (a.slice(1).includes('c')) { cScript = args[i + 1] ?? ''; break; }
@@ -581,16 +584,17 @@ function isVerificationStage(rawTokens, ctx) {
       script = a; scriptArgs = args.slice(i + 1); break;
     }
     if (cScript !== null) {
-      if (!cScript || ctx.depth >= 3) return false;
+      if (!cScript || ctx.depth >= 3) return null;
       const nested = ctx.checkMutations ? analyzeShellCommand : analyzeVerificationSegments;
-      return nested(cScript, { pipefail: shellPipefail, inTempDir: ctx.inTempDir, depth: ctx.depth + 1 }).verifiedAtEnd;
+      const res = nested(cScript, { pipefail: shellPipefail, inTempDir: ctx.inTempDir, depth: ctx.depth + 1 });
+      return res.verifiedAtEnd ? 'direct' : (res.pipedVerificationAtEnd ? 'piped' : null);
     }
-    if (syntaxCheck) return Boolean(script && script !== '-' && !isTempPath(script, ctx.inTempDir));
-    return Boolean(script && script !== '-' && !isTempPath(script, ctx.inTempDir) && isRepoCheckInvocation(script, scriptArgs));
+    if (syntaxCheck) return asDirect(Boolean(script && script !== '-' && !isTempPath(script, ctx.inTempDir)));
+    return asDirect(Boolean(script && script !== '-' && !isTempPath(script, ctx.inTempDir) && isRepoCheckInvocation(script, scriptArgs)));
   }
 
   if (base === 'npm' || base === 'pnpm' || base === 'yarn') {
-    if (hasHelpOrVersionFlag(args)) return false;
+    if (hasHelpOrVersionFlag(args)) return null;
     const valued = base === 'npm'
       ? new Set(['--prefix', '-C', '--workspace', '-w', '--loglevel', '--registry', '--cache', '--userconfig'])
       : base === 'pnpm'
@@ -600,124 +604,124 @@ function isVerificationStage(rawTokens, ctx) {
     if (base === 'yarn' && sub === 'workspace' && rest.length >= 2) {
       ({ sub, rest } = skipFlagsAndFindSub(rest.slice(1), valued));
     }
-    if (!sub) return false;
+    if (!sub) return null;
     const s = sub.toLowerCase();
-    if (['test', 't', 'tst', 'audit', 'doctor'].includes(s) && (base === 'npm' || s !== 'tst')) return true;
+    if (['test', 't', 'tst', 'audit', 'doctor'].includes(s) && (base === 'npm' || s !== 'tst')) return 'direct';
     if (s === 'run' || (base === 'npm' && s === 'run-script')) {
-      return isCheckTaskName(skipFlagsAndFindSub(rest, valued).sub);
+      return asDirect(isCheckTaskName(skipFlagsAndFindSub(rest, valued).sub));
     }
     if (s === 'exec' || (base === 'npm' && s === 'x') || (base !== 'npm' && s === 'dlx')) {
       const dd = rest.indexOf('--');
       return isVerificationStage(dd >= 0 ? rest.slice(dd + 1) : rest, ctx);
     }
-    return base !== 'npm' && isCheckTaskName(s);
+    return asDirect(base !== 'npm' && isCheckTaskName(s));
   }
 
   if (base === 'bun') {
-    if (hasHelpOrVersionFlag(args)) return false;
+    if (hasHelpOrVersionFlag(args)) return null;
     const { sub, rest } = skipFlagsAndFindSub(args, new Set(['--cwd', '-c', '--config', '--env-file']));
-    if (!sub) return false;
+    if (!sub) return null;
     const s = sub.toLowerCase();
-    if (s === 'test') return !hasTempTarget(rest, ctx.inTempDir);
-    if (s === 'build') return true;
+    if (s === 'test') return asDirect(!hasTempTarget(rest, ctx.inTempDir));
+    if (s === 'build') return 'direct';
     if (s === 'x') return isVerificationStage(rest, ctx);
     if (s === 'run') {
       const { sub: target, rest: targetArgs } = skipFlagsAndFindSub(rest, new Set(['--cwd', '--filter']));
-      if (!target || isTempPath(target, ctx.inTempDir)) return false;
-      return (target.includes('/') || /\.[cm]?[jt]sx?$/i.test(target))
-        ? isRepoCheckInvocation(target, targetArgs) : isCheckTaskName(target);
+      if (!target || isTempPath(target, ctx.inTempDir)) return null;
+      return asDirect((target.includes('/') || /\.[cm]?[jt]sx?$/i.test(target))
+        ? isRepoCheckInvocation(target, targetArgs) : isCheckTaskName(target));
     }
-    return !isTempPath(sub, ctx.inTempDir) && (sub.includes('/') || /\.[cm]?[jt]sx?$/i.test(sub)) && isRepoCheckInvocation(sub, rest);
+    return asDirect(!isTempPath(sub, ctx.inTempDir) && (sub.includes('/') || /\.[cm]?[jt]sx?$/i.test(sub)) && isRepoCheckInvocation(sub, rest));
   }
 
   if (base === 'deno') {
-    if (hasHelpOrVersionFlag(args)) return false;
+    if (hasHelpOrVersionFlag(args)) return null;
     const { sub, rest } = skipFlagsAndFindSub(args, new Set(['--config', '-c']));
     const s = (sub || '').toLowerCase();
-    if (['test', 'check', 'lint', 'compile', 'bench'].includes(s)) return !hasTempTarget(rest, ctx.inTempDir);
-    if (s === 'fmt') return rest.includes('--check');
-    if (s === 'task') return isCheckTaskName(skipFlagsAndFindSub(rest, new Set(['--cwd'])).sub);
+    if (['test', 'check', 'lint', 'compile', 'bench'].includes(s)) return asDirect(!hasTempTarget(rest, ctx.inTempDir));
+    if (s === 'fmt') return asDirect(rest.includes('--check'));
+    if (s === 'task') return asDirect(isCheckTaskName(skipFlagsAndFindSub(rest, new Set(['--cwd'])).sub));
     if (s === 'run') {
       const { sub: script, rest: scriptArgs } = skipFlagsAndFindSub(rest, new Set(['--config', '-c', '--import-map', '--env-file']));
-      return Boolean(script && !isTempPath(script, ctx.inTempDir) && isRepoCheckInvocation(script, scriptArgs));
+      return asDirect(Boolean(script && !isTempPath(script, ctx.inTempDir) && isRepoCheckInvocation(script, scriptArgs)));
     }
-    return false;
+    return null;
   }
 
   if (base === 'cargo') {
-    if (hasHelpOrVersionFlag(args)) return false;
+    if (hasHelpOrVersionFlag(args)) return null;
     const filtered = args[0]?.startsWith('+') ? args.slice(1) : args;
     const { sub, rest } = skipFlagsAndFindSub(filtered, new Set(['--manifest-path', '--target-dir', '--color', '--config', '-Z', '-C']));
     const s = (sub || '').toLowerCase();
-    if (['test', 't', 'nextest', 'check', 'c', 'clippy', 'build', 'b', 'doc', 'audit', 'deny', 'udeps', 'hack', 'machete', 'miri', 'bench', 'verify-project'].includes(s)) return true;
-    return s === 'fmt' && rest.includes('--check');
+    if (['test', 't', 'nextest', 'check', 'c', 'clippy', 'build', 'b', 'doc', 'audit', 'deny', 'udeps', 'hack', 'machete', 'miri', 'bench', 'verify-project'].includes(s)) return 'direct';
+    return asDirect(s === 'fmt' && rest.includes('--check'));
   }
 
   if (base === 'biome' || base === 'ruff') {
-    if (hasHelpOrVersionFlag(args)) return false;
+    if (hasHelpOrVersionFlag(args)) return null;
     const { sub, rest } = skipFlagsAndFindSub(args, new Set(['--config', '--config-path']));
-    if (sub === 'check' || (base === 'biome' && (sub === 'lint' || sub === 'ci'))) return !hasTempTarget(rest, ctx.inTempDir);
+    if (sub === 'check' || (base === 'biome' && (sub === 'lint' || sub === 'ci'))) return asDirect(!hasTempTarget(rest, ctx.inTempDir));
     if (sub === 'format') {
-      return (base === 'biome' ? !rest.includes('--write') : rest.some((a) => a === '--check' || a === '--diff'))
-        && !hasTempTarget(rest, ctx.inTempDir);
+      return asDirect((base === 'biome' ? !rest.includes('--write') : rest.some((a) => a === '--check' || a === '--diff'))
+        && !hasTempTarget(rest, ctx.inTempDir));
     }
-    return false;
+    return null;
   }
 
   if (['make', 'gmake', 'just', 'task', 'gradle', 'gradlew', 'mvn', 'mvnw'].includes(base)) {
-    if (hasHelpOrVersionFlag(args)) return false;
+    if (hasHelpOrVersionFlag(args)) return null;
     const targets = extractPositionalArgs(args, new Set(['-C', '-f', '-j', '-I', '-o', '-W', '-p', '-P', '-D', '--directory', '--file', '--justfile', '--taskfile', '--project-dir', '--build-file']))
       .filter((t) => !ENV_ASSIGN_RE.test(t));
-    return targets.some((t) => isCheckTaskName(t.split(':').at(-1)));
+    return asDirect(targets.some((t) => isCheckTaskName(t.split(':').at(-1))));
   }
 
   if (base === 'mise') {
-    if (hasHelpOrVersionFlag(args)) return false;
+    if (hasHelpOrVersionFlag(args)) return null;
     const { sub, rest } = skipFlagsAndFindSub(args, new Set(['-C', '--cd']));
-    if (sub === 'run' || sub === 'r') return isCheckTaskName(rest[0]);
-    if (sub === 'exec' || sub === 'x') { const dd = rest.indexOf('--'); return dd >= 0 && isVerificationStage(rest.slice(dd + 1), ctx); }
-    return false;
+    if (sub === 'run' || sub === 'r') return asDirect(isCheckTaskName(rest[0]));
+    if (sub === 'exec' || sub === 'x') { const dd = rest.indexOf('--'); return dd >= 0 ? isVerificationStage(rest.slice(dd + 1), ctx) : null; }
+    return null;
   }
 
   if (base === 'turbo' || base === 'moon') {
-    if (hasHelpOrVersionFlag(args)) return false;
+    if (hasHelpOrVersionFlag(args)) return null;
     const { sub, rest } = skipFlagsAndFindSub(args, new Set(['--cwd', '--filter', '-F']));
-    if (sub === 'run') return rest.some((t) => !t.startsWith('-') && isCheckTaskName(t));
-    return Boolean(sub && isCheckTaskName(sub));
+    if (sub === 'run') return asDirect(rest.some((t) => !t.startsWith('-') && isCheckTaskName(t)));
+    return asDirect(Boolean(sub && isCheckTaskName(sub)));
   }
 
   if (base === 'nx') {
-    if (hasHelpOrVersionFlag(args)) return false;
+    if (hasHelpOrVersionFlag(args)) return null;
     const { sub, rest } = skipFlagsAndFindSub(args);
-    if (!sub) return false;
+    if (!sub) return null;
     if (sub === 'affected' || sub === 'run-many') {
       const idx = rest.findIndex((a) => a === '-t' || a === '--target' || a === '--targets');
       const target = idx >= 0 ? rest[idx + 1] : rest.find((a) => a.startsWith('--target='))?.slice(9);
-      return Boolean(target && target.split(',').some((t) => isCheckTaskName(t)));
+      return asDirect(Boolean(target && target.split(',').some((t) => isCheckTaskName(t))));
     }
-    return isCheckTaskName(sub === 'run' ? rest[0]?.split(':').at(-1) : sub);
+    return asDirect(isCheckTaskName(sub === 'run' ? rest[0]?.split(':').at(-1) : sub));
   }
 
-  if (base === 'cmake') return !hasHelpOrVersionFlag(args) && args.includes('--build');
-  if (base === 'ninja') return !hasHelpOrVersionFlag(args) && !args.includes('-t');
+  if (base === 'cmake') return asDirect(!hasHelpOrVersionFlag(args) && args.includes('--build'));
+  if (base === 'ninja') return asDirect(!hasHelpOrVersionFlag(args) && !args.includes('-t'));
 
   if (base === 'ruby' || base === 'perl' || base === 'php') {
     const inlineFlag = base === 'php' ? '-r' : '-e';
     const syntaxFlag = base === 'php' ? '-l' : '-c';
     const valued = base === 'php' ? new Set(['-c', '-d']) : new Set(['-I', '-r', '-C']);
-    if (hasHelpOrVersionFlag(args) || args.includes(inlineFlag)) return false;
+    if (hasHelpOrVersionFlag(args) || args.includes(inlineFlag)) return null;
     if (args.includes(syntaxFlag)) {
       const target = extractPositionalArgs(args, valued)[0];
-      return Boolean(target && !isTempPath(target, ctx.inTempDir));
+      return asDirect(Boolean(target && !isTempPath(target, ctx.inTempDir)));
     }
     const { sub: script, rest: scriptArgs } = skipFlagsAndFindSub(args, valued);
-    return Boolean(script && !isTempPath(script, ctx.inTempDir) && isRepoCheckInvocation(script, scriptArgs));
+    return asDirect(Boolean(script && !isTempPath(script, ctx.inTempDir) && isRepoCheckInvocation(script, scriptArgs)));
   }
 
   // Category 3: Direct execution of a repo-local check script (e.g. `bin/check`, `./scripts/verify.sh`).
-  if (execToken.includes('/')) return isRepoCheckInvocation(execToken, args);
+  if (execToken.includes('/')) return asDirect(isRepoCheckInvocation(execToken, args));
 
-  return false;
+  return null;
 }
 
 function updatePipefailFromStage(tokens, currentPipefail) {
@@ -756,24 +760,27 @@ function evaluateSegmentVerification(segmentText, state, depth, checkMutations =
   const leadParens = parsed[0]?.leadParens ?? 0;
   const trailParens = parsed.at(-1)?.trailParens ?? 0;
   for (let p = 0; p < leadParens; p += 1) state.stack.push({ pipefail: state.pipefail, inTempDir: state.inTempDir });
-  let verified = false;
+  let kind = null;
   if (parsed.length === 1) {
     const st = parsed[0];
     state.pipefail = updatePipefailFromStage(st.tokens, state.pipefail);
     state.inTempDir = updateTempDirFromStage(st.tokens, state.inTempDir);
     if (!st.backgrounded) {
-      verified = isVerificationStage(st.tokens, { pipefail: state.pipefail, inTempDir: state.inTempDir, depth, checkMutations });
+      kind = isVerificationStage(st.tokens, { pipefail: state.pipefail, inTempDir: state.inTempDir, depth, checkMutations });
     }
   } else {
     for (let idx = 0; idx < parsed.length; idx += 1) {
       const st = parsed[idx];
       if (st.backgrounded) continue;
-      // A verification command piped into another command masks its failing exit code unless `pipefail` is active.
-      if (idx < parsed.length - 1 && !state.pipefail) continue;
-      if (isVerificationStage(st.tokens, { pipefail: state.pipefail, inTempDir: state.inTempDir, depth, checkMutations })) {
-        verified = true;
+      const stageKind = isVerificationStage(st.tokens, { pipefail: state.pipefail, inTempDir: state.inTempDir, depth, checkMutations });
+      if (!stageKind) continue;
+      // A verification command piped into another command masks its failing exit code unless `pipefail` is active,
+      // in which case we still record `'piped'` so callers can accept it when output proves a pass summary.
+      if (stageKind === 'direct' && (idx === parsed.length - 1 || state.pipefail)) {
+        kind = 'direct';
         break;
       }
+      kind = 'piped';
     }
   }
   for (let p = 0; p < trailParens && state.stack.length > 0; p += 1) {
@@ -781,7 +788,115 @@ function evaluateSegmentVerification(segmentText, state, depth, checkMutations =
     state.pipefail = prev.pipefail;
     state.inTempDir = prev.inTempDir;
   }
-  return verified;
+  return kind;
+}
+
+const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+const PASSING_TEST_LINE_RE = /^(?:\s*[✔✓]\s|\s*ok\s+\d+\s+-\s|\s*test\s+\S+\s+\.\.\.\s+ok\s*$|\s*---\s*PASS:\s|.*\.\.\.\s+ok\s*$|.*::\S+\s+PASSED(?:\s+\[\s*\d+%\])?\s*$)/;
+const HARD_FAILURE_PATTERNS = [
+  /^\s*not ok\s+\d+\b/m,
+  /^\s*[✖✘✗×]\s+\S/m,
+  /^\s*(?:[#ℹ]\s*)?(?:fail|cancelled)\s+[1-9]\d*\s*$/im,
+  /^\s*FAILED\b/m,
+  /^\s*FAIL\s+\S/m,
+  /\b---\s*FAIL:/,
+  /\btest result:\s*FAILED\b/i,
+  /\.\.\.\s*FAIL(?:ED)?\s*$/m,
+  /\bFAILED\s*\(/,
+  /^\s*Ran\s+0\s+tests?\b/im,
+  /^\s*[#ℹ]\s*tests\s+0\s*$/im,
+  /\bno tests ran\b|\bcollected 0 items\b/i,
+  /^\s*(?:Command exited with code|Exit(?:ed)?(?:\s+with)?(?:\s+code)?)\s*[:=]?\s*[1-9]\d*\b/im,
+  /\bELIFECYCLE\b|\bnpm ERR!\b|\bERR_PNPM_RECURSIVE_RUN_FIRST_FAIL\b/,
+  /\berror\[E\d+\]:/,
+  /\berror TS\d+:/
+];
+const NON_PASS_LINE_FAILURE_PATTERNS = [
+  /\bfail\s+[1-9]\d*\b/i,
+  /\b(?:[1-9]\d*\s+(?:failed|failing|failures?)|fail(?:ed|ures?)?\s*[:=]\s*[1-9]\d*)\b/i,
+  /\b(?:[1-9]\d*\s+errors?|errors?\s*[:=]\s*[1-9]\d*)\b/i,
+  /\b[1-9]\d*\s+problems?\b/i,
+  /\bAssertionError\b|\bERR_TEST_FAILURE\b|\bTraceback \(most recent call last\):|\b(?:SyntaxError|TypeError|ReferenceError|ImportError|ModuleNotFoundError):/,
+  /\b(?:command not found|No such file or directory|Permission denied|not recognized as an internal or external command)\b/i,
+  /:\s*not found\s*$/im
+];
+const PASS_SUMMARY_PATTERNS = [
+  /^\s*[#ℹ]\s*fail\s+0\s*$/im,
+  /\bfail\s+0\b/i,
+  /^\s*OK(?:\s*\([^)\n]*\))?\s*$/m,
+  /^\s*PASS(?:\b|$)/m,
+  /^\s*ok\s+\S+\s+(?:\d+(?:\.\d+)?m?s|\(cached\))/m,
+  /^\s*[\w.-]+:\s*(?:OK|PASS)\b/m,
+  /\b(?:0\s+problems?|no\s+problems?|0\s+errors?)\b/i,
+  /\b[1-9]\d*\s+(?:passed|passing)\b/i,
+  /^\s*[1-9]\d*\s+pass\s*$/m,
+  /\b([1-9]\d*)\/\1\s+(?:[\w-]+\s+)?passed\b/i,
+  /\b[1-9]\d*\s+(?:tests?|examples?|assertions?|checks?|specs?)\s+passed\b/i,
+  /\b[1-9]\d*\s+(?:tests?|examples?),\s*0\s+failures?\b/i,
+  /\btest result:\s*ok\.\s*\d+\s+passed;\s*0\s+failed\b/i,
+  /\ball\s+(?:\d+\s+)?(?:checks?|tests?|gates?|suites?)\s+passed\b/i,
+  /\bSuccess:\s*no issues found\b/i,
+  /\bChecked\s+[1-9]\d*\s+files?\b/i,
+  /^\s*Finished\s+[`'"\w-]+\s+(?:profile|\(.*\)|target)/m,
+  /\bbuilt in\s+\d/i,
+  /\b(?:build|compiled)\s+(?:succeeded|successfully|success)\b/i
+];
+
+export function responseText(response) {
+  if (response === undefined || response === null) return '';
+  if (typeof response === 'string') {
+    const trimmed = response.trim();
+    if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === 'object') {
+          const inner = responseText(parsed);
+          if (inner) return inner;
+        }
+      } catch { /* plain text */ }
+    }
+    return response;
+  }
+  if (Array.isArray(response)) {
+    return response
+      .map((item) => {
+        if (typeof item === 'string') return item;
+        if (item && typeof item === 'object') {
+          if (typeof item.text === 'string') return item.text;
+          return responseText(item.content ?? item.output ?? item.stdout);
+        }
+        return '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  if (typeof response === 'object') {
+    const parts = [];
+    if (typeof response.stdout === 'string' && response.stdout) parts.push(response.stdout);
+    if (typeof response.stderr === 'string' && response.stderr) parts.push(response.stderr);
+    if (response.output !== undefined) { const t = responseText(response.output); if (t) parts.push(t); }
+    if (response.content !== undefined) { const t = responseText(response.content); if (t) parts.push(t); }
+    if (typeof response.text === 'string' && response.text) parts.push(response.text);
+    if (parts.length > 0) return parts.join('\n');
+  }
+  return '';
+}
+
+/**
+ * Returns true ONLY when piped command output shows an unambiguous passing check/test summary
+ * and zero failure/error counts or crash/missing-tool diagnostics.
+ */
+export function hasVerifiedPassOutput(output) {
+  const clean = responseText(output).replace(ANSI_ESCAPE_RE, '').trim();
+  if (!clean) return false;
+  if (HARD_FAILURE_PATTERNS.some((re) => re.test(clean))) return false;
+  const nonPassText = clean
+    .split(/\r?\n/)
+    .filter((line) => !PASSING_TEST_LINE_RE.test(line))
+    .join('\n');
+  if (!nonPassText.trim()) return false;
+  if (NON_PASS_LINE_FAILURE_PATTERNS.some((re) => re.test(nonPassText))) return false;
+  return PASS_SUMMARY_PATTERNS.some((re) => re.test(nonPassText));
 }
 
 function analyzeVerificationSegments(command, opts = {}) {
@@ -790,15 +905,23 @@ function analyzeVerificationSegments(command, opts = {}) {
   const depth = opts.depth ?? 0;
   let sawVerification = false;
   let verifiedAtEnd = false;
+  let pipedVerificationAtEnd = false;
   for (const { text, nextOp } of segments) {
     if (!text.trim()) continue;
     const segVer = evaluateSegmentVerification(text, state, depth, false);
     if (segVer && nextOp !== '||') {
       sawVerification = true;
-      verifiedAtEnd = true;
+      if (segVer === 'direct') {
+        verifiedAtEnd = true;
+        pipedVerificationAtEnd = false;
+      } else {
+        verifiedAtEnd = false;
+        pipedVerificationAtEnd = true;
+      }
     }
   }
-  return { sawVerification, verifiedAtEnd };
+  const verifiedByOutput = pipedVerificationAtEnd && opts.output !== undefined && hasVerifiedPassOutput(opts.output);
+  return { sawVerification, verifiedAtEnd: verifiedAtEnd || verifiedByOutput, pipedVerificationAtEnd };
 }
 
 export function isMutationCommand(command) {
@@ -816,8 +939,9 @@ export function isMutationCommand(command) {
   return hasFileRedirect || hasCmdMutation || (hasNonTmpTee && !isVerificationCommand(raw));
 }
 
-export function isVerificationCommand(command) {
-  return analyzeVerificationSegments(command).sawVerification;
+export function isVerificationCommand(command, output) {
+  const res = analyzeVerificationSegments(command, output !== undefined ? { output } : {});
+  return res.verifiedAtEnd;
 }
 
 /**
@@ -831,6 +955,7 @@ export function analyzeShellCommand(command, opts = {}) {
   let sawMutation = false;
   let sawVerification = false;
   let verifiedAtEnd = false;
+  let pipedVerificationAtEnd = false;
   for (const { text, nextOp } of segments) {
     if (!text.trim()) continue;
     const segMut = isMutationCommand(text);
@@ -838,61 +963,126 @@ export function analyzeShellCommand(command, opts = {}) {
     if (segMut) {
       sawMutation = true;
       verifiedAtEnd = false;
+      pipedVerificationAtEnd = false;
     }
     if (segVer && !segMut && nextOp !== '||') {
       sawVerification = true;
-      verifiedAtEnd = true;
+      if (segVer === 'direct') {
+        verifiedAtEnd = true;
+        pipedVerificationAtEnd = false;
+      } else {
+        verifiedAtEnd = false;
+        pipedVerificationAtEnd = true;
+      }
     }
   }
-  return { sawMutation, sawVerification, verifiedAtEnd };
+  const verifiedByOutput = pipedVerificationAtEnd && opts.output !== undefined && hasVerifiedPassOutput(opts.output);
+  return {
+    sawMutation,
+    sawVerification,
+    verifiedAtEnd: verifiedAtEnd || verifiedByOutput,
+    pipedVerificationAtEnd
+  };
+}
+
+function gitHeadAndRoot(cwd) {
+  try {
+    const lines = execFileSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel', 'HEAD'], {
+      encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore']
+    }).trim().split(/\r?\n/);
+    if (lines.length >= 2 && lines[0] && lines[1]) return { root: lines[0], head: lines[1] };
+  } catch { /* unborn HEAD or not a git repo */ }
+  try {
+    const root = execFileSync('git', ['-C', cwd, 'rev-parse', '--show-toplevel'], {
+      encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore']
+    }).trim();
+    return root ? { root, head: null } : null;
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Inspect tracked working-tree/index code changes in `cwd` (when `cwd` is an explicit git directory).
- * Ignores untracked temp/cache artifacts (`??`) and non-code files (`.md`, `.log`, `.claude/`, etc.).
- * Returns `{ files, fingerprint }` inside a git repo, or `null` when `cwd` is unset or not a git repo.
+ * Inspect working-tree/index code changes in `cwd` (both tracked changes and untracked non-ignored code files).
+ * When `baseHead` is supplied (the `HEAD` SHA recorded at the last passing verification), compares the current
+ * working tree directly against `baseHead` so:
+ * - Committing already-verified code produces the EXACT same fingerprint (allows Stop).
+ * - Editing code and committing WITHOUT re-testing produces a CHANGED fingerprint (blocks Stop).
+ * - Temp-file-only shell commands outside the repo leave the fingerprint unchanged (allows Stop).
+ * Returns `{ head, files, fingerprint }` inside a git repo, or `null` when `cwd` is unset or not a git repo.
  */
-export function gitDirtyCodeState(cwd) {
+export function gitDirtyCodeState(cwd, baseHead = null) {
   if (typeof cwd !== 'string' || !cwd.trim()) return null;
+  const info = gitHeadAndRoot(cwd);
+  if (!info) return null;
+  const { root, head } = info;
   try {
-    const out = execFileSync('git', ['-C', cwd, 'status', '--porcelain=v1', '--untracked-files=no', '-z'], {
-      encoding: 'utf8',
-      timeout: 3000,
-      stdio: ['ignore', 'pipe', 'ignore']
-    });
-    const tokens = out.split('\0');
-    const entries = [];
-    for (let i = 0; i < tokens.length; i += 1) {
-      const token = tokens[i];
-      if (!token || token.length < 4) continue;
-      const status = token.slice(0, 2);
-      const file = token.slice(3);
-      if (status.includes('R') || status.includes('C')) i += 1;
-      if (status === '??' || status === '!!') continue;
-      if (!isCodeFilePath(file)) continue;
-      entries.push({ status, file });
-    }
-    if (entries.length === 0) return { files: [], fingerprint: 'clean' };
-    entries.sort((a, b) => a.file.localeCompare(b.file));
-    const files = entries.map((e) => e.file);
-    let diffText = '';
-    try {
-      diffText = execFileSync('git', ['-C', cwd, 'diff', 'HEAD', '--', ...files], {
+    const fileSet = new Set();
+    if (!baseHead || baseHead === head) {
+      const out = execFileSync('git', ['-C', root, 'status', '--porcelain=v1', '--untracked-files=all', '-z'], {
         encoding: 'utf8',
         timeout: 3000,
-        maxBuffer: 16 * 1024 * 1024,
         stdio: ['ignore', 'pipe', 'ignore']
       });
-    } catch {
-      diffText = entries.map((e) => `${e.status}:${e.file}`).join('\n');
+      const tokens = out.split('\0');
+      for (let i = 0; i < tokens.length; i += 1) {
+        const token = tokens[i];
+        if (!token || token.length < 4) continue;
+        const status = token.slice(0, 2);
+        const file = token.slice(3);
+        if (status === '!!') continue;
+        if (isCodeFilePath(file)) fileSet.add(file);
+        if (status.includes('R') || status.includes('C')) {
+          const orig = tokens[i + 1];
+          i += 1;
+          if (orig && isCodeFilePath(orig)) fileSet.add(orig);
+        }
+      }
+    } else {
+      let diffOut = '';
+      try {
+        diffOut = execFileSync('git', ['-C', root, 'diff', '--name-only', '--no-renames', '-z', baseHead], {
+          encoding: 'utf8',
+          timeout: 3000,
+          stdio: ['ignore', 'pipe', 'ignore']
+        });
+      } catch {
+        return { head, files: ['<head-changed>'], fingerprint: `${head || 'unborn'}:rebased` };
+      }
+      for (const file of diffOut.split('\0')) {
+        if (file && isCodeFilePath(file)) fileSet.add(file);
+      }
+      const untrackedOut = execFileSync('git', ['-C', root, 'ls-files', '--others', '--exclude-standard', '-z'], {
+        encoding: 'utf8',
+        timeout: 3000,
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+      for (const file of untrackedOut.split('\0')) {
+        if (file && isCodeFilePath(file)) fileSet.add(file);
+      }
     }
-    const fingerprint = createHash('sha256')
-      .update(entries.map((e) => `${e.status}:${e.file}`).join('\n'))
-      .update('\0')
-      .update(diffText)
-      .digest('hex')
-      .slice(0, 16);
-    return { files, fingerprint };
+    const files = [...fileSet].sort((a, b) => a.localeCompare(b));
+    if (files.length === 0) return { head, files: [], fingerprint: 'clean' };
+    const hash = createHash('sha256');
+    for (const file of files) {
+      hash.update(file).update('\0');
+      const full = join(root, file);
+      try {
+        const st = lstatSync(full);
+        if (st.isSymbolicLink()) {
+          hash.update('LINK:').update(readlinkSync(full));
+        } else if (st.isFile()) {
+          if (st.size <= 4 * 1024 * 1024) hash.update('FILE:').update(readFileSync(full));
+          else hash.update(`BIG:${st.size}:${st.mtimeMs}`);
+        } else {
+          hash.update('OTHER');
+        }
+      } catch {
+        hash.update('<DELETED>');
+      }
+      hash.update('\0');
+    }
+    return { head, files, fingerprint: hash.digest('hex').slice(0, 16) };
   } catch {
     return null;
   }
