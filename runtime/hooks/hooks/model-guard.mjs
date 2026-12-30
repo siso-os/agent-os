@@ -424,6 +424,8 @@ function main() {
   const parsedStruct = !isShell || tool !== 'Bash' && tool !== 'run_command' && tool !== 'exec_command';
   const models = [...new Set(parsedStruct ? names(input) : bashModels(bashCmd))];
   const provider = !NATIVE.has(tool);
+  const client = process.argv.includes('--client');
+  if (client && !models.length) return null;
   const legacy = ALLOW_LEGACY ? [] : models.filter(isLegacy);
   if (legacy.length) return { deny: `model guard: ${legacy.join(', ')} is a legacy model and is blocked for agent launches. Use claude-opus-5-5 (or another approved Claude 5.5 model). Only SISO_MODEL_GUARD_ALLOW_LEGACY=1 (a deliberate legacy comparison) lifts this.` };
   if (!models.length) {
@@ -441,6 +443,7 @@ function main() {
   if (!found) return { note: `model guard: the model rule (control_plane/route.py) could not be read from ${TOOLS || 'this release or beside siso-route'}, so ${models.join(', ')} went unchecked.` };
   const denied = found.filter((why, i) => why && !(ALLOW_LEGACY && isLegacy(models[i])));
   if (denied.length) return { deny: `model guard: ${denied.join('; ')}. Name an approved model in full: claude-opus-5-6, claude-sonnet-5-6, claude-haiku-5-5, gemini-helium, gemini-4-neon, gpt-6.3-astra. Any Sol is denied. A new family goes in agent-os fleet/tools/control_plane/route.py.` };
+  if (client) return null;
   if (parsedStruct) {
     const scoutDeny = checkScoutTier(tool, input);
     if (scoutDeny) return { deny: scoutDeny };

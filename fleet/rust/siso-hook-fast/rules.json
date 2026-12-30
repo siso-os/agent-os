@@ -2,10 +2,13 @@
  "safety-guard": {
   "22707236c1c6a365d940803a9e66d8a3cae9014130ae2e894418c7bc81b0f0ec": "hooks/lib/common.mjs",
   "bddd6c1df3067587547e28114298e7f4df29703195859ecb552b1bda4ad5fc1d": "hooks/lib/houses.mjs",
+  "8a66705d59d24b59ae81a1a9b87540070d5c8f5630113ad67892f3427c3d0f83": "hooks/lib/outcome-receipt.mjs",
   "06e52c4d879d8428628801011d8773daa5de5765b1aa8ff1219b1832aa3c1280": "hooks/lib/overlay.mjs",
   "3b131b44cb8433ad3d6dedeff5fc1a5ab034b2413caa9b58cc17beff1fc63ab2": "hooks/lib/privacy.mjs",
+  "a05204e407c1318ecd406250f6f69f12f72ed8d6ac009f04f403233fc4bd1504": "hooks/lib/safety.mjs",
+  "55898901541751221662d9035c20fcc3becb87e2d01f0c3fff060f28c3574cf5": "hooks/lib/shell-normalize.mjs",
   "87bc7773448bb736fb0f3b7c961ed55bac9224e28b4de3c0e797ba6234d66bb7": "hooks/lib/verification.mjs",
-  "d96a709bc94345a4946e65a37f939397b6d7cd61bb788858e6c13bf927573a18": "hooks/safety-guard.mjs"
+  "e9348dfa0f6f283745936e8243c168a9bc4efd5ed21616becc8c13bbb67a7c4d": "hooks/safety-guard.mjs"
  },
  "merge-guard": {
   "bddd6c1df3067587547e28114298e7f4df29703195859ecb552b1bda4ad5fc1d": "hooks/lib/houses.mjs",
@@ -13,7 +16,7 @@
   "8a66705d59d24b59ae81a1a9b87540070d5c8f5630113ad67892f3427c3d0f83": "hooks/lib/outcome-receipt.mjs",
   "06e52c4d879d8428628801011d8773daa5de5765b1aa8ff1219b1832aa3c1280": "hooks/lib/overlay.mjs",
   "3b131b44cb8433ad3d6dedeff5fc1a5ab034b2413caa9b58cc17beff1fc63ab2": "hooks/lib/privacy.mjs",
-  "e4b2d70365e738c4dd7643147ceac5f12dcdced460262b7c4d85882b2d7877fc": "hooks/lib/safety.mjs",
+  "a05204e407c1318ecd406250f6f69f12f72ed8d6ac009f04f403233fc4bd1504": "hooks/lib/safety.mjs",
   "55898901541751221662d9035c20fcc3becb87e2d01f0c3fff060f28c3574cf5": "hooks/lib/shell-normalize.mjs",
   "7e6acac8d09c84f3e4c81c1cfce0e08a0fbcb585dde0216ba8aedce312353327": "hooks/merge-guard.mjs"
  },
@@ -24,7 +27,7 @@
   "8a66705d59d24b59ae81a1a9b87540070d5c8f5630113ad67892f3427c3d0f83": "hooks/lib/outcome-receipt.mjs",
   "06e52c4d879d8428628801011d8773daa5de5765b1aa8ff1219b1832aa3c1280": "hooks/lib/overlay.mjs",
   "3b131b44cb8433ad3d6dedeff5fc1a5ab034b2413caa9b58cc17beff1fc63ab2": "hooks/lib/privacy.mjs",
-  "e4b2d70365e738c4dd7643147ceac5f12dcdced460262b7c4d85882b2d7877fc": "hooks/lib/safety.mjs",
+  "a05204e407c1318ecd406250f6f69f12f72ed8d6ac009f04f403233fc4bd1504": "hooks/lib/safety.mjs",
   "55898901541751221662d9035c20fcc3becb87e2d01f0c3fff060f28c3574cf5": "hooks/lib/shell-normalize.mjs",
   "7e6acac8d09c84f3e4c81c1cfce0e08a0fbcb585dde0216ba8aedce312353327": "hooks/merge-guard.mjs"
  },
@@ -52,7 +55,7 @@
  "model-guard": {
   "22707236c1c6a365d940803a9e66d8a3cae9014130ae2e894418c7bc81b0f0ec": "hooks/lib/common.mjs",
   "06e52c4d879d8428628801011d8773daa5de5765b1aa8ff1219b1832aa3c1280": "hooks/lib/overlay.mjs",
-  "e6145c440175a9d1e9181b643291c52d7b15fc09cfe94ecd080dded8c65304c3": "hooks/model-guard.mjs"
+  "f8fdb91bd571df9e28e99ea81eccf95f450b38bbef7b8d9ded8fc9e9337656ca": "hooks/model-guard.mjs"
  },
  "read-dedupe": {
   "22707236c1c6a365d940803a9e66d8a3cae9014130ae2e894418c7bc81b0f0ec": "hooks/lib/common.mjs",

@@ -102,22 +102,64 @@ bin/ship --help                                       # submit a change and leav
 python3 -B -m unittest discover -s work/evals/tests   # offline 40-job harness verification (zero model calls)
 ```
 
-## Claude Code on a client's Mac
+## Claude Code, T3 and Codex on a client's Mac
 
-With Node 22 and Python 3.12 on PATH, preview from the unpacked hooks archive (keep it for undo).
+From the unpacked hooks archive with Node 22, Python 3.12 and Git on PATH, preview the changes with
 
 ```sh
-node runtime/hooks/bin/siso-hooks.mjs install --client
+node runtime/hooks/bin/siso-hooks.mjs install --client --claude-dir "$LOGIN_DIR"
 ```
 
-Add `--apply` to create `~/.siso-client-hooks` with the model guard, its Python rule, separate settings and a dated backup.
-Check with `node runtime/hooks/bin/siso-hooks.mjs doctor --client`.
-Start a guarded session with `claude --settings "$HOME/.siso-client-hooks/settings.json"`.
-Ordinary launches stay unchanged. The installer leaves existing settings, hooks and skills alone.
-It adds no fleet jobs, signs into no accounts and sends no messages.
+Set `LOGIN_DIR` to the Claude configuration directory shown for the provider in T3 settings.
+Repeat `--claude-dir PATH` for each additional login. Omit the option for defaults only.
+The installer always includes `~/.claude/settings.json`, the active `CLAUDE_CONFIG_DIR/settings.json` if set,
+and `hooks.json` under `CODEX_HOME` or `~/.codex`. It never searches for accounts.
 
-Run the printed undo command, `node runtime/hooks/bin/siso-hooks.mjs undo --client`, from the same archive.
-It removes the new directory including its backup and refuses if anything was added or changed.
+Add `--apply` to the same command to append guards after existing hooks. The installer keeps original files in a dated
+backup under `~/.siso-client-hooks`. It leaves hook scripts and skills alone, adds no fleet jobs, signs into no accounts
+and sends no messages. Restart sessions and review any hook trust prompts, including Codex's approval for new commands.
+Run `node runtime/hooks/bin/siso-hooks.mjs doctor --client` to check every recorded target.
+
+Keep the archive. Run `node runtime/hooks/bin/siso-hooks.mjs undo --client` to restore unchanged settings byte for byte.
+If you edited settings, undo removes the installed hooks and retains your edits. It removes the private payload and backups.
+If the private directory has extra files, undo stops so you can keep them.
+
+### Which hooks run
+
+Three of the [26 release hooks](runtime/hooks/hooks.manifest.json) run. The other 23 stay out.
+The Mac archive rehearsal measures 21 invocations of each installed command, including shell and Node startup.
+Reads and edits match none of these commands. A shell call runs the safety check, an agent launch runs the model check,
+and completion runs once at Stop. Commit checks also inspect staged additions and use Gitleaks if installed.
+The built-in patterns catch common sensitive files and assignments, but cannot identify every secret.
+
+| Hook | Client | What it checks and why |
+|---|---|---|
+| safety-guard | In | Blocks destructive shell commands, sensitive staged files and likely secrets. Skips fleet and chat policy. |
+| model-guard | In | Refuses disallowed or unknown named models on agent launches using the bundled rule. Skips fleet quotas and writer counts. |
+| verify-stop | In | Blocks a completion claim after an edit without a successful check. Reads the local transcript only at Stop and writes no receipts. |
+| agent-state | Out | Reports lifecycle state for operator dashboards. |
+| checkpoint | Out | Writes recovery metadata for operator tools. |
+| context-guard | Out | Warns about transcript size on tool calls without blocking damage. |
+| skill-events | Out | Collects skill usage telemetry. |
+| verification-state | Out | Records tool results after each edit or shell call. Stop can read the transcript instead. |
+| pending-stop | Out | Tracks background jobs and PRs using the fleet's workflow. |
+| advisor | Out | Requests a separate review after edits, adding model calls. |
+| continual-learning | Out | Periodically derives lessons from local sessions. |
+| read-dedupe | Out | Checks repeated reads and adds work to read calls. |
+| session-cache-pin | Out | Reports provider changes for shared seats. |
+| token-budget | Out | Adds a context usage footer after calls. |
+| command-group | Out | Restores Linux process isolation, inapplicable on macOS. |
+| ui-kit | Out | Enforces house conventions for T3 previews. |
+| lead-memory | Out | Needs team rosters and workspace documents. |
+| diet-router | Out | Routes output through fleet tools. |
+| merge-guard | Out | Requires the lab's PR and check policies. Portable shell checks run through safety-guard. |
+| codex-wall | Out | Duplicates shell checks and adds fleet policy. |
+| subagent-no-ask | Out | Suppresses interactive prompts the owner may need. |
+| watch-guard | Out | Enforces the fleet's PR monitoring workflow. |
+| session-guard | Out | Retired session limit, unwired in the release. |
+| ask-check | Out | Enforces a house preference for closing questions. |
+| end-check | Out | Runs repository-specific verification scripts. |
+| scar-distill | Out | Requests a lab learning record after a fix. |
 
 ## What it beats and what is proven vs aim
 

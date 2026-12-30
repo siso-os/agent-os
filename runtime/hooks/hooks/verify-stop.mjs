@@ -4,6 +4,8 @@ import { readJsonLinesReverse, readPayload, writeJsonAtomic } from './lib/common
 import { recordOutcomeReceipt } from './lib/outcome-receipt.mjs';
 import { analyzeShellCommand, commandFrom, gitDirtyCodeState, isCodeMutationPayload, isMutationTool, isShellTool, responseSucceeded, responseText, verificationStatePath } from './lib/verification.mjs';
 
+const client = process.argv.includes('--client');
+if (client) process.env.SISO_OUTCOMES_DISABLE = '1';
 const startedAt = Date.now();
 const payload = await readPayload();
 if (!payload || payload.stop_hook_active || typeof payload.transcript_path !== 'string') process.exit(0);
@@ -11,7 +13,7 @@ if (!payload || payload.stop_hook_active || typeof payload.transcript_path !== '
 let persisted = null;
 const statePath = verificationStatePath(payload);
 try {
-  if (existsSync(statePath)) persisted = JSON.parse(readFileSync(statePath, 'utf8'));
+  if (!client && existsSync(statePath)) persisted = JSON.parse(readFileSync(statePath, 'utf8'));
 } catch {
   // Fall back to transcript inspection when state is unavailable.
 }
@@ -28,6 +30,12 @@ for (const event of boundary ? [] : readJsonLinesReverse(payload.transcript_path
   const content = event.message?.content || event.content;
   const blocks = Array.isArray(content) ? content : [];
   const record = event.response_item?.payload || event.payload;
+  if (client && record?.type === 'function_call') {
+    blocks.push({ ...record, type: 'custom_tool_call', input: record.arguments });
+  }
+  if (client && record?.type === 'function_call_output' && !/Process exited with code [1-9]/i.test(record.output)) {
+    blocks.push({ ...record, type: 'custom_tool_call_output' });
+  }
   if (record?.type === 'custom_tool_call' || record?.custom_tool_call) blocks.push(record.custom_tool_call || record);
   if (record?.type === 'custom_tool_call_output' || record?.custom_tool_call_output) blocks.push(record.custom_tool_call_output || record);
   for (const block of blocks) {
