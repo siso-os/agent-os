@@ -37,6 +37,7 @@ function parseOptions(args) {
     if (args[index] === '--home') parsed.home = valueAfter(index++, '--home');
     else if (args[index] === '--profile') parsed.profile = valueAfter(index++, '--profile');
     else if (args[index] === '--dry-run') parsed.dryRun = true;
+    else if (args[index] === '--claude-dir') (parsed.dirs ||= []).push(resolve(valueAfter(index++, '--claude-dir')));
     else if (args[index] === '--client') parsed.client = true;
     else if (args[index] === '--apply') parsed.apply = true;
     else if (args[index] === '--native') parsed.native = true;
@@ -45,10 +46,11 @@ function parseOptions(args) {
     else if (args[index] === '--no-antigravity') parsed.noAntigravity = true;
     else throw new Error(`Unknown option: ${args[index]}`);
   }
+  if (parsed.dirs && (!parsed.client || command !== 'install')) throw Error('--claude-dir requires install --client');
   if (parsed.apply && (!parsed.client || command !== 'install')) throw Error('--apply requires install --client');
   if (parsed.client && (!['install', 'doctor', 'undo'].includes(command) ||
-      Object.keys(parsed).some(key => !['client', 'apply'].includes(key)))) {
-    throw Error('use install --client [--apply], doctor --client or undo --client');
+      Object.keys(parsed).some(key => !['client', 'apply', 'dirs'].includes(key)))) {
+    throw Error('use install --client [--claude-dir PATH ...] [--apply], doctor --client or undo --client');
   }
   return parsed;
 }
@@ -99,7 +101,7 @@ function shellQuote(value) {
 
 function printUsage() {
   console.log('Usage: siso-hooks <install|doctor|uninstall> [--profile baseline|fleet|all] [--home PATH] [--dry-run] [--native] [--no-claude] [--no-codex] [--no-antigravity]');
-  console.log('Client: install --client [--apply] | doctor --client | undo --client');
+  console.log('Client: install --client [--claude-dir PATH ...] [--apply] | doctor --client | undo --client');
   console.log('--native puts siso-hook-fast (fleet/rust/siso-hook-fast) in front of the hooks it can answer for. Give it to doctor too. Codex asks a person to accept each changed line.');
 }
 
@@ -292,10 +294,20 @@ function doctor() {
 }
 
 if (options.client) {
-  const entries = manifest.profiles.fleet.claude.events.PreToolUse.filter(entry => entry.hook === 'model-guard');
-  const settings = { hooks: { PreToolUse: entries.map(entry => managedGroup(entry, hookFilesById(), undefined, 'PreToolUse')) } };
+  const settings = {};
+  for (const host of ['claude', 'codex']) {
+    const events = manifest.profiles.baseline[host].events;
+    const safety = events.PreToolUse.find(e => e.hook === 'safety-guard');
+    const model = manifest.profiles.fleet.claude.events.PreToolUse.find(e => e.hook === 'model-guard');
+    const stop = events.Stop.find(e => e.hook === 'verify-stop');
+    const group = entry => managedGroup({ ...entry, args: ['--client'] }, hookFilesById());
+    settings[host] = {
+      PreToolUse: [group({ ...safety, matcher: '^(Bash|exec|exec_command|functions\\.exec)$' }), group(model)],
+      Stop: [group(stop)]
+    };
+  }
   try {
-    client(command, options.apply, repositoryRoot, installRoot, settings,
+    client(command, options, repositoryRoot, installRoot, settings,
       `node ${shellQuote(fileURLToPath(import.meta.url))} undo --client`);
   } catch (error) {
     console.error(`FAIL ${error.message}`);

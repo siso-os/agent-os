@@ -242,7 +242,7 @@ const fenced = (house, houses, ...texts) => (houses?.fences ?? []).find((f) => f
  * Why this command is refused, or null. `disk` also looks at the repos it names (what is staged, what a folder holds).
  * `seat`: the seat's config folder, which names its house. `throwaway`: whether a folder is one nobody else works in.
  */
-export function refusal(command, { cwd = process.cwd(), seat = '', houses = null, disk = true, throwaway = isThrowaway } = {}) {
+export function refusal(command, { cwd = process.cwd(), seat = '', houses = null, disk = true, scanAdded = null, throwaway = isThrowaway } = {}) {
   let read;
   try { read = normalize(command); } catch (e) { read = { cmds: [], broken: `the reader failed: ${String(e?.message ?? e).slice(0, 80)}` }; }
   const words = read.cmds.map((c) => [...c.cmd, ...c.redirs.map((r) => String(r.target ?? ''))].join('\n')).join('\n');
@@ -262,7 +262,7 @@ export function refusal(command, { cwd = process.cwd(), seat = '', houses = null
   if (read.broken && LOOKS_LIKE.test(command.replace(/["'\\]/g, ''))) return `[W15] this could not be read to its end (${read.broken}) and seems to undo or delete work; write it plainly, one command a line.`;
   if (!disk) return null;
   const here = read.cmds.filter((c) => !c.remote);
-  return stagedState(here, cwd) ?? movedRepo(here, cwd);
+  return stagedState(here, cwd, scanAdded) ?? movedRepo(here, cwd);
 }
 
 const STATE_NAMES = [
@@ -277,7 +277,7 @@ const STATE_NAMES = [
 const LOCK_FILE = /(?:^|\/)(?:[\w.-]*[-.]lock(?:\.\w+)?|go\.sum|npm-shrinkwrap\.json)$/; // full of hashes; by name the scanner skips them itself
 
 /** W03 and W04: a commit may not take a secret, a login, a database or a transcript into git. */
-function stagedState(cmds, cwd) {
+function stagedState(cmds, cwd, scanAdded) {
   const pending = new Map();
   for (const c of cmds) {
     const git = gitCall(c), stages = git && staging(git), repo = stages ? folderOf(c, cwd) : null;
@@ -295,6 +295,15 @@ function stagedState(cmds, cwd) {
     for (const name of added) {
       const hit = STATE_NAMES.find(([pattern]) => pattern.test(name));
       if (hit) return `[W03] ${name} is ${hit[1]}; secrets and state stay out of git.`;
+    }
+    if (scanAdded) {
+      try {
+        const diff = execFileSync('git', ['-C', repo, 'diff', '--cached', '-U0', '--no-ext-diff', '--no-textconv', '--no-color'],
+          { encoding: 'utf8', timeout: 4000, maxBuffer: 16e6, stdio: ['ignore', 'pipe', 'ignore'] });
+        if (diff.split('\n').some(line => line.startsWith('+') && scanAdded(line.slice(1)))) {
+          return '[W04] A staged line appears to contain private data. Review the additions before committing.';
+        }
+      } catch { return '[W04] Could not check the staged changes for private data.'; }
     }
     // Of a file git has already, only the lines this commit adds: an old line, such as a checksum in a lock file, is not its doing.
     // The same for a folder, with the whole of each new file in it when it is added; `add -f` may take an ignored file too, so

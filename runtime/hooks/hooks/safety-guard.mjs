@@ -9,6 +9,18 @@ import { commandFromPayload, isShellTool } from './lib/verification.mjs';
 const payload = await readPayload();
 if (!payload) process.exit(0);
 const toolName = payload.tool_name || payload.toolName || payload.name;
+// The client only runs the portable shell checks. No fleet routing, thread edits or seat policy.
+if (process.argv.includes('--client')) {
+  if (!isShellTool(toolName)) process.exit(0);
+  const command = commandFromPayload(payload);
+  const { refusal } = await import('./lib/safety.mjs');
+  const { redactSecrets } = await import('./lib/outcome-receipt.mjs');
+  const why = refusal(command, { cwd: payload.cwd, scanAdded: line => redactSecrets(line) !== line });
+  if (why) denyPreTool(why);
+  else if (/\b(?:git\s+(?:-\S+\s+\S+\s+)*commit|gh\s+(?:pr|issue)\s+(?:create|comment|edit))\b/.test(command)
+      && redactSecrets(command) !== command) denyPreTool('Remove private data from the outbound command.');
+  process.exit(0);
+}
 // Send guard. A 'queue' send waits behind the target's whole turn; 'auto' starts an idle thread and steers a running
 // one. So a send in any other mode becomes auto, and the message still goes, at once. A fresh-context send can never
 // steer, so it keeps the mode it asked for.
