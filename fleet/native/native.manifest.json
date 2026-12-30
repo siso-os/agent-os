@@ -108,16 +108,49 @@
     },
     {
       "id": "siso-codegraphd",
-      "availability": "external",
-      "external": true,
+      "availability": "local",
       "lang": "cargo",
+      "src": "rust/siso-codegraphd/Cargo.toml",
       "os": ["linux", "darwin"],
       "flags": [],
       "deps": [],
       "smoke_args": ["--version"],
       "timeout_s": 900,
       "fallback": "bin/siso-codegraph.py",
-      "description": "Externally supplied Rust daemon for siso-codegraph; launchers fall back to Python when absent."
+      "description": "Tree-sitter code graph and MCP server behind siso-codegraph; launchers fall back to Python when it is not built."
+    },
+    {
+      "id": "siso-gh-route",
+      "availability": "local",
+      "lang": "c11",
+      "src": "native/siso_gh_route.c",
+      "os": ["linux", "darwin"],
+      "flags": [],
+      "deps": [],
+      "smoke_args": ["--siso-native-selftest"],
+      "description": "Runs gh reads of the owners you list on a GitHub App token, and everything else on your own login."
+    },
+    {
+      "id": "mac-agent-job",
+      "availability": "local",
+      "lang": "c11",
+      "src": "native/mac-agent-job.c",
+      "os": ["darwin"],
+      "flags": [],
+      "deps": [],
+      "smoke_args": ["--version"],
+      "description": "Runs one command in a launchd job of its own, so it has its own turn at a busy Mac's processor."
+    },
+    {
+      "id": "siso-agents",
+      "availability": "local",
+      "lang": "c11",
+      "src": "native/siso-agents.c",
+      "os": ["darwin"],
+      "flags": [],
+      "deps": [],
+      "smoke_args": ["/usr/bin/true"],
+      "description": "The program that never changes, which macOS file permissions for agents are given to (native/siso-agents-app)."
     }
   ]
 }

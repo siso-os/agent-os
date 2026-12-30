@@ -284,15 +284,28 @@ def looks_like(path: str, kind: str) -> str:
     except (OSError, ValueError, subprocess.SubprocessError) as e:
         return "error %s" % getattr(e, "errno", type(e).__name__)
 
+def first_free_port() -> int:
+    """Linux hands out ports from here up. A suite's own server asks for any free one; a server that is always there has a lower one."""
+    with suppress(OSError, ValueError, IndexError):
+        return int(Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split()[0])
+    return 32768
+
 def read_trace(text: str, root: str, tmpdir: str) -> tuple[dict, str]:
     """({"kind path": what it looks like}, "") or ({}, why this pass can't be reused)."""
     # quiet-pass's queue, timings and logs, and uv's downloads (main's full run meets a new version): no verdict rests on them
     aside = tuple(os.path.expanduser(p).rstrip("/") + "/" for p in ("~/.local/state/siso/run-v2", os.environ.get("UV_CACHE_DIR") or "~/.cache/uv"))
     skip, seen, git = SYSTEM + (sys.prefix + "/", sys.base_prefix + "/"), {}, root + "/.git/"
-    for line in text.splitlines():
+    own_ports = first_free_port()
+    for line in text.split("\n"):   # not splitlines: that also breaks at characters a path or an argument may hold
         kind, _, path = line.partition(" ")
         if kind == "!":
             return {}, "the tracer lost a step (%s)" % path
+        if kind in ("", "G", "U"):
+            continue   # who looked into a .git, and the processor time used: neither changes what the suite saw
+        if kind == "L":
+            if int(path) < own_ports:
+                return {}, "talks to a server on this machine that it may not have started: port " + path
+            continue
         if kind == "N":
             if path.startswith("169.254.169.254 "):
                 continue   # a Google machine asks its own host about each user name it does not know: that is /etc/passwd there
@@ -452,7 +465,7 @@ def run_job(job: Job, root: Path, tmp_parent: str, stream=None) -> Job:
                 with _live_lock:
                     _live.discard(p)
             if job.tracer and rc == 0:
-                job.saw, job.why = read_trace(Path(trace.name).read_text("utf-8", "surrogateescape"), str(root), tmpdir)
+                job.saw, job.why = read_trace(Path(trace.name).read_bytes().decode("utf-8", "surrogateescape"), str(root), tmpdir)
             elif job.cache_key and rc == 0:
                 job.saw = {k: looks_like(k[2:], k[0]) for k in ("F %s/%s" % (root, f) for f in UNTRACED[job.key])}
     except OSError as e:

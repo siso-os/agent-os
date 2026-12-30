@@ -1,0 +1,9 @@
+#!/bin/bash
+# mac-agent-job COMMAND [ARGS...]: run COMMAND in a launchd job of its own, so it has its own turn at the Mac's processor.
+# Why and how: mac-agent-job.c, which this builds once per version. If it can't be built, COMMAND runs as it always did.
+here="$(dirname "$(readlink -f "$0")")"
+src="$here/mac-agent-job.c"
+job="${XDG_CACHE_HOME:-$HOME/.cache}/siso/mac-agent-job-$(cksum < "$src" | cut -d' ' -f1)"
+[ -x "$job" ] || { mkdir -p "${job%/*}" && /usr/bin/clang -O2 -o "$job.$$" "$src" && mv -f "$job.$$" "$job"; } >&2 || job=""
+[ -e "/Applications/SISO Agents.app" ] || "$here/siso-agents-app" >&2 || :   # holds the file access; the job steps aside without it
+exec ${job:+"$job"} "$@"
