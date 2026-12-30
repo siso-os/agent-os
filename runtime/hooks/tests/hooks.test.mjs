@@ -168,18 +168,18 @@ test('model guard refuses a GPT model older than 6.2 wherever work names one', (
   ]) allowed(shell(command), command);
 });
 
-test('send guard turns every queued T3 send into auto and leaves the rest alone', () => {
-  for (const mode of ['queue', undefined, 'later']) {
+test('send guard queues peer T3 sends instead of steering running turns', () => {
+  for (const mode of ['auto', 'steer', undefined, 'later']) {
     const tool_input = { threadId: 't', message: '[from t] request: x', environmentId: 'e', ...(mode === undefined ? {} : { mode }) };
     const result = run('hooks/safety-guard.mjs', { tool_name: 'mcp__t3-code__t3_thread_send', tool_input });
     assert.equal(result.status, 0, String(mode));
     const out = JSON.parse(result.stdout).hookSpecificOutput;
     assert.equal(out.hookEventName, 'PreToolUse', String(mode));
     assert.equal(out.permissionDecision, undefined, String(mode));
-    assert.deepEqual(out.updatedInput, { ...tool_input, mode: 'auto' }, String(mode));
+    assert.deepEqual(out.updatedInput, { ...tool_input, mode: 'queue' }, String(mode));
   }
-  for (const tool_input of [{ threadId: 't', message: '[from t] request: x', mode: 'auto' }, { threadId: 't', message: '[from t] request: x', mode: 'steer' },
-    { threadId: 't', message: '[from t] request: x', mode: 'restart' }, { threadId: 't', message: '[from t] request: x', mode: 'queue', freshContext: true }, null, 'x']) {
+  for (const tool_input of [{ threadId: 't', message: '[from t] request: x', mode: 'queue' }, { threadId: 't', message: '[from t] request: x', mode: 'restart' },
+    { threadId: 't', message: '[from t] request: x', mode: 'auto', freshContext: true }, { threadId: 't', message: '[from t] request: x', mode: 'queue', freshContext: true }, null, 'x']) {
     const result = run('hooks/safety-guard.mjs', { tool_name: 'mcp__t3-code__t3_thread_send', tool_input });
     assert.equal(result.status, 0, JSON.stringify(tool_input));
     assert.equal(result.stdout, '', JSON.stringify(tool_input));
@@ -189,19 +189,19 @@ test('send guard turns every queued T3 send into auto and leaves the rest alone'
 test('send guard lets agents message only when it matters', () => {
   const state = join(mkdtempSync(join(tmpdir(), 'send-budget-')), 'sends.jsonl');
   const send = (from, threadId, message, extra = {}) => {
-    const result = run('hooks/safety-guard.mjs', { tool_name: 'mcp__t3-code__t3_thread_send', tool_input: { threadId, message, mode: 'auto', ...extra } },
+    const result = run('hooks/safety-guard.mjs', { tool_name: 'mcp__t3-code__t3_thread_send', tool_input: { threadId, message, mode: 'queue', ...extra } },
       [], { T3CODE_THREAD_ID: from, SISO_SEND_GUARD_STATE: extra.state || state });
     assert.equal(result.status, 0);
     assert.equal(result.stderr, '');
-    return result.stdout === '' ? null : JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason;
+    return result.stdout === '' ? null : (JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason ?? null);
   };
   // (a) no header: refused, and the refusal shows the format.
   for (const message of ['Merged #12, all green.', 'from A: request: x', '[from A] fyi: started', '', 'request: check x']) {
     assert.match(send('A', 'B', message) || '', /\[from <your name>\] request:.*answer:.*blocked:/, message);
   }
-  // (b) an ack is refused, whatever its header.
+  // (b) an ack or pure agreement is refused, whatever its header.
   for (const message of ['[from X] answer: thanks, received', '[from X] answer: Got it 👍', '[from X] request: ok, on it!', '[from X] blocked:',
-    '[from X] answer:\nThanks so much, noted.']) {
+    '[from X] answer:\nThanks so much, noted.', '[from X] answer: agreed, sounds fair, standing by.']) {
     assert.match(send('X', 'Y', message) || '', /an ack interrupts a running turn; send nothing/, message);
   }
   assert.equal(send('X', 'Y', '[from X] answer: thanks, the check is `npm test` in agents/harness/stack'), null);
@@ -226,7 +226,7 @@ test('send guard lets agents message only when it matters', () => {
     assert.equal(send('A', 'B', '[from A] request: run the check', { state: join(blocker, 'sends.jsonl') }), null);
   }
   // Header and ack rules still hold with no known sender, and the budget is skipped.
-  const anonymous = (message) => run('hooks/safety-guard.mjs', { tool_name: 'mcp__t3-code__t3_thread_send', tool_input: { threadId: 'B', message, mode: 'auto' } },
+  const anonymous = (message) => run('hooks/safety-guard.mjs', { tool_name: 'mcp__t3-code__t3_thread_send', tool_input: { threadId: 'B', message, mode: 'queue' } },
     [], { SISO_SEND_GUARD_STATE: state }).stdout;
   assert.match(anonymous('hello'), /"deny"/);
   assert.match(anonymous('[from A] answer: thanks'), /"deny"/);
@@ -246,11 +246,11 @@ test('send guard exempts freshContext self-handovers and direct child threads fr
   writeFileSync(fakeCli, '#!/bin/sh\nif [ "$6" = "child-explicit" ]; then echo \'{"thread":{"id":"child-explicit","parentThreadId":"lead-1"}}\'; else echo \'{"thread":{"id":"peer-2"}}\'; fi\n');
   chmodSync(fakeCli, 0o755);
   const send = (from, threadId, message, extra = {}) => {
-    const result = run('hooks/safety-guard.mjs', { tool_name: 'mcp__t3-code__t3_thread_send', tool_input: { threadId, message, mode: 'auto', ...extra } },
+    const result = run('hooks/safety-guard.mjs', { tool_name: 'mcp__t3-code__t3_thread_send', tool_input: { threadId, message, mode: 'queue', ...extra } },
       [], { T3CODE_THREAD_ID: from, T3CODE_CLI_PATH: fakeCli, SISO_SEND_GUARD_STATE: state });
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stderr, '');
-    return result.stdout === '' ? null : JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason;
+    return result.stdout === '' ? null : (JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason ?? null);
   };
   // 1. freshContext: true self-handover is ALLOWED immediately back-to-back (0 cooldown, even without peer header).
   assert.equal(send('lead-1', 'lead-1', 'Handover pass 1: continue sprint', { freshContext: true }), null);
