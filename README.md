@@ -127,9 +127,11 @@ If the private directory has extra files, undo stops so you can keep them.
 ### Which hooks run
 
 Three of the [26 release hooks](runtime/hooks/hooks.manifest.json) run. The other 23 stay out.
-The Mac archive rehearsal measures 21 invocations of each installed command, including shell and Node startup.
-Reads and edits match none of these commands. A shell call runs the safety check, an agent launch runs the model check,
-and completion runs once at Stop. Commit checks also inspect staged additions and use Gitleaks if installed.
+The [Apple silicon macOS 15 rehearsal](https://github.com/siso-os/agent-os/actions/runs/52719036495)
+ran the commands from the installed Claude settings. Median time over 21 calls including shell and Node startup
+was **53.9 ms** for a shell call (`git status`), **86.4 ms** for a named agent launch and **84.5 ms** at Stop
+with a short verified transcript. These are separate events. Read and Edit tools start no client hook.
+The timings exclude the underlying tool and host dispatch. Commit checks also inspect staged additions and use Gitleaks if installed.
 The built-in patterns catch common sensitive files and assignments, but cannot identify every secret.
 
 | Hook | Client | What it checks and why |
