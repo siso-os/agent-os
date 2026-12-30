@@ -22,7 +22,7 @@ const beside = (bin) => { try { return join(dirname(dirname(realpathSync(bin))),
 // of them and every model went unchecked. siso-route is for an install of the hooks alone. SISO_MODEL_RULE_TOOLS, when set, is the
 // only place.
 const TOOLS = (process.env.SISO_MODEL_RULE_TOOLS ? [process.env.SISO_MODEL_RULE_TOOLS]
-  : [join(import.meta.dirname, '../../fleet/tools'), beside(join(homedir(), '.local', 'bin', 'siso-route'))])
+  : [join(import.meta.dirname, '../fleet/tools'), join(import.meta.dirname, '../../fleet/tools'), beside(join(homedir(), '.local', 'bin', 'siso-route'))])
   .find((dir) => dir && existsSync(join(dir, 'control_plane', 'route.py')));
 const PYTHON = process.env.SISO_MODEL_GUARD_PYTHON || 'python3';
 const MODEL_KEYS = new Set(['model', 'models', 'fallback', 'fallbackmodel', 'fallbackmodels', 'modeloverride']);
@@ -84,7 +84,7 @@ function parseAcpCall(command) {
 
 function refusals(models, helper) {
   if (!TOOLS) return null;
-  const r = spawnSync(PYTHON, ['-I', '-c', RULE, TOOLS, helper ? 'helper' : 'launch'], { input: JSON.stringify(models), encoding: 'utf8',
+  const r = spawnSync(PYTHON, ['-I', '-B', '-c', RULE, TOOLS, helper ? 'helper' : 'launch'], { input: JSON.stringify(models), encoding: 'utf8',
     timeout: Number(process.env.SISO_MODEL_GUARD_TIMEOUT_MS) || 4000, killSignal: 'SIGKILL', maxBuffer: 1 << 20 });
   if (r.error || r.signal || r.status !== 0) return null;
   const out = JSON.parse(r.stdout);

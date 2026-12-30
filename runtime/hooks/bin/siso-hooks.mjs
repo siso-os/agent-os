@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { client, copyRule, checkRule } from './client.mjs';
 import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -23,7 +24,7 @@ try {
 }
 const composedHosts = composeHostProfiles(selectedProfiles);
 const targetHome = resolve(options.home || homedir());
-const installRoot = join(targetHome, '.siso', 'agent-hooks', manifest.version);
+const installRoot = options.client ? join(targetHome, '.siso-client-hooks') : join(targetHome, '.siso', 'agent-hooks', manifest.version);
 
 function parseOptions(args) {
   const parsed = {};
@@ -36,11 +37,18 @@ function parseOptions(args) {
     if (args[index] === '--home') parsed.home = valueAfter(index++, '--home');
     else if (args[index] === '--profile') parsed.profile = valueAfter(index++, '--profile');
     else if (args[index] === '--dry-run') parsed.dryRun = true;
+    else if (args[index] === '--client') parsed.client = true;
+    else if (args[index] === '--apply') parsed.apply = true;
     else if (args[index] === '--native') parsed.native = true;
     else if (args[index] === '--no-claude') parsed.noClaude = true;
     else if (args[index] === '--no-codex') parsed.noCodex = true;
     else if (args[index] === '--no-antigravity') parsed.noAntigravity = true;
     else throw new Error(`Unknown option: ${args[index]}`);
+  }
+  if (parsed.apply && (!parsed.client || command !== 'install')) throw Error('--apply requires install --client');
+  if (parsed.client && (!['install', 'doctor', 'undo'].includes(command) ||
+      Object.keys(parsed).some(key => !['client', 'apply'].includes(key)))) {
+    throw Error('use install --client [--apply], doctor --client or undo --client');
   }
   return parsed;
 }
@@ -91,6 +99,7 @@ function shellQuote(value) {
 
 function printUsage() {
   console.log('Usage: siso-hooks <install|doctor|uninstall> [--profile baseline|fleet|all] [--home PATH] [--dry-run] [--native] [--no-claude] [--no-codex] [--no-antigravity]');
+  console.log('Client: install --client [--apply] | doctor --client | undo --client');
   console.log('--native puts siso-hook-fast (fleet/rust/siso-hook-fast) in front of the hooks it can answer for. Give it to doctor too. Codex asks a person to accept each changed line.');
 }
 
@@ -206,6 +215,7 @@ function install() {
   if (options.dryRun) console.log(`install: would copy portable hooks (${selectedProfiles.join('+')}) to ${installRoot}`);
   else {
     mkdirSync(installRoot, { recursive: true });
+    copyRule(repositoryRoot, installRoot);
     cpSync(join(repositoryRoot, 'hooks'), join(installRoot, 'hooks'), { recursive: true });
     if (existsSync(join(repositoryRoot, 'mods'))) {
       cpSync(join(repositoryRoot, 'mods'), join(installRoot, 'mods'), { recursive: true });
@@ -226,6 +236,7 @@ function uninstall() {
 
 function doctor() {
   const failures = [];
+  try { checkRule(repositoryRoot, installRoot); } catch (error) { failures.push(error.message); }
   for (const hook of manifest.hooks) {
     const installed = join(installRoot, hook.file);
     if (!existsSync(installed)) failures.push(`missing installed hook: ${installed}`);
@@ -280,7 +291,17 @@ function doctor() {
   console.log(`PASS siso-agent-hooks ${manifest.version} (${selectedProfiles.join('+')}): payload and configured references verified`);
 }
 
-if (command === 'install') install();
+if (options.client) {
+  const entries = manifest.profiles.fleet.claude.events.PreToolUse.filter(entry => entry.hook === 'model-guard');
+  const settings = { hooks: { PreToolUse: entries.map(entry => managedGroup(entry, hookFilesById(), undefined, 'PreToolUse')) } };
+  try {
+    client(command, options.apply, repositoryRoot, installRoot, settings,
+      `node ${shellQuote(fileURLToPath(import.meta.url))} undo --client`);
+  } catch (error) {
+    console.error(`FAIL ${error.message}`);
+    process.exitCode = 1;
+  }
+} else if (command === 'install') install();
 else if (command === 'uninstall') uninstall();
 else if (command === 'doctor') doctor();
 else if (command === 'help' || command === '--help' || command === '-h') printUsage();

@@ -102,6 +102,23 @@ bin/ship --help                                       # submit a change and leav
 python3 -B -m unittest discover -s work/evals/tests   # offline 40-job harness verification (zero model calls)
 ```
 
+## Claude Code on a client's Mac
+
+With Node 22 and Python 3.12 on PATH, preview from the unpacked hooks archive (keep it for undo).
+
+```sh
+node runtime/hooks/bin/siso-hooks.mjs install --client
+```
+
+Add `--apply` to create `~/.siso-client-hooks` with the model guard, its Python rule, separate settings and a dated backup.
+Check with `node runtime/hooks/bin/siso-hooks.mjs doctor --client`.
+Start a guarded session with `claude --settings "$HOME/.siso-client-hooks/settings.json"`.
+Ordinary launches stay unchanged. The installer leaves existing settings, hooks and skills alone.
+It adds no fleet jobs, signs into no accounts and sends no messages.
+
+Run the printed undo command, `node runtime/hooks/bin/siso-hooks.mjs undo --client`, from the same archive.
+It removes the new directory including its backup and refuses if anything was added or changed.
+
 ## What it beats and what is proven vs aim
 
 ### Deterministic gates vs plain unguarded agents
