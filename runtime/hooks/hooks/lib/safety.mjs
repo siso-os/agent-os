@@ -145,6 +145,26 @@ function isOwnWorktree(folder) {
   }
   return false;
 }
+/** Whether a git call overrides the repository via --git-dir before its subcommand. */
+function hasExplicitGitDir(c) {
+  for (let at = 1; at < c.cmd.length && c.cmd[at].startsWith('-'); at += GIT_VALUED.has(c.cmd[at]) ? 2 : 1) {
+    if (c.cmd[at] === '--git-dir' || c.cmd[at].startsWith('--git-dir=')) return true;
+  }
+  return false;
+}
+/** Whether the repo at `folder` has more than one worktree sharing the stash. Fails closed (true) when unsure or on git error. */
+function hasSharedStash(folder) {
+  if (!folder) return true;
+  try {
+    const out = execFileSync('git', ['-C', folder, 'worktree', 'list', '--porcelain'], {
+      encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore']
+    });
+    const worktrees = out.split('\n').filter((line) => line.startsWith('worktree ')).length;
+    return worktrees !== 1;
+  } catch {
+    return true;
+  }
+}
 /** A push to `lima-<name>:<repo>`, a test machine on this same Mac. A name with a dot in it is a host anyone can own. */
 function toTestMachine({ args }) {
   const to = args.find((a, i) => !a.startsWith('-') && !/^(?:-o|--push-option|--receive-pack|--exec)$/.test(args[i - 1] ?? ''));
@@ -208,7 +228,7 @@ const RULES = [
     'this changes who may open every file in a home or system folder, and nothing can put that back; name the folder you made'],
   ['W17', (c) => /^(?:rm|shred|unlink)$/.test(c.name) && c.cmd.slice(1).some((a) => PRIVATE_KEY.test(a)), 'this deletes a private key, and what it opens is locked for good'],
   ['W17', (c) => c.name === 'crontab' && c.cmd.slice(1).some((a) => short(a, 'r', 'u')), 'this deletes every scheduled job; list them with `crontab -l` and take out the one you mean'],
-  ['W12', (c, git, { fresh }) => git?.verb === 'stash' && !fresh && !/^(?:list|show|-h|--help)$/.test(git.args[0] ?? ''), 'every worktree shares one stash, so another agent can take yours; commit named files on your branch'],
+  ['W12', (c, git, { fresh, sharedStash }) => git?.verb === 'stash' && !fresh && !/^(?:list|show|-h|--help)$/.test(git.args[0] ?? '') && sharedStash(), 'every worktree shares one stash, so another agent can take yours; commit named files on your branch'],
   ['W13', (c, git, { mine, own }) => git !== null && !mine && staging(git)?.blanket === true && !own(), 'this stages everybody\'s work; name your files, or work in a worktree of your own'],
   ['W14', (c, git) => git?.verb === 'clone' && git.args.some((a) => long(a, '--shared', '--sha') || short(a, 's', 'obucj')) && git.args.some((a) => long(a, '--filter', '--fi')), 'git clone --shared with --filter starts git without end; use `git worktree add`, or --reference-if-able on a full mirror'],
   ['W16', (c, git, { cmds }) => printsLogin(c, cmds), 'this puts a login into the chat, where it is stored; check it with the program itself (`codex login status`), or read only its `keys`'],
@@ -235,7 +255,8 @@ export function refusal(command, { cwd = process.cwd(), seat = '', houses = null
     if (c.name === 'cd') entered = c.cmd[1] ?? '';
     const git = gitCall(c), fresh = made.has(c), at = filesOf(c), went = git?.folder ?? entered, mine = fresh || throwaway(at === '?' && went.startsWith('$') ? went : at, c, cwd);
     const own = () => { const where = disk && !c.remote ? folderOf(c, cwd) : null; return where !== null && isOwnWorktree(where); };
-    const hit = RULES.find(([, test]) => test(c, git, { cwd, fresh, mine, own, cmds: read.cmds }));
+    const sharedStash = () => { const where = disk && !c.remote && !hasExplicitGitDir(c) ? folderOf(c, cwd) : null; return hasSharedStash(where); };
+    const hit = RULES.find(([, test]) => test(c, git, { cwd, fresh, mine, own, sharedStash, cmds: read.cmds }));
     if (hit) return `[${hit[0]}] ${hit[2]}.`;
   }
   if (read.broken && LOOKS_LIKE.test(command.replace(/["'\\]/g, ''))) return `[W15] this could not be read to its end (${read.broken}) and seems to undo or delete work; write it plainly, one command a line.`;

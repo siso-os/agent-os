@@ -1,3 +1,5 @@
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { safeId, stateRoot } from './common.mjs';
 
@@ -35,16 +37,64 @@ export function isMutationTool(name) {
 
 const NON_CODE_PATH = /(?:^|\/)(?:\.siso|\.claude|\.agents|tmp)\/|\.(?:md|markdown|txt|log|csv|svg|png|jpe?g|webp|lock)$/i;
 
+export function isCodeFilePath(path) {
+  const value = String(path || '').trim();
+  if (!value) return false;
+  if (value.startsWith('/tmp/') || value.startsWith('/var/tmp/')) return false;
+  return !NON_CODE_PATH.test(value);
+}
+
 export function isCodeMutationPayload(payload) {
   const input = payload?.tool_input || payload?.toolInput || payload?.input || payload?.arguments;
   const path = typeof input === 'object' && input ? String(input.file_path || input.path || input.notebook_path || '') : '';
   if (!path) return true;
-  if (path.startsWith('/tmp/') || path.startsWith('/var/tmp/')) return false;
-  return !NON_CODE_PATH.test(path);
+  return isCodeFilePath(path);
+}
+
+export function stripHeredocBodies(command) {
+  return String(command || '').replace(
+    /<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_-]*)['"]?([^\n]*)\r?\n(?:[\s\S]*?\r?\n)?[ \t]*\1(?=[ \t]*(?:\r?\n|$))/g,
+    '<<HEREDOC$2'
+  );
+}
+
+export function splitShellCommands(command) {
+  const text = stripHeredocBodies(command);
+  const segments = [];
+  let start = 0;
+  let quote = null;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (quote === '"') {
+      if (ch === '\\') { i += 1; continue; }
+      if (ch === '"') quote = null;
+      continue;
+    }
+    if (ch === '\\') { i += 1; continue; }
+    if (ch === "'" || ch === '"') { quote = ch; continue; }
+    if (ch === '&' && text[i + 1] === '&') {
+      segments.push({ text: text.slice(start, i), nextOp: '&&' });
+      i += 1;
+      start = i + 1;
+    } else if (ch === '|' && text[i + 1] === '|') {
+      segments.push({ text: text.slice(start, i), nextOp: '||' });
+      i += 1;
+      start = i + 1;
+    } else if (ch === ';' || ch === '\n') {
+      segments.push({ text: text.slice(start, i), nextOp: ch });
+      start = i + 1;
+    }
+  }
+  segments.push({ text: text.slice(start), nextOp: null });
+  return segments;
 }
 
 export function isMutationCommand(command) {
-  const raw = String(command || '');
+  const raw = stripHeredocBodies(command);
   // Strip quoted strings, harmless fd/devnull redirects, and arrows (`->`, `=>`) before looking for shell redirects.
   const stripped = raw
     .replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""')
@@ -59,7 +109,84 @@ export function isMutationCommand(command) {
 }
 
 export function isVerificationCommand(command) {
-  return /\b(tests?|unittest|pytest|vitest|jest|mocha|ava|build|lint|oxlint|eslint|biome|ruff|flake8|mypy|pyright|typecheck|tsc|tsgo|doctor|verify|smoke|check(?::[\w-]+)?|clippy|vet|check-repo|validate)\b|--check\b|\bsh\s+-n\b/i.test(String(command || ''));
+  const raw = stripHeredocBodies(command);
+  return /\b(tests?|unittest|pytest|vitest|jest|mocha|ava|rspec|bats|tox|nox|phpunit|build|lint|oxlint|eslint|biome|ruff|flake8|pylint|mypy|pyright|typecheck|tsc|tsgo|doctor|verify|smoke|check(?::[\w-]+)?|clippy|vet|check-repo|validate|py_compile|compileall|shellcheck|actionlint)\b|--check\b|\bsh\s+-n\b/i.test(raw);
+}
+
+/**
+ * Analyze a (possibly compound) shell command in execution order so `edit && npm test`
+ * recognizes the post-edit verification pass while `npm test && edit` stays unverified.
+ */
+export function analyzeShellCommand(command) {
+  const segments = splitShellCommands(command);
+  let sawMutation = false;
+  let sawVerification = false;
+  let verifiedAtEnd = false;
+  for (const { text, nextOp } of segments) {
+    if (!text.trim()) continue;
+    const segMut = isMutationCommand(text);
+    const segVer = isVerificationCommand(text);
+    if (segMut) {
+      sawMutation = true;
+      verifiedAtEnd = false;
+    }
+    if (segVer && !segMut && nextOp !== '||') {
+      sawVerification = true;
+      verifiedAtEnd = true;
+    }
+  }
+  return { sawMutation, sawVerification, verifiedAtEnd };
+}
+
+/**
+ * Inspect tracked working-tree/index code changes in `cwd` (when `cwd` is an explicit git directory).
+ * Ignores untracked temp/cache artifacts (`??`) and non-code files (`.md`, `.log`, `.claude/`, etc.).
+ * Returns `{ files, fingerprint }` inside a git repo, or `null` when `cwd` is unset or not a git repo.
+ */
+export function gitDirtyCodeState(cwd) {
+  if (typeof cwd !== 'string' || !cwd.trim()) return null;
+  try {
+    const out = execFileSync('git', ['-C', cwd, 'status', '--porcelain=v1', '--untracked-files=no', '-z'], {
+      encoding: 'utf8',
+      timeout: 3000,
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    const tokens = out.split('\0');
+    const entries = [];
+    for (let i = 0; i < tokens.length; i += 1) {
+      const token = tokens[i];
+      if (!token || token.length < 4) continue;
+      const status = token.slice(0, 2);
+      const file = token.slice(3);
+      if (status.includes('R') || status.includes('C')) i += 1;
+      if (status === '??' || status === '!!') continue;
+      if (!isCodeFilePath(file)) continue;
+      entries.push({ status, file });
+    }
+    if (entries.length === 0) return { files: [], fingerprint: 'clean' };
+    entries.sort((a, b) => a.file.localeCompare(b.file));
+    const files = entries.map((e) => e.file);
+    let diffText = '';
+    try {
+      diffText = execFileSync('git', ['-C', cwd, 'diff', 'HEAD', '--', ...files], {
+        encoding: 'utf8',
+        timeout: 3000,
+        maxBuffer: 16 * 1024 * 1024,
+        stdio: ['ignore', 'pipe', 'ignore']
+      });
+    } catch {
+      diffText = entries.map((e) => `${e.status}:${e.file}`).join('\n');
+    }
+    const fingerprint = createHash('sha256')
+      .update(entries.map((e) => `${e.status}:${e.file}`).join('\n'))
+      .update('\0')
+      .update(diffText)
+      .digest('hex')
+      .slice(0, 16);
+    return { files, fingerprint };
+  } catch {
+    return null;
+  }
 }
 
 export function responseSucceeded(response) {

@@ -318,8 +318,21 @@ if (heavyBare.test(command) && toolName === 'Bash' && !command.includes('\n') &&
   }
 }
 
+function isChildThread(target, sender, environmentId) {
+  if (/^thread:(?:delegated-task|subagent):/i.test(target)) return true;
+  if (environmentId) return false;
+  const thread = t3Thread(target);
+  if (!thread || typeof thread !== 'object') return false;
+  const parent = thread.parentThreadId || thread.parent_thread_id || thread.parentId || thread.parent_id || '';
+  return Boolean(parent && parent === sender);
+}
+
 function sendRefusal(input) {
   const instead = 'Status (started, merged, done, FYI) is never a message: write it in your PR, brain file or repo, where owners read it from GitHub.';
+  const sender = process.env.T3CODE_THREAD_ID || process.env.T3_THREAD_ID || '';
+  const target = typeof input.threadId === 'string' ? input.threadId : '';
+  const isSelf = Boolean(sender && target && target === sender && !input.environmentId);
+  if (input.freshContext === true && isSelf) return null;
   const header = /^\[from ([^\]\n]+)\] (request|answer|blocked):(.*)$/;
   const message = typeof input.message === 'string' ? input.message : '';
   const [firstLine, ...rest] = message.replace(/^\s+/, '').split('\n');
@@ -333,9 +346,8 @@ function sendRefusal(input) {
   if (isAck(`${match[3]}\n${rest.join('\n')}`)) {
     return `an ack interrupts a running turn; send nothing. ${instead}`;
   }
-  const sender = process.env.T3CODE_THREAD_ID;
-  const target = typeof input.threadId === 'string' ? input.threadId : '';
   if (!sender || !target) return null;
+  if (isSelf || input.freshContext === true || isChildThread(target, sender, input.environmentId)) return null;
   return sendBudget(sender, `${input.environmentId || ''}/${target}`, kind, instead);
 }
 

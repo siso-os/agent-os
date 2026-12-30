@@ -239,6 +239,36 @@ test('send guard lets agents message only when it matters', () => {
   assert.deepEqual(kept.map((entry) => [entry.from, entry.to, entry.kind]), [['P', '/Q', 'request']]);
 });
 
+test('send guard exempts freshContext self-handovers and direct child threads from 30-min cooldown while still blocking peer spam', () => {
+  const state = join(mkdtempSync(join(tmpdir(), 'send-exempt-')), 'sends.jsonl');
+  const fakeDir = mkdtempSync(join(tmpdir(), 'fake-t3-child-'));
+  const fakeCli = join(fakeDir, 't3');
+  writeFileSync(fakeCli, '#!/bin/sh\nif [ "$6" = "child-explicit" ]; then echo \'{"thread":{"id":"child-explicit","parentThreadId":"lead-1"}}\'; else echo \'{"thread":{"id":"peer-2"}}\'; fi\n');
+  chmodSync(fakeCli, 0o755);
+  const send = (from, threadId, message, extra = {}) => {
+    const result = run('hooks/safety-guard.mjs', { tool_name: 'mcp__t3-code__t3_thread_send', tool_input: { threadId, message, mode: 'auto', ...extra } },
+      [], { T3CODE_THREAD_ID: from, T3CODE_CLI_PATH: fakeCli, SISO_SEND_GUARD_STATE: state });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stderr, '');
+    return result.stdout === '' ? null : JSON.parse(result.stdout).hookSpecificOutput.permissionDecisionReason;
+  };
+  // 1. freshContext: true self-handover is ALLOWED immediately back-to-back (0 cooldown, even without peer header).
+  assert.equal(send('lead-1', 'lead-1', 'Handover pass 1: continue sprint', { freshContext: true }), null);
+  assert.equal(send('lead-1', 'lead-1', 'Handover pass 2: continue sprint', { freshContext: true }), null);
+  assert.equal(send('lead-1', 'lead-1', '[from lead-1] request: self-relay 1'), null);
+  assert.equal(send('lead-1', 'lead-1', '[from lead-1] request: self-relay 2'), null);
+
+  // 2. Waking direct child / delegated-task / subagent threads is ALLOWED immediately back-to-back.
+  for (const childId of ['thread:delegated-task:job-1', 'thread:subagent:worker-2', 'child-explicit']) {
+    assert.equal(send('lead-1', childId, '[from lead-1] request: wake and run `npm test`'), null, `${childId} #1`);
+    assert.equal(send('lead-1', childId, '[from lead-1] request: follow-up check `cargo test`'), null, `${childId} #2`);
+  }
+
+  // 3. Repeated sends to another peer/lead thread within 30 min STILL stay BLOCKED.
+  assert.equal(send('lead-1', 'peer-2', '[from lead-1] request: review PR #42'), null);
+  assert.match(send('lead-1', 'peer-2', '[from lead-1] request: ping again on PR #42') || '', /in the last 30 minutes/);
+});
+
 test('settle guard keeps a pinned thread from linking PRs or settling, and fails open', () => {
   const fakeDir = mkdtempSync(join(tmpdir(), 'fake-t3-'));
   const fake = (name, body) => { const path = join(fakeDir, name); writeFileSync(path, `#!/bin/sh\n${body}\n`); chmodSync(path, 0o755); return path; };
