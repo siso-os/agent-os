@@ -103,6 +103,7 @@
       {
         "job": "agency-os-04",
         "arm": "stock",
+        "cost": 0.2363374,
         "why": "Try 1 hit the 900 s limit. It had reported $0.2363374, but the harness of that day threw the cost away, so the job was run once more. The row is try 2."
       },
       {

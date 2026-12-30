@@ -294,7 +294,7 @@ def judge(
 def main(argv: list[str]) -> int:
     contract = json.loads((HERE / 'contract.json').read_text(encoding='utf-8'))
     published = contract.get('results_file')
-    results = rows(argv[0]) if argv else rows(HERE / published) if published else []
+    results = rows(argv[0]) if argv else rows(HERE / str(published)) if published else []
     answer = judge(contract, rows(HERE / contract['jobs_file']), results)
     print(json.dumps(answer, indent=1))
     return 0 if answer['verdict'] == 'BEATS_STOCK' else 1

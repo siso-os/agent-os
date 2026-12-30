@@ -378,6 +378,73 @@ class GitInventory(unittest.TestCase):
                 self.assertEqual(score.judge(contract, jobs, run)["verdict"], verdict)
 
 
+class EvalReceipt(unittest.TestCase):
+    """The published result against its rows. Reads three files, so it needs no copy of the repository."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.files = {"work/evals/" + name: (ROOT / "work/evals" / name).read_bytes()
+                     for name in ("contract.json", "jobs.jsonl", "results.jsonl")}
+        cls.contract = json.loads(cls.files[reader.EVALS])
+        cls.rows = [json.loads(line) for line in cls.files["work/evals/results.jsonl"].splitlines()]
+
+    def receipt(self, contract, rows=None):
+        files = {**self.files, reader.EVALS: reader.encode(contract)}
+        if rows is not None:
+            files["work/evals/results.jsonl"] = b"".join(json.dumps(row).encode() + b"\n" for row in rows)
+        return reader.eval_receipt(Mock(files=files, read=files.__getitem__, json=lambda path: reader.decode(files[path])))
+
+    def test_every_published_number_must_match_the_rows(self):
+        contract = self.contract
+        result, ours = contract["result"], contract["result"]["arms"]["ours"]
+        self.assertEqual(self.receipt(contract)["verdict"], "DOES_NOT_BEAT_STOCK")
+        for name, wrong in (
+            ("jobs_completed", {**contract, "jobs_completed": 39}),
+            ("cheaper_by", {**contract, "result": {**result, "cheaper_by": -0.2}}),
+            ("arm cost", {**contract, "result": {**result, "arms": {**result["arms"], "ours": {**ours, "cost": 3.0}}}}),
+            ("arm passed", {**contract, "result": {**result, "arms": {**result["arms"], "ours": {**ours, "passed": 39}}}}),
+            ("no arms", {**contract, "result": {k: v for k, v in result.items() if k != "arms"}}),
+        ):
+            with self.subTest(name), self.assertRaisesRegex(reader.InspectionError, "eval-evidence"):
+                self.receipt(wrong)
+
+    def test_a_result_without_a_full_run_is_refused(self):
+        contract = self.contract
+        rows = self.rows
+        win = {"verdict": "BEATS_STOCK"}
+        unrun = {**{k: v for k, v in contract.items() if k not in ("result", "results_file")}, "status": "not_run", "jobs_completed": 0}
+        partial = {**{k: v for k, v in contract.items() if k != "result"}, "status": "incomplete"}
+        for name, base, run in (("no results file", unrun, None),
+                                ("a results file that is not there", {**unrun, "results_file": "gone.jsonl"}, None),
+                                ("an empty results file", partial, []),
+                                ("79 rows", partial, rows[:-1])):
+            with self.subTest(name):
+                self.assertEqual(self.receipt(base, run)["status"], "PENDING")
+                with self.assertRaisesRegex(reader.InspectionError, "eval-evidence"):
+                    self.receipt({**base, "result": win}, run)
+
+    def test_an_arm_that_passed_nothing_has_no_price(self):
+        contract = self.contract
+        rows = self.rows
+        jobs = [json.loads(line) for line in self.files["work/evals/jobs.jsonl"].splitlines()]
+
+        def failing(*arms):
+            return [{**row, "passed": row["arm"] not in arms} for row in rows]
+        for arms, verdict in ((("ours",), "DOES_NOT_BEAT_STOCK"), (("ours", "stock"), "DOES_NOT_BEAT_STOCK"),
+                              (("stock",), "UNPROVEN")):
+            with self.subTest(arms):
+                run = failing(*arms)
+                self.assertEqual(score.judge(contract, jobs, run)["verdict"], verdict)
+                self.assertEqual(reader._validate_eval_results(contract, jobs, run),
+                                 (40, None, verdict != "UNPROVEN", verdict))
+        lost = failing("ours")
+        answer = score.judge(contract, jobs, lost)
+        result = {k: v for k, v in contract["result"].items() if k != "cheaper_by"}
+        receipt = self.receipt({**contract, "result": {**result, "arms": answer["arms"]}}, lost)
+        # The facts schema wants a number beside "measured", and there is none.
+        self.assertEqual((receipt["contract_status"], receipt["site_status"], receipt["score"]), ("measured", "failed", None))
+
+
 class Gateway(unittest.TestCase):
     @staticmethod
     def tool(name):

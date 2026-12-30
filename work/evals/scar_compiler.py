@@ -300,9 +300,9 @@ def verify_bases(
 def measured_runs(contract: dict[str, Any]) -> int:
     """Rows of the published run. score.py says whether they count."""
     name = contract.get("results_file")
-    if not name:
+    if not name or not (HERE / str(name)).is_file():
         return 0
-    return sum(1 for line in (HERE / name).read_text(encoding="utf-8").splitlines() if line.strip())
+    return sum(1 for line in (HERE / str(name)).read_text(encoding="utf-8").splitlines() if line.strip())
 
 
 def verify_jobs(
@@ -333,6 +333,12 @@ def verify_jobs(
                 findings.append(
                     {"rule": "evals/bad-provenance", "job": "", "message": "provenance.previous_suite_sha256 must be a 64-char sha256"}
                 )
+
+    results_name = contract.get("results_file")
+    if results_name and not (HERE / str(results_name)).is_file():
+        findings.append(
+            {"rule": "evals/missing-results", "job": "", "message": f"contract.json names {results_name}, which is missing"}
+        )
 
     if not jobs_path.is_file():
         return {

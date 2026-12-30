@@ -148,6 +148,16 @@ class ScarCompilerPlantedBugTest(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertIn("evals/fixture-sha-mismatch", [f["rule"] for f in res["findings"]])
 
+    def test_missing_results_file_is_a_finding_and_not_a_crash(self):
+        contract = json.loads((EVALS_DIR / "contract.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as tmp:
+            contract_path = Path(tmp) / "contract.json"
+            contract_path.write_text(json.dumps({**contract, "results_file": "gone.jsonl"}), encoding="utf-8")
+            report = scar_compiler.verify_jobs(EVALS_DIR / "jobs.jsonl", contract_path=contract_path)
+        self.assertFalse(report["ok"])
+        self.assertEqual(report["measured_runs"], 0)
+        self.assertEqual([f["rule"] for f in report["findings"]], ["evals/missing-results"])
+
     def test_wrong_count_and_skewed_domain_balance_fail_closed(self):
         jobs = self._live_jobs()[:-1]
         res = self._verify_mutated(jobs)

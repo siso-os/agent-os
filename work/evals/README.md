@@ -29,10 +29,12 @@ To win, Agent OS had to be at least 20% cheaper. It was cheaper in 7 of the 40 j
 | Another Stop hook objected to a closing question | 1 | 1.30 times | $0.018 |
 | Nothing was said | 17 | 1.09 times | $0.119 |
 
-Before those 15 Stop blocks, the agent had run a repo check that passed in 5 jobs, repo tests that did not all pass in 1,
-and only its own script or test in 9.
+Before those 15 Stop blocks, the agent had run a repo check that passed in 7 jobs, repo tests that did not all pass in 1,
+and only its own script or test in 7. So the gate was wrong in 7 and had a case in 8. `bedrock-07` met both the Stop gate
+and the stash wall, and is counted once, under the gate.
 
-**What to change.** None of these is tested yet, and the rule for a loss is to delete what does not help and run again on new jobs.
+**What to change.** Commit `96bb424` made these three changes after the run. No paired run has measured them yet, and the rule
+for a loss is to delete what does not help and run again on new jobs.
 
 1. Stop verify gate: work out from git whether code changed, not from the text of the commands.
 2. Stash wall: refuse only when the repo has more than one worktree. These checkouts had one.
