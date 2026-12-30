@@ -174,12 +174,24 @@ fn cases(work: &Path) -> Vec<Case> {
         ("bin/check", false),
         ("echo a > b.txt", false),
         ("sed -i s/a/b/ x", false),
+        ("sed -i 's/a/b/' /tmp/smoke.py", false),
     ] {
         let mut call = bash(command);
         call["session_id"] = json!("s");
         call["tool_response"] = json!({ "stdout": "", "stderr": "" });
         all.push(("verification-state", &[], call.clone(), "silent", fast));
         all.push(("pending-stop", &["mark"], call, "silent", true));
+    }
+    for (command, stdout) in [
+        ("node --test a.test.ts | tail -12", "# tests 5\n# pass 5\n# fail 0\n"),
+        ("node --test a.test.ts | tail -12", "# tests 5\n# pass 3\n# fail 2\n"),
+        ("python3 bin/check-repo.py | tail -5", "check-repo: 1503 files, 7 checks, no problems\n"),
+        ("pytest | tail -5", "50 passed in 0.8s\n"),
+    ] {
+        let mut call = bash(command);
+        call["session_id"] = json!("s");
+        call["tool_response"] = json!({ "stdout": stdout, "stderr": "" });
+        all.push(("verification-state", &[], call, "silent", false));
     }
     all
 }
