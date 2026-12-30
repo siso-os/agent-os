@@ -20,8 +20,8 @@ REAL_RUN, WHY_RED = subprocess.run, st.why_red
 T3_FILE = st.DB.name   # what the script calls T3's database; every test swaps DB for a file of its own
 
 
-def ago(minutes):
-    return (NOW - dt.timedelta(minutes=minutes)).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+def ago(minutes):  # from now, not from when this file was read: on a full machine that was two minutes earlier
+    return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes)).strftime('%Y-%m-%dT%H:%M:%S.000Z')
 
 
 class Stalled(unittest.TestCase):
@@ -363,7 +363,9 @@ class Stalled(unittest.TestCase):
     def test_the_reason_of_a_red_check_is_the_first_line_that_says_what_is_wrong(self):
         def why(*lines, code=0, **check):
             log = ''.join(f'2026-12-24T22:04:35.6048172Z {x}\n' for x in lines)
-            with mock.patch.object(st.subprocess, 'run', lambda argv, **_: subprocess.CompletedProcess(argv, code, log, '')):
+            def gh(argv, **_):  # gh 2.10x prints nothing of a log with colour codes in it unless it is told to
+                return subprocess.CompletedProcess(argv, code, log if '\x1b' not in log or '--allow-escape-sequences' in argv else '', '')
+            with mock.patch.object(st.subprocess, 'run', gh):
                 return WHY_RED('o/r', check or {'databaseId': 5})
         end = '##[error]Process completed with exit code 1.'
         score = 'score: 75.0% (3 of 4 killed) is below the 80% threshold: inspect survivors, missing coverage and execution failures'

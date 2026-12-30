@@ -286,6 +286,13 @@ class Waking(LanderCase):
         self.assertEqual(len(self.woken), 2)
         self.assertEqual(self.entry()['wakes'].keys(), {SHA['a'], SHA['b']})
 
+    def test_a_log_with_colour_codes_is_read(self):
+        def gh(argv, **_):  # gh prints nothing of such a log unless it is told to
+            return subprocess.CompletedProcess(argv, 0, '\x1b[31mboom\x1b[0m' if '--allow-escape-sequences' in argv else '', '')
+        with mock.patch.object(github.subprocess, 'run', gh):
+            self.assertIn('boom', github.GitHub().job_log(REPO, self.URL))
+            self.assertIsNone(github.GitHub().job_log(REPO, 'https://ci.example.org/2'))
+
     def test_a_rerun_that_passes_still_lands(self):
         self.queue()
         self.red()
