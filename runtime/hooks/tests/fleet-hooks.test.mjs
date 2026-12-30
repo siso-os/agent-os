@@ -415,7 +415,7 @@ const omarchy = (runs, statuses) => ({ view: view('example-org/siso-omarchy'), r
 
 test('merge-guard allows a merge whose listed checks passed, per repo table', () => {
   assert.equal(guard(bash('gh pr merge 7 --repo example-org/siso-omarchy --squash'), omarchy([ran('test', 'success')])).denied, null);
-  const siso = { view: view('example-org/siso'), runs: ['preflight', 'guard', 'gitleaks'].map((n) => ran(n, 'success')) };
+  const siso = { view: view('example-org/siso'), runs: [...['preflight', 'guard', 'gitleaks'].map((n) => ran(n, 'success')), ran('Agency OS rules', 'success')] };
   assert.equal(guard(bash('gh pr merge 7 -R example-org/siso --squash --delete-branch'), siso).denied, null);
   // an unlisted repo with no checks has no suite to wait for; with checks, every one must pass
   assert.equal(guard(bash('gh pr merge 7 -R someone/else'), { view: view('someone/else') }).denied, null);
@@ -445,6 +445,17 @@ test('merge-guard denies a red, pending, missing or superseded required check', 
   assert.match(guard(bash('gh pr merge 7 -R example-org/siso-omarchy'), omarchy(rerun)).denied, /test failure/);
   const siso = { view: view('example-org/siso'), runs: [ran('preflight', 'success'), ran('guard', 'success')] };
   assert.match(guard(bash('gh pr merge 7 -R example-org/siso'), siso).denied, /gitleaks never ran/);
+});
+
+test('merge-guard waits for a check that only some changes need, and asks nothing of a change it was skipped for', () => {
+  const said = (...rules) => guard(bash('gh pr merge 7 -R example-org/siso'), { view: view('example-org/siso'),
+    runs: [...['preflight', 'guard', 'gitleaks'].map((n) => ran(n, 'success')), ...rules] }).denied;
+  assert.equal(said(ran('Agency OS rules', 'skipped')), null);
+  assert.equal(said(ran('Agency OS rules', 'success')), null);
+  assert.match(said({ name: 'Agency OS rules', status: 'queued', conclusion: null, started_at: null }), /Agency OS rules queued/);
+  assert.match(said(ran('Agency OS rules', null)), /Agency OS rules in_progress/);
+  assert.match(said(), /Agency OS rules never ran/, 'the job that decides whether it is needed has not ended');
+  assert.match(said(ran('Agency OS rules', 'failure')), /failed check/);
 });
 
 test('merge-guard fails closed when GitHub cannot be read, a merge cannot be pinned, or it crashes (H29)', () => {

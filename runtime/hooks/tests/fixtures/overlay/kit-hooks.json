@@ -22,6 +22,9 @@
         "preflight",
         "guard",
         "gitleaks"
+      ],
+      "checks_when_run": [
+        "Agency OS rules"
       ]
     }
   },

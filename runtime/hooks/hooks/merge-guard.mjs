@@ -22,7 +22,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
-import { verdict } from './lib/merge-verdict.mjs';
+import { mark, verdict } from './lib/merge-verdict.mjs';
 import { recordOutcomeReceipt } from './lib/outcome-receipt.mjs';
 import { overlay } from './lib/overlay.mjs';
 import { normalize } from './lib/shell-normalize.mjs';
@@ -164,7 +164,9 @@ function refusal(merge, seat) {
     return said.startsWith('green: ') ? riding(slug, view.number, rule.now, cwd) : `merge guard: ${label}: the repo's own guard gave no verdict, so the merge is refused.`;
   }
   let checks; try { checks = checksOn(slug, head, cwd); } catch (e) { return `merge guard: GitHub could not be read for ${label}, so the merge is refused (${why(e)}).`; }
-  const { word, failed, missing } = verdict(checks, rule.checks, () => Boolean(queues) && heldByGitHub(slug, view.baseRefName, cwd));
+  // `checks_when_run`: checks a change may not need. One that was left out (skipped) asks for nothing; one that still waits is waited for.
+  const needed = rule.checks && [...rule.checks, ...(rule.checks_when_run ?? []).filter((name) => mark(checks.get(name)) !== 2)];
+  const { word, failed, missing } = verdict(checks, needed, () => Boolean(queues) && heldByGitHub(slug, view.baseRefName, cwd));
   if (word === 'failed') return `merge guard: ${label} has failed check(s) on exact head (${failed.map(([name, state]) => `${name} ${state}`).join(', ')}). Fix the failure before merging — local status cannot override a red check.`;
   if (word === 'go') return riding(slug, view.number, rule.now, cwd);
   if (word === 'queue') return null;
