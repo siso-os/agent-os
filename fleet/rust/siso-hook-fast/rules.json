@@ -15,7 +15,7 @@
   "3b131b44cb8433ad3d6dedeff5fc1a5ab034b2413caa9b58cc17beff1fc63ab2": "hooks/lib/privacy.mjs",
   "e4b2d70365e738c4dd7643147ceac5f12dcdced460262b7c4d85882b2d7877fc": "hooks/lib/safety.mjs",
   "55898901541751221662d9035c20fcc3becb87e2d01f0c3fff060f28c3574cf5": "hooks/lib/shell-normalize.mjs",
-  "51510c8c4d9b0cb6dc4ae998a276c1e9acf314f4a1f349ce5e851eb1daf21c06": "hooks/merge-guard.mjs"
+  "7e6acac8d09c84f3e4c81c1cfce0e08a0fbcb585dde0216ba8aedce312353327": "hooks/merge-guard.mjs"
  },
  "codex-wall": {
   "c0723717b75f74b6efa3b9663fa8af26a324f2ae90c24be981d8683d7e373adb": "hooks/codex-wall.mjs",
@@ -26,7 +26,7 @@
   "3b131b44cb8433ad3d6dedeff5fc1a5ab034b2413caa9b58cc17beff1fc63ab2": "hooks/lib/privacy.mjs",
   "e4b2d70365e738c4dd7643147ceac5f12dcdced460262b7c4d85882b2d7877fc": "hooks/lib/safety.mjs",
   "55898901541751221662d9035c20fcc3becb87e2d01f0c3fff060f28c3574cf5": "hooks/lib/shell-normalize.mjs",
-  "51510c8c4d9b0cb6dc4ae998a276c1e9acf314f4a1f349ce5e851eb1daf21c06": "hooks/merge-guard.mjs"
+  "7e6acac8d09c84f3e4c81c1cfce0e08a0fbcb585dde0216ba8aedce312353327": "hooks/merge-guard.mjs"
  },
  "diet-router": {
   "eddc3923e701d0bc9acc59308aa3e22e6127db9ab12be9a81ad19a71fc80a1b2": "hooks/diet-router.mjs"
