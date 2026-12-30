@@ -3,13 +3,13 @@
   "scars": [
     {
       "id": "SCAR-AOS-001",
-      "title": "Session guard told healthy chats to hand over at 120k tokens, so long work lost its context",
-      "machineGuard": "runtime/hooks/tests/session-guard.test.mjs",
-      "safeToDeleteWhen": "The host reports its own context window and the guard takes its ceilings from that.",
+      "title": "Session guard told healthy chats to hand over for their size, so long work lost its context. No number is right: auto-compact makes the room",
+      "machineGuard": "runtime/hooks/tests/houses.test.mjs",
+      "safeToDeleteWhen": "session-guard.mjs is gone from this repo.",
       "plant": {
-        "file": "runtime/hooks/hooks/session-guard.mjs",
-        "search": "DEFAULT_HARD_TOKENS = 340_000",
-        "replace": "DEFAULT_HARD_TOKENS = 120_000"
+        "file": "runtime/hooks/hooks.manifest.json",
+        "search": "{ \"hook\": \"ui-kit\", \"matcher\": \"^(Write|",
+        "replace": "{ \"hook\": \"session-guard\", \"matcher\": \"^Bash$\", \"timeout\": 5 }, { \"hook\": \"ui-kit\", \"matcher\": \"^(Write|"
       }
     },
     {

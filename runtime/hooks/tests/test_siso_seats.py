@@ -356,7 +356,7 @@ class PinnedRelease(unittest.TestCase):
             for line in g.get("hooks", [g])
         ]
 
-        unwired = ("advisor", "session-cache-pin", "token-budget", "continual-learning")
+        unwired = ("advisor", "session-cache-pin", "token-budget", "continual-learning", "session-guard")
         for hook_id in (
             "verify-stop",
             "safety-guard",
@@ -368,7 +368,6 @@ class PinnedRelease(unittest.TestCase):
             "skill-events",
             "merge-guard",
             "diet-router",
-            "session-guard",
         ):
             self.assertTrue(
                 any(f"/hooks/{hook_id}.mjs'" in cmd for cmd in claude_cmds),
