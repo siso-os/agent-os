@@ -64,7 +64,7 @@ const NON_WALLS = [
   /\b(?:(?:send|deliver|post|share)\s+)?(?:the\s+|a\s+|his\s+|her\s+|their\s+|this\s+)?(?:one-?time\s+|fresh\s+|new\s+|updated\s+|labelled\s+|labeled\s+)?(?:owner\s+|staff\s+|seller\s+|client\s+)?(?:one-?time|onboarding|sign[ -]?in|log ?in|magic|invite|setup)\s+link\b/gi,
   /\b(?:(?:send|deliver|post|share)\s+)?(?:the\s+|a\s+|this\s+)?(?:labelled|labeled|comms\s+os|siso-wa)\s+(?:post|notice|link|message|update|delivery)\b/gi,
   /\bgo(?:ing)?\s+live\s+(?:button|screen|flow|card|badge|test|tests|bug|check|ui|modal|bar|cta|step|wizard)\b/gi,
-  /\bpublic\s+(?:docs?|documentation|api|repo|repository|package|endpoint|url|route|dir|directory|folder|assets?|files?|schema|type|interface|method|function)\b/gi,
+  /\bpublic\s+(?:ci|runners?|github|code|infra|workflow|workflows|agency-os|siso-os|template|script|docs?|documentation|api|repo|repository|package|endpoint|url|route|dir|directory|folder|assets?|files?|schema|type|interface|method|function)\b/gi,
   /\bdelet(?:e|ing)\s+(?:dead\s+code|unused|stale|temp|tmp|cache|branch|worktree|duplicate|test\s+file|old\s+test)\b/gi,
   /\blive\s+(?:is|stays|remains)\s+(?:frozen|untouched|locked)\b/gi,
   /\b(?:keep(?:ing)?|leav(?:e|ing)|without\s+touching)\s+(?:[\w-]+\s+)?live\s+(?:frozen|untouched|alone)\b/gi
