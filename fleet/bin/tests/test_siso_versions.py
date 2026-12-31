@@ -1,4 +1,6 @@
 """Exercise the executable with local, synthetic fleet pins."""
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
 import json
 from pathlib import Path
 import subprocess
@@ -165,6 +167,25 @@ class Versions(unittest.TestCase):
         self.assertEqual(rows["bedrock"]["status"], "current")
         self.assertEqual(rows["bedrock"]["target"], "app")
         self.run_cli("--latest", "bedrock=latest", code=2)
+
+    def test_a_new_release_goes_first_and_nothing_else_in_the_file_moves(self):
+        # The kit rollout moved the pins and nobody named the release here: the front page showed twelve letters of a commit, and CI was red.
+        loader = SourceFileLoader("siso_versions", str(CLI))
+        tool = module_from_spec(spec_from_loader(loader.name, loader))
+        loader.exec_module(tool)
+        estate, sha = self.base / "estate.json", "e" * 40
+        shipped = (CLI.parent / "manifests/public-estate.json").read_text()
+        estate.write_text(shipped)
+        was = json.loads(shipped)
+        for _ in range(2):  # asked twice, it is there once
+            tool.released(sha, "v99.0.0", estate)
+            now = json.loads(estate.read_text())
+            self.assertEqual((now["latest"]["bedrock"], list(now["releases"])), ("v99.0.0", [sha, *was["releases"]]))
+        self.assertEqual({**now, "latest": was["latest"], "releases": was["releases"]}, was)
+        for bad in ((sha, "v99.0.1"), ("e" * 12, "v99.0.0"), ("f" * 40, "latest")):
+            with self.assertRaises(ValueError):
+                tool.released(*bad, estate)
+        self.assertEqual(json.loads(estate.read_text()), now)
 
 
 if __name__ == "__main__":

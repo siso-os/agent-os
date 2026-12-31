@@ -206,6 +206,25 @@ def report(args):
     return rows
 
 
+def released(sha, tag, estate=None):
+    """Put a release first in the public estate, in place: the pins of these repos are read against that list, so a new pin needs its name there."""
+    estate = estate or ESTATE
+    if not SHA.fullmatch(sha) or not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        raise ValueError("expected a full commit ID and vMAJOR.MINOR.PATCH")
+    text = estate.read_text(encoding="utf-8")
+    doc = json.loads(text)
+    if doc["releases"].get(sha) == tag and doc["latest"]["bedrock"] == tag:
+        return
+    if sha in doc["releases"]:
+        raise ValueError(f"{sha[:12]} is already named {doc['releases'][sha]}")
+    text, named = re.subn(r'("releases": \{\n)', rf'\g<1>    "{sha}": "{tag}",\n', text, count=1)
+    text, latest = re.subn(r'("latest": \{"bedrock": ")[^"]+', rf'\g<1>{tag}', text, count=1)
+    after = json.loads(text)
+    if (named, latest) != (1, 1) or after["releases"] != {sha: tag, **doc["releases"]} or after["latest"]["bedrock"] != tag:
+        raise ValueError(f"{estate.name} is not laid out as expected; nothing was written")
+    estate.write_text(text, encoding="utf-8")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -213,11 +232,16 @@ def main():
                         help="check sibling public checkouts under DIR (default: current directory)")
     source.add_argument("--manifest", type=Path)
     source.add_argument("--repos", type=Path, nargs="+")
+    source.add_argument("--released", nargs=2, metavar=("SHA", "TAG"),
+                        help="put a Bedrock release first in the public estate (the kit rollout does, before it moves a pin)")
     parser.add_argument("--latest", action="append", default=[], metavar="COMPONENT=TAG")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--fail-behind", action="store_true")
     args = parser.parse_args()
     try:
+        if args.released:
+            released(*args.released)
+            return 0
         rows = report(args)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
