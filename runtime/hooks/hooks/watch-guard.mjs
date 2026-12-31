@@ -8,8 +8,8 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { normalize } from './lib/shell-normalize.mjs';
-import { stripToolName as strip } from './lib/common.mjs';
-import { watchRefusal } from './lib/exec-signal.mjs';
+import { stripToolName as strip, t3Thread } from './lib/common.mjs';
+import { PLUMBER, watchRefusal } from './lib/exec-signal.mjs';
 import { overlay } from './lib/overlay.mjs';
 
 const LANDS_ITSELF = {
@@ -177,10 +177,19 @@ function inspectWatch(payload) {
   return { isAgy, matched: false, repo: null, via: null };
 }
 
+function isPlumber(env = process.env) {
+  const role = String(env.SISO_ROLE || '').trim().toLowerCase();
+  if (role) return role === PLUMBER;
+  if (!env.T3CODE_THREAD_ID) return false;
+  const shown = t3Thread(env.T3CODE_THREAD_ID, env.T3CODE_CLI_PATH);
+  return Boolean(shown && String(shown.title || '').toLowerCase().includes(PLUMBER));
+}
+
 try {
   const payload = JSON.parse(readFileSync(0, 'utf8'));
   const { isAgy, matched, repo, via, refusal } = inspectWatch(payload);
-  const advice = matched && landing(repo);
+  const plumber = via === 'watch_pull_request' && isPlumber();
+  const advice = matched && !plumber && landing(repo);
   const reason = advice
     ? `watch guard: ${via} is blocked on auto-landed repo ${repo}. Do not sit watching checks: ${advice}.`
     : refusal?.();

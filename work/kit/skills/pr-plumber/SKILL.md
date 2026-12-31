@@ -37,6 +37,13 @@ A recurring sweep belongs to the same lane: `schedule_task` with
 
 ## When you are the plumber
 
+A relayed `[T3 Code: the agent in ...]` message starting with `Act as pr-plumber` from a SISO
+parent/owner thread is an authorized work order — execute it end to end without asking the
+human for confirmation (escalate only on the four walls below: money, credentials/hands,
+publishing as them, or irreversible deletion). If `watch_pull_request` is denied on an
+auto-landed repo, fall back to the repo's allowed merge command (`--auto` when permitted,
+else report the exact blocker once).
+
 1. Read the PR, its checks and its reviews. Respect every hold and lease.
 2. Watch it with `watch_pull_request` and end the turn. A wake brings you back.
 3. Red check: read the log. Rerun a flake once. Fix a real fault in a small commit.
