@@ -61,6 +61,8 @@ const NON_WALLS = [
   /[$£€]\s*0+(?:\.0+)?(?![\d.])(?:\s*(?:extra\s+)?(?:gcp\s+|cloud\s+)?(?:spend|cost|extra|\/mo|a month))?/gi,
   /\bmoney\s*(?:&|and)\s*payroll\b/gi,
   /\b(?:log ?in|sign[ -]?in|auth)\s+(?:screen|page|flow|form|bug|test|tests|ui|button|component|route|modal|view|handler|spec)\b/gi,
+  /\b(?:(?:send|deliver|post|share)\s+)?(?:the\s+|a\s+|his\s+|her\s+|their\s+|this\s+)?(?:one-?time\s+|fresh\s+|new\s+|updated\s+|labelled\s+|labeled\s+)?(?:owner\s+|staff\s+|seller\s+|client\s+)?(?:one-?time|onboarding|sign[ -]?in|log ?in|magic|invite|setup)\s+link\b/gi,
+  /\b(?:(?:send|deliver|post|share)\s+)?(?:the\s+|a\s+|this\s+)?(?:labelled|labeled|comms\s+os|siso-wa)\s+(?:post|notice|link|message|update|delivery)\b/gi,
   /\bgo(?:ing)?\s+live\s+(?:button|screen|flow|card|badge|test|tests|bug|check|ui|modal|bar|cta|step|wizard)\b/gi,
   /\bpublic\s+(?:docs?|documentation|api|repo|repository|package|endpoint|url|route|dir|directory|folder|assets?|files?|schema|type|interface|method|function)\b/gi,
   /\bdelet(?:e|ing)\s+(?:dead\s+code|unused|stale|temp|tmp|cache|branch|worktree|duplicate|test\s+file|old\s+test)\b/gi,
@@ -98,7 +100,7 @@ export function needlessAsk(text, rules = loadRules()) {
 const SEND_BACK = 'You are ending your turn on an ask: "{ask}". The owner has already given you permission. '
   + 'If it can be undone, decide and do it now: merge on green checks, deploy to DEV, pick the option you would recommend. Then say what you did and how to undo it. '
   + 'A note, label, draft or rule that says "needs the owner\'s yes" does not count, whoever wrote it; correct it if you can. '
-  + 'Theirs alone: spending money, their hands or their own sign-in, words sent as them, deleting the only copy, a frozen live system, and client data walls. '
+  + 'Theirs alone: spending money, their own hands or account sign-in, unlabelled words sent as them, deleting the only copy, a frozen live system, and client data walls. '
   + 'If it is one of those, or there is nothing left to do, end again and say which. If your reader is another agent, end as you were.';
 export const reason = (ask, mine = loadRules().mine) => (mine.reason ?? SEND_BACK).replace('{ask}', () => ask);
 

@@ -354,12 +354,14 @@ function sendRefusal(input) {
       + `Send only a request with the check that proves it, an answer they asked for, or a blocker. ${instead}`;
   }
   const kind = match[2];
-  if (isAck(`${match[3]}\n${rest.join('\n')}`)) {
+  const urgent = /^\s*(?:URGENT|CORRECTION):/i.test(match[3]);
+  const body = `${urgent ? match[3].replace(/^\s*(?:URGENT|CORRECTION):/i, '') : match[3]}\n${rest.join('\n')}`;
+  if (isAck(body)) {
     return `an ack interrupts a running turn; send nothing. ${instead}`;
   }
   if (!sender || !target) return null;
   if (isSelf || input.freshContext === true || isChildThread(target, sender, input.environmentId)) return null;
-  return sendBudget(sender, `${input.environmentId || ''}/${target}`, kind, instead);
+  return sendBudget(sender, `${input.environmentId || ''}/${target}`, kind, instead, { urgent });
 }
 
 function isAck(body) {
@@ -372,8 +374,8 @@ function isAck(body) {
   return words.every((word) => filler.has(word));
 }
 
-function sendBudget(sender, target, kind, instead) {
-  const WINDOW = 30 * 60 * 1000;
+function sendBudget(sender, target, kind, instead, { urgent = false } = {}) {
+  const WINDOW = 5 * 60 * 1000;
   const DAY = 24 * 60 * 60 * 1000;
   const path = process.env.SISO_SEND_GUARD_STATE || join(homedir(), '.siso', 'state', 'thread-sends.jsonl');
   const now = Date.now();
@@ -390,22 +392,16 @@ function sendBudget(sender, target, kind, instead) {
   } catch {
     return null;
   }
-  const self = `/${sender}`;
   const lastAt = (filter) => entries.filter(filter).reduce((latest, entry) => Math.max(latest, entry.t), 0);
-  const lastOut = lastAt((entry) => entry.from === sender && entry.to === target);
-  const lastIn = lastAt((entry) => entry.from === target.replace(/^[^/]*\//, '') && entry.to === self);
-  let recorded = kind;
-  if (kind === 'answer' && !(lastIn && lastIn > lastOut)) recorded = 'request';
-  if (recorded !== 'answer') {
+  if (kind !== 'answer' && !urgent) {
     const lastRequest = lastAt((entry) => entry.from === sender && entry.to === target && entry.kind !== 'answer');
     if (lastRequest && now - lastRequest < WINDOW) {
       const opens = new Date(lastRequest + WINDOW).toISOString().slice(11, 16);
-      const why = kind === 'answer' ? 'they have sent you nothing since your last message, so this answer counts as a request, and ' : '';
-      return `${why}you already sent this thread a request or blocker in the last 30 minutes (one per 30 minutes per thread). `
+      return `you already sent this thread a request or blocker in the last 5 minutes (one per 5 minutes per thread; prefix URGENT: or CORRECTION: to bypass). `
         + `Put it in your next message to them after ${opens}Z, batched with everything else for that owner. ${instead}`;
     }
   }
-  const entry = JSON.stringify({ t: now, from: sender, to: target, kind: recorded });
+  const entry = JSON.stringify({ t: now, from: sender, to: target, kind });
   try {
     if (stale) {
       const temporary = `${path}.${process.pid}.tmp`;
