@@ -25,8 +25,9 @@ if (process.argv.includes('--client')) {
 // pulling it off track before its task is done. Any non-restart send without freshContext becomes mode: 'queue'
 // (which still wakes an idle thread immediately). A fresh-context send never steers and keeps its mode.
 // Every send must also carry a `[from <name>] request|answer|blocked:` header, pure acks/agreements are refused, and
-// each sender->target pair gets one request or blocker per 30 minutes and one answer per message received. The budget
-// lives in one JSONL shared by every seat on the machine and fails open when it can't be read or written.
+// each sender->target pair gets one request or blocker per 5 minutes (URGENT:/CORRECTION: bypasses) and one answer
+// per message received. The budget lives in one JSONL shared by every seat on the machine and fails open when it can't
+// be read or written.
 if (toolName === 'mcp__t3-code__t3_thread_send') {
   const input = payload.tool_input;
   if (input && typeof input === 'object') {

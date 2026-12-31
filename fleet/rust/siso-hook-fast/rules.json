@@ -8,7 +8,7 @@
   "a05204e407c1318ecd406250f6f69f12f72ed8d6ac009f04f403233fc4bd1504": "hooks/lib/safety.mjs",
   "55898901541751221662d9035c20fcc3becb87e2d01f0c3fff060f28c3574cf5": "hooks/lib/shell-normalize.mjs",
   "87bc7773448bb736fb0f3b7c961ed55bac9224e28b4de3c0e797ba6234d66bb7": "hooks/lib/verification.mjs",
-  "93c7667e32efd4b53581b94a0d49a6bf4ab8bacca6b0158543ac812c7d2d2bbe": "hooks/safety-guard.mjs"
+  "01f01976446af3a9c3a05551f085327689a8f35e07700c326ac715c9f5252f52": "hooks/safety-guard.mjs"
  },
  "merge-guard": {
   "bddd6c1df3067587547e28114298e7f4df29703195859ecb552b1bda4ad5fc1d": "hooks/lib/houses.mjs",
