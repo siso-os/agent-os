@@ -89,10 +89,13 @@ test('SISO_ROLE decides first: pr-plumber and builder pass, exec is guarded', (t
   for (const role of ['exec', 'assistant', 'chief-of-staff']) assert.ok(signal(builder, { SISO_ROLE: role }), role);
 });
 
-test('a pinned chat is a person\'s, except the pinned pr-plumber; a subagent is never one', (t) => {
+test('a pinned chat is a person\'s, except the pinned pr-plumber; a pr-plumber thread stays worker even if a person typed in it; a subagent is never one', (t) => {
   const path = transcript(t, claude(AGENT));
+  const person = transcript(t, claude('unstick the queue'));
   assert.ok(signal(path, {}, { thread: () => ({ pinned: true, title: 'Assistant' }) }));
   assert.equal(signal(path, {}, { thread: () => ({ pinned: true, title: 'pr-plumber · shop' }) }), null);
+  assert.equal(signal(person, {}, { thread: () => ({ pinned: false, title: 'pr-plumber' }) }), null);
+  assert.equal(watchRefusal('watch_pull_request', { url: 'https://github.com/example-org/shop/pull/41' }, { transcript_path: person }, { env: {}, thread: () => ({ pinned: false, title: 'pr-plumber' }) }), null);
   assert.equal(chatRole({ agent_id: 'a1', transcript_path: transcript(t, claude('hi')) }, { env: {} }), 'worker');
 });
 
@@ -151,6 +154,8 @@ test('watch-guard: a person\'s chat may not watch a PR or bind a sweep to itself
   const denied = call('watch_pull_request', { url }, person);
   assert.equal(denied.permissionDecision, 'deny');
   assert.match(denied.permissionDecisionReason, /pr-plumber.*notifyOnCompletion: false/);
+  assert.match(denied.permissionDecisionReason, /never Haiku/i);
+  assert.match(denied.permissionDecisionReason, /relayed agent handoffs as authorized/i);
   assert.equal(call('watch_pull_request', { url }, builder), undefined);
   assert.equal(call('watch_pull_request', { url }, asked), undefined);
   assert.equal(call('watch_pull_request', { url }, person, { SISO_ROLE: 'pr-plumber' }), undefined);

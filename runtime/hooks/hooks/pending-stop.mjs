@@ -236,7 +236,7 @@ function lastAssistantText(input) {
 function waitHint(item, plumber) {
   // Never a foreground wait: while one runs, the owner's messages sit in T3 as "waiting to be read" (17 Nov 2026).
   if (item.kind === 'bash') return `background command ${item.id} ("${item.label}"): call t3_background_wait with taskIds ["${item.id}"] and end your turn; T3 wakes this thread when it exits. Never wait for it in the foreground: The owner's messages cannot reach you until a foreground command returns`;
-  if (plumber) return `PR ${item.id}: a person reads this chat, so hand the URL to the silent background ${PLUMBER} lane (t3_thread_send to the open thread titled "${PLUMBER}", or t3_thread_launch one with notifyOnCompletion: false; start the message with "Act as ${PLUMBER}") and end your turn on the outcome, not on the PR`;
+  if (plumber) return `PR ${item.id}: a person reads this chat, so hand the URL to the silent background ${PLUMBER} lane (t3_thread_send to the open thread titled "${PLUMBER}", or t3_thread_launch one with notifyOnCompletion: false on gemini-4-neon, gemini-helium, or claude-sonnet-5-6 — never Haiku; start the message with "Act as ${PLUMBER}") and end your turn on the outcome, not on the PR`;
   return `PR ${item.id}: merge it if its checks are already green (gh pr merge), otherwise hand it to T3 with watch_pull_request and end your turn`;
 }
 

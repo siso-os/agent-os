@@ -43,10 +43,10 @@ function loadRules() {
   ].map((r) => r.source).join('|'), 'i');
   const HIS = new RegExp([
     /[$£€]\s?(?!0+(?:\.0+)?(?![\d.]))\d/, /\b(?:pay|paid|buy|bought|purchase|billing|subscription|spend|money|a month)\b/,
-    /\b(?:passwords?|passcode|log ?in|sign(?:ed)?[ -]?in|2fa|otp|passkey|pairing|face id|id check|sudo|rotate|revoke|credentials?|developer account)\b/,
+    /\b(?:passwords?|passcode|log ?in|sign(?:ed)?[ -]?in|2fa|otp|passkey|pairing|face id|id check|sudo|rotate\s+(?:[\w-]+\s+){0,2}(?:keys?|secrets?|tokens?|credentials?|passwords?|certs?|certificates?)|revoke|credentials?|developer account)\b/,
     /\b(?:whatsapp|telegram|linkedin|instagram|gmail|e?mails?|dms?|tweet|publish|bio|as you)\b/, /\b(?:send|text|message|tell) (?:it |this |that |these )?(?:to )?(?:her|him|them)\b/, /\b(?:say|reply|me to) [\"“*`]*send\b/, /\bpublic\b/,
     /\b(?:delet(?:e|es|ing|ed)|wipe|erase|destroy|for good|permanently)\b/, /\bgo(?:es)? live\b/, /\b(?:un)?freeze|frozen|thaw\b/,
-    /\b(?:your (?:phone|iphone|camera|mic|hands|face|test)|phone test|plug|cable|power button|in person|on camera)\b/,
+    /\b(?:your (?:phone|iphone|camera|mic|hands|face)|phone test|plug|cable|power button|in person|on camera)\b/,
     ...(mine.people?.length ? [new RegExp(`\\b(?:send|text|message|tell) (?:it |this |that |these )?(?:to )?(?:${either(mine.people)})\\b`)] : []),
     ...(mine.subjects?.length ? [new RegExp(`\\b(?:${either(mine.subjects)})\\b`)] : [])
   ].map((r) => r.source).join('|'), 'i');
@@ -57,17 +57,26 @@ const LIVE = /⛔|\bLIVE\b/;
 
 // Non-wall phrases that contain wall words (zero spend, DEV UI component names, frozen-LIVE disclaimers) must not exempt a DEV ask.
 const NON_WALLS = [
-  /\b(?:zero|no)\s+(?:extra\s+)?(?:gcp\s+|cloud\s+|extra\s+)?(?:spend|cost|money|budget|charge|billing|fee)\b/gi,
+  /\b(?:zero|no)\s+(?:extra\s+)?(?:gcp\s+|cloud\s+|extra\s+)?(?:spend|cost|money|budget|charge|billing|fee|subscription)\b/gi,
+  /\b(?:free(?:\s+tier|\s+plan|\s+runners?)?|without\s+(?:extra\s+)?(?:spend|spending|cost|paying|billing|charges?))\b/gi,
   /[$£€]\s*0+(?:\.0+)?(?![\d.])(?:\s*(?:extra\s+)?(?:gcp\s+|cloud\s+)?(?:spend|cost|extra|\/mo|a month))?/gi,
   /\bmoney\s*(?:&|and)\s*payroll\b/gi,
-  /\b(?:log ?in|sign[ -]?in|auth)\s+(?:screen|page|flow|form|bug|test|tests|ui|button|component|route|modal|view|handler|spec)\b/gi,
+  /\b(?:billing|subscription|payment|payroll)\s+(?:screen|page|flow|form|bug|fix|test|tests|ui|button|component|route|modal|view|handler|spec|schema|refactor|endpoint|webhook|pr|branch|dev)\b/gi,
+  /\b(?:log ?in|sign[ -]?in|auth|passwords?|credentials?|2fa|otp|passkey)\s+(?:screen|page|flow|form|field|input|bug|fix|test|tests|ui|button|component|route|modal|view|handler|spec|mock|fixture|helper|guard|check|hook|lint|scanner|redaction|validator|parser|middleware|endpoint|controller|schema|migration|refactor|pr)\b/gi,
+  /\b(?:whatsapp|telegram|e?mail|gmail|dm|sms)\s+(?:template|validator|parser|handler|webhook|bot|client|service|module|adapter|bridge|skill|hook|route|endpoint|screen|page|ui|component|form|field|input|bug|fix|test|tests|spec|mock|fixture|log|logs|schema|type|migration|worker|queue|job)\b/gi,
   /\b(?:(?:send|deliver|post|share)\s+)?(?:the\s+|a\s+|his\s+|her\s+|their\s+|this\s+)?(?:one-?time\s+|fresh\s+|new\s+|updated\s+|labelled\s+|labeled\s+)?(?:owner\s+|staff\s+|seller\s+|client\s+)?(?:one-?time|onboarding|sign[ -]?in|log ?in|magic|invite|setup)\s+link\b/gi,
   /\b(?:(?:send|deliver|post|share)\s+)?(?:the\s+|a\s+|this\s+)?(?:labelled|labeled|comms\s+os|siso-wa)\s+(?:post|notice|link|message|update|delivery)\b/gi,
+  /\bpublish(?:ing|ed)?\s+(?:the\s+|a\s+|this\s+|these\s+)?(?:draft\s+|dev\s+|local\s+|preview\s+|staging\s+|internal\s+|test\s+|ci\s+)?(?:pr|prs|pull\s+requests?|branch|branches|commit|commits|artifact|artifacts|build|builds|preview|worker|workers|docs?|documentation|report|benchmark|site|page)\b/gi,
   /\bgo(?:ing)?\s+live\s+(?:button|screen|flow|card|badge|test|tests|bug|check|ui|modal|bar|cta|step|wizard)\b/gi,
-  /\bpublic\s+(?:ci|runners?|github|code|infra|workflow|workflows|agency-os|siso-os|template|script|docs?|documentation|api|repo|repository|package|endpoint|url|route|dir|directory|folder|assets?|files?|schema|type|interface|method|function)\b/gi,
-  /\bdelet(?:e|ing)\s+(?:dead\s+code|unused|stale|temp|tmp|cache|branch|worktree|duplicate|test\s+file|old\s+test)\b/gi,
+  /\bpublic\s+(?:ci|runners?|github|oss|open[- ]source|code|infra|infrastructure|workflow|workflows|agency-os|agent-os|siso-os|bedrock|kit|hooks?|skills?|template|script|docs?|documentation|readme|changelog|api|repo|repository|package|crate|module|lib|library|sdk|cli|bin|binary|tool|tools|endpoint|url|route|dir|directory|folder|assets?|files?|schema|type|interface|method|function|tests?|checks?|actions?|builds?|releases?|site|pages?|preview|demo|registry|mirror|fork|pr|prs|pull\s+requests?|issues?|branch|branches|commit|commits|patch|diff|status|metrics|benchmarks?|evals?|workers?)\b/gi,
+  /\b(?:delet(?:e|es|ing|ed)|wipe|wiping|erase|erasing|destroy(?:ing)?)\s+(?:the\s+|a\s+|this\s+|that\s+|these\s+|those\s+|all\s+|my\s+|our\s+)?(?:(?:dead|unused|stale|temp|tmp|temporary|old|local|merged|orphan(?:ed)?|broken|redundant|obsolete|empty|leftover|generated|duplicate|test|dev|staging|ci|sandbox|build)\s+){1,3}(?:code|files?|branches?|branch|worktrees?|worktree|caches?|cache|tests?|fixtures?|scripts?|hooks?|artifacts?|logs?|containers?|pods?|workers?|sandboxes?|dirs?|directories|folders?|rows?|entries|locks?|leases?|sessions?|threads?)\b/gi,
+  /\b(?:delet(?:e|es|ing|ed)|wipe|wiping)\s+(?:the\s+|a\s+|this\s+|these\s+|all\s+|old\s+)?(?:dead\s+code|unused|stale|temp|tmp|cache|caches|branch|branches|worktree|worktrees|duplicate|duplicates|test\s+file|old\s+test|build\s+artifacts?)\b/gi,
+  /\bfrozen\s+(?:eval(?:s|\s+jobs?)?|jobs?|lockfile|snapshots?|fixtures?|tests?|grading|benchmarks?|baseline|schema|pack|version|spec)\b/gi,
+  /\b(?:object\.freeze|pip\s+freeze|freeze\s+(?:grading|tests?|evals?|requirements?|dependencies|lockfile))\b/gi,
   /\blive\s+(?:is|stays|remains)\s+(?:frozen|untouched|locked)\b/gi,
-  /\b(?:keep(?:ing)?|leav(?:e|ing)|without\s+touching)\s+(?:[\w-]+\s+)?live\s+(?:frozen|untouched|alone)\b/gi
+  /\b(?:keep(?:ing)?|leav(?:e|ing)|without\s+touching)\s+(?:[\w-]+\s+)?live\s+(?:frozen|untouched|alone)\b/gi,
+  /\b(?:not|non[- ]?|never|no|excluding|except|outside)\s+(?:touching\s+|affecting\s+)?(?:[\w-]+\s+)?live\b/gi,
+  /\bdev\s*\(\s*not\s+live\s*\)/gi
 ];
 const stripNonWalls = (text) => NON_WALLS.reduce((acc, re) => acc.replace(re, ' '), text);
 

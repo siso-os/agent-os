@@ -167,6 +167,7 @@ test('pull requests stay out of a person\'s chat: the lane is silent, and the re
   const t = (name: string) => must(skills.find((s) => s.name === name)).text
   for (const w of ['notifyOnCompletion: false', 'Never call `watch_pull_request`', 'bindToCurrentThread: false', 'Act as pr-plumber']) assert.ok(t('pr-plumber').includes(w), w)
   for (const name of ['output', 'explain']) assert.match(t(name), /`pr-plumber`/, name)
+  assert.match(t('output'), /never Haiku/i)
   for (const field of ['Missed:', 'Idea:', 'Next:']) assert.ok(t('output').includes(field), field)
 })
 test('code-search routes to rg, fd, ast-grep and git', () => {
