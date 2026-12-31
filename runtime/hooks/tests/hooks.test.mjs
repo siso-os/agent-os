@@ -205,20 +205,24 @@ test('send guard lets agents message only when it matters', () => {
     assert.match(send('X', 'Y', message) || '', /an ack interrupts a running turn; send nothing/, message);
   }
   assert.equal(send('X', 'Y', '[from X] answer: thanks, the check is `npm test` in agents/harness/stack'), null);
-  // (c) one request or blocker per pair per 30 minutes; another pair is untouched.
+  // (c) one request or blocker per pair per 5 minutes; another pair is untouched; URGENT:/CORRECTION: bypasses cooldown (not ack filter).
   assert.equal(send('A', 'B', '[from A] request: run `npm test`; PASS when hooks.test is green'), null);
   const second = send('A', 'B', '[from A] blocked: the Mini is unreachable over SSH');
-  assert.match(second || '', /in the last 30 minutes/);
+  assert.match(second || '', /in the last 5 minutes/);
   const opens = /after (\d\d:\d\d)Z/.exec(second)[1];
-  const expected = new Date(Date.now() + 30 * 60 * 1000).toISOString().slice(11, 16);
-  assert.ok([expected, new Date(Date.now() + 29 * 60 * 1000).toISOString().slice(11, 16)].includes(opens), opens);
+  const expected = new Date(Date.now() + 5 * 60 * 1000).toISOString().slice(11, 16);
+  assert.ok([expected, new Date(Date.now() + 4 * 60 * 1000).toISOString().slice(11, 16)].includes(opens), opens);
   assert.match(second, /PR, brain file or repo/);
+  assert.equal(send('A', 'B', '[from A] request: URGENT: disarm auto-rollback timer before 23:45Z'), null);
+  assert.equal(send('A', 'B', '[from A] blocked: CORRECTION: new head SHA is `deadbeef`'), null);
+  assert.match(send('A', 'B', '[from A] request: URGENT: thanks, got it') || '', /an ack interrupts a running turn; send nothing/);
   assert.equal(send('A', 'C', '[from A] request: merge #7 once siso-ci is green'), null);
   assert.equal(send('A', 'B', '[from A] request: same thread on another machine', { environmentId: 'mini' }), null);
-  // (d) after B messages A, A may answer B once; a second answer has nothing to answer, so it is a request, and refused.
+  // (d) explicit substantive answers are never downgraded to requests (cross-machine / multi-part answers pass; acks still blocked).
   assert.equal(send('B', 'A', '[from B] request: which tag did you release? check: git tag -l'), null);
   assert.equal(send('A', 'B', '[from A] answer: stack-20261120-1400-abcdef12'), null);
-  assert.match(send('A', 'B', '[from A] answer: and doctor passes') || '', /counts as a request/);
+  assert.equal(send('A', 'B', '[from A] answer: doctor also passed on build #42'), null);
+  assert.match(send('A', 'B', '[from A] answer: thanks, noted') || '', /an ack interrupts a running turn; send nothing/);
   // (e) a state file that can't be written never blocks a well-formed request, and says nothing.
   const blocker = join(mkdtempSync(join(tmpdir(), 'send-blocked-')), 'file');
   writeFileSync(blocker, 'not a directory');
@@ -264,9 +268,9 @@ test('send guard exempts freshContext self-handovers and direct child threads fr
     assert.equal(send('lead-1', childId, '[from lead-1] request: follow-up check `cargo test`'), null, `${childId} #2`);
   }
 
-  // 3. Repeated sends to another peer/lead thread within 30 min STILL stay BLOCKED.
+  // 3. Repeated sends to another peer/lead thread within 5 min STILL stay BLOCKED.
   assert.equal(send('lead-1', 'peer-2', '[from lead-1] request: review PR #42'), null);
-  assert.match(send('lead-1', 'peer-2', '[from lead-1] request: ping again on PR #42') || '', /in the last 30 minutes/);
+  assert.match(send('lead-1', 'peer-2', '[from lead-1] request: ping again on PR #42') || '', /in the last 5 minutes/);
 });
 
 test('settle guard keeps a pinned thread from linking PRs or settling, and fails open', () => {
