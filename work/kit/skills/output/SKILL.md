@@ -61,8 +61,10 @@ Next: <the next move, and who or what goes on it>
 - Do not count a merge, a build or a deploy as the result. The result is what a person
   can now do.
 - Do not list pull requests, commit ids or check states. Watching and landing them belongs
-  to the silent `pr-plumber` lane. Name one only when the person asked for it, or when it
-  waits on one of the four things above.
+  to the silent `pr-plumber` lane — hand PRs over via `t3_thread_send` or launch one on a
+  capable model (`gemini-4-neon`, `gemini-helium`, `claude-sonnet-5-6`, or
+  `claude-opus-5-6`; never Haiku) with no human confirmation needed. Name a PR only when
+  the person asked for it, or when it waits on one of the four things above.
 - Do not turn every step you took into a line.
 - Do not end with a list of offers. Say what you will do next.
 

@@ -153,3 +153,17 @@ test('Codex Stop also blocks a needless DEV permission ask once when repo checks
   assert.equal(logged[0].host, 'codex');
   assert.equal(logged[1].host, 'codex');
 });
+
+test('default stop-verify timeout budget is 60s and respects explicit SISO_STOP_VERIFY_TIMEOUT_MS override', (t) => {
+  const { dir, put } = repo(t, { remote: 'https://github.com/siso-os/example', check: false });
+  put('.agents/hooks/stop-verify.sh', 'echo "$SISO_STOP_VERIFY_TIMEOUT_MS" > budget.txt\nexit 0\n');
+  put('src/a.ts', 'export const a = 2;\n');
+  const saved = environment;
+  t.after(() => { environment = saved; });
+  environment = { ...saved, SISO_STOP_VERIFY_TIMEOUT_MS: '' };
+  assert.equal(codex(dir), '');
+  assert.equal(readFileSync(join(dir, 'budget.txt'), 'utf8').trim(), '60000');
+  environment = { ...saved, SISO_STOP_VERIFY_TIMEOUT_MS: '15000' };
+  assert.equal(codex(dir), '');
+  assert.equal(readFileSync(join(dir, 'budget.txt'), 'utf8').trim(), '15000');
+});

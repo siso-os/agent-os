@@ -205,19 +205,23 @@ test('send guard lets agents message only when it matters', () => {
     assert.match(send('X', 'Y', message) || '', /an ack interrupts a running turn; send nothing/, message);
   }
   assert.equal(send('X', 'Y', '[from X] answer: thanks, the check is `npm test` in agents/harness/stack'), null);
-  // (c) one request or blocker per pair per 5 minutes; another pair is untouched; URGENT:/CORRECTION: bypasses cooldown (not ack filter).
+  // (c) one request or blocker per pair per 1 minute; another pair is untouched; URGENT:/CORRECTION: bypasses cooldown (not ack filter).
   assert.equal(send('A', 'B', '[from A] request: run `npm test`; PASS when hooks.test is green'), null);
   const second = send('A', 'B', '[from A] blocked: the Mini is unreachable over SSH');
-  assert.match(second || '', /in the last 5 minutes/);
+  assert.match(second || '', /in the last 1 minute/);
   const opens = /after (\d\d:\d\d)Z/.exec(second)[1];
-  const expected = new Date(Date.now() + 5 * 60 * 1000).toISOString().slice(11, 16);
-  assert.ok([expected, new Date(Date.now() + 4 * 60 * 1000).toISOString().slice(11, 16)].includes(opens), opens);
+  const expected = new Date(Date.now() + 60 * 1000).toISOString().slice(11, 16);
+  assert.ok([expected, new Date(Date.now()).toISOString().slice(11, 16)].includes(opens), opens);
   assert.match(second, /PR, brain file or repo/);
   assert.equal(send('A', 'B', '[from A] request: URGENT: disarm auto-rollback timer before 23:45Z'), null);
   assert.equal(send('A', 'B', '[from A] blocked: CORRECTION: new head SHA is `deadbeef`'), null);
   assert.match(send('A', 'B', '[from A] request: URGENT: thanks, got it') || '', /an ack interrupts a running turn; send nothing/);
   assert.equal(send('A', 'C', '[from A] request: merge #7 once siso-ci is green'), null);
   assert.equal(send('A', 'B', '[from A] request: same thread on another machine', { environmentId: 'mini' }), null);
+  // Requests older than 1 minute (e.g. 61s ago) expire and no longer block.
+  const expiredState = join(mkdtempSync(join(tmpdir(), 'send-expired-')), 'sends.jsonl');
+  writeFileSync(expiredState, `${JSON.stringify({ t: Date.now() - 61 * 1000, from: 'A', to: '/B', kind: 'request' })}\n`);
+  assert.equal(send('A', 'B', '[from A] request: follow-up after 1 minute', { state: expiredState }), null);
   // (d) explicit substantive answers are never downgraded to requests (cross-machine / multi-part answers pass; acks still blocked).
   assert.equal(send('B', 'A', '[from B] request: which tag did you release? check: git tag -l'), null);
   assert.equal(send('A', 'B', '[from A] answer: stack-20261120-1400-abcdef12'), null);
@@ -243,7 +247,7 @@ test('send guard lets agents message only when it matters', () => {
   assert.deepEqual(kept.map((entry) => [entry.from, entry.to, entry.kind]), [['P', '/Q', 'request']]);
 });
 
-test('send guard exempts freshContext self-handovers and direct child threads from 30-min cooldown while still blocking peer spam', () => {
+test('send guard exempts freshContext self-handovers and direct child threads from 1-min cooldown while still blocking peer spam', () => {
   const state = join(mkdtempSync(join(tmpdir(), 'send-exempt-')), 'sends.jsonl');
   const fakeDir = mkdtempSync(join(tmpdir(), 'fake-t3-child-'));
   const fakeCli = join(fakeDir, 't3');
@@ -268,9 +272,9 @@ test('send guard exempts freshContext self-handovers and direct child threads fr
     assert.equal(send('lead-1', childId, '[from lead-1] request: follow-up check `cargo test`'), null, `${childId} #2`);
   }
 
-  // 3. Repeated sends to another peer/lead thread within 5 min STILL stay BLOCKED.
+  // 3. Repeated sends to another peer/lead thread within 1 min STILL stay BLOCKED.
   assert.equal(send('lead-1', 'peer-2', '[from lead-1] request: review PR #42'), null);
-  assert.match(send('lead-1', 'peer-2', '[from lead-1] request: ping again on PR #42') || '', /in the last 5 minutes/);
+  assert.match(send('lead-1', 'peer-2', '[from lead-1] request: ping again on PR #42') || '', /in the last 1 minute/);
 });
 
 test('settle guard keeps a pinned thread from linking PRs or settling, and fails open', () => {

@@ -17,7 +17,7 @@ const CODE = /\.(?:[cm]?[jt]sx?|py|json)$/i;
 // kit-hooks.json. A clone's remote is set by whoever cloned it.
 const REMOTE = /^(?:git@github\.com:|ssh:\/\/git@github\.com\/|https:\/\/(?:[^@/]+@)?github\.com\/)([\w.-]+)\//i;
 const ours = (remote) => ['siso-os', ...(overlay('kit-hooks').orgs ?? [])].includes(REMOTE.exec(remote)?.[1].toLowerCase());
-const budget = Number(process.env.SISO_STOP_VERIFY_TIMEOUT_MS) || 240_000;
+const budget = Number(process.env.SISO_STOP_VERIFY_TIMEOUT_MS) || 60_000;
 
 const git = (cwd, ...args) => {
   const r = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', timeout: 10_000, maxBuffer: 16 * 1024 * 1024 });
@@ -44,7 +44,7 @@ function problem(payload) {
   if (!existsSync(script) || !ours(remote)) return '';
   const changed = git(root, 'status', '--porcelain', '-z', '--untracked-files=all').split('\0');
   if (!changed.some((path) => CODE.test(path))) return '';
-  // If this session already verified after its latest code edit, skip re-running stop-verify.sh (up to 240s).
+  // If this session already verified after its latest code edit, skip re-running stop-verify.sh (up to 60s).
   try {
     const sp = verificationStatePath(payload);
     if (existsSync(sp)) {

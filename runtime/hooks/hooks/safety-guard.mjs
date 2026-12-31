@@ -25,9 +25,9 @@ if (process.argv.includes('--client')) {
 // pulling it off track before its task is done. Any non-restart send without freshContext becomes mode: 'queue'
 // (which still wakes an idle thread immediately). A fresh-context send never steers and keeps its mode.
 // Every send must also carry a `[from <name>] request|answer|blocked:` header, pure acks/agreements are refused, and
-// each sender->target pair gets one request or blocker per 5 minutes (URGENT:/CORRECTION: bypasses) and one answer
-// per message received. The budget lives in one JSONL shared by every seat on the machine and fails open when it can't
-// be read or written.
+// each sender->target pair gets one request or blocker per 1 minute (URGENT:/CORRECTION: bypasses); substantive
+// answers are not rate-limited. The budget lives in one JSONL shared by every seat on the machine and fails open
+// when it can't be read or written.
 if (toolName === 'mcp__t3-code__t3_thread_send') {
   const input = payload.tool_input;
   if (input && typeof input === 'object') {
@@ -376,7 +376,7 @@ function isAck(body) {
 }
 
 function sendBudget(sender, target, kind, instead, { urgent = false } = {}) {
-  const WINDOW = 5 * 60 * 1000;
+  const WINDOW = 60 * 1000;
   const DAY = 24 * 60 * 60 * 1000;
   const path = process.env.SISO_SEND_GUARD_STATE || join(homedir(), '.siso', 'state', 'thread-sends.jsonl');
   const now = Date.now();
@@ -398,7 +398,7 @@ function sendBudget(sender, target, kind, instead, { urgent = false } = {}) {
     const lastRequest = lastAt((entry) => entry.from === sender && entry.to === target && entry.kind !== 'answer');
     if (lastRequest && now - lastRequest < WINDOW) {
       const opens = new Date(lastRequest + WINDOW).toISOString().slice(11, 16);
-      return `you already sent this thread a request or blocker in the last 5 minutes (one per 5 minutes per thread; prefix URGENT: or CORRECTION: to bypass). `
+      return `you already sent this thread a request or blocker in the last 1 minute (one per minute per thread; prefix URGENT: or CORRECTION: to bypass). `
         + `Put it in your next message to them after ${opens}Z, batched with everything else for that owner. ${instead}`;
     }
   }

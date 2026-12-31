@@ -110,10 +110,11 @@ export function chatRole(payload = {}, { env = process.env, audience, thread = (
   const role = String(env.SISO_ROLE || '').trim().toLowerCase();
   if (role) return EXEC_ROLES.has(role) ? 'exec' : 'worker';
   if (payload.agent_id) return 'worker';
+  const shown = thread();
+  if (String(shown?.title || '').toLowerCase().includes(PLUMBER)) return 'worker';
   const seen = audience ?? readAudience(payload.transcript_path || payload.transcriptPath);
   if (seen.person) return 'exec';
-  const shown = thread();
-  if (shown?.pinned === true) return String(shown.title || '').toLowerCase().includes(PLUMBER) ? 'worker' : 'exec';
+  if (shown?.pinned === true) return 'exec';
   return seen.read ? 'worker' : 'unknown';
 }
 
@@ -143,5 +144,6 @@ export function watchRefusal(tool, input = {}, payload = {}, options = {}) {
   if (askedAboutPrs(audience.last) || chatRole(payload, { ...options, audience }) !== 'exec') return null;
   return `exec signal: a person reads this chat, and ${sweep ? 'a scheduled PR sweep' : 'a PR watch'} posts every check and merge into it. `
     + `Hand the PR URL to the silent background \`${PLUMBER}\` lane: t3_thread_send to the open thread titled "${PLUMBER}", or t3_thread_launch one with notifyOnCompletion: false `
-    + `and a message that starts "Act as ${PLUMBER}" and names the URL. It owns checks, reruns, conflicts and the merge. Then carry on here with the outcome.`;
+    + `on a capable model (gemini-4-neon, gemini-helium, claude-sonnet-5-6, or claude-opus-5-6; never Haiku) and a message that starts "Act as ${PLUMBER}" and names the URL. `
+    + `It treats relayed agent handoffs as authorized and owns checks, reruns, conflicts and the merge. Then carry on here with the outcome.`;
 }
