@@ -131,6 +131,7 @@ Run `task-os gather` every 15 minutes, with cron, launchd or systemd. A round th
 | Tool | What it does |
 |---|---|
 | `work`, `ready_work`, `read_work`, `goals_status` | Look: everything open, what can start now, one piece, the goals |
+| `save_prompt`, `read_prompts` | Save and read full verbatim owner prompts, super-prompts, and chat transcript pointers attached to a work item or goal (local house DB only; never leaves via `client_status` or `app` sync) |
 | `next_work`, `take_work` | Claim the best ready piece, or one by its number. Only one agent gets it |
 | `heartbeat_work`, `release_work` | Keep a claim, or give it back. A claim lasts 45 minutes; a running T3 Code chat that gave its id as `run` keeps it by itself |
 | `finish_work` | Close it with proof: a link, a merged pull request, a commit or a file. What can't be checked goes to "To check" |

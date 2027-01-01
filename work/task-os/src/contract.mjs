@@ -3,6 +3,7 @@
 import { createHash } from 'node:crypto'
 import { buildRepoMap, canonicalRepo, pathsOverlap } from './paths.mjs'
 import { near } from './join.mjs'
+import { listPrompts, promptPacketHint } from './prompts.mjs'
 
 export const WALLS = ['agent', 'human_money', 'human_physical', 'human_publish', 'human_decision', 'unsure']
 export const GRADES = ['checkable', 'scoped', 'bare']
@@ -251,6 +252,9 @@ export function buildPacket(store, house, item, { claim = null, now = Date.now()
     lines.push(`Claim: token ${claim.token}${claim.attempt ? ` · attempt #${claim.attempt}` : ''} · until ${new Date(claim.until).toISOString()}`)
   }
   if (item.quote) lines.push(`Owner asked (${(item.asked ?? '').slice(0, 10) || 'unknown'}): "${String(item.quote).slice(0, 320)}"`)
+  const prompts = listPrompts(store, { work: item.id, includeGoal: true })
+  const pHint = promptPacketHint(prompts, item.id)
+  if (pHint) lines.push(pHint)
   if (contract.accept && contract.accept !== item.title) lines.push(`Done when: ${contract.accept.slice(0, 260)}`)
   lines.push(`Contract: wall=${contract.wall} · grade=${contract.grade} · hash=${contract.hash}${contract.repo ? ` · repo=${contract.repo}` : ''}${contract.paths?.length ? ` · paths=${contract.paths.slice(0, 4).join(',')}` : ''}`)
   if (contract.checks?.length) lines.push(`Checks: ${contract.checks.join(', ')}`)

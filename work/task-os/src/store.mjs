@@ -3,12 +3,13 @@
 // universal goal assignments, weekly velocity rollups, and transactional Business OS sync outbox + rate budget.
 // V4 adds guarded concurrent schema migration, execution contracts (`contract`), cross-vendor attempt memory (`attempt`),
 // truthful RPC/tool adoption telemetry (`mcp_call`), idempotent op receipts (`op_receipt`), and monotonic per-work claim tokens.
+// V5 adds local-only verbatim owner prompts, super-prompts, and chat transcript pointers (`prompt`).
 import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
-const SCHEMA_VERSION = 4
+const SCHEMA_VERSION = 5
 const BUSY_MS = 15_000, MOST_LATE_CALLS = 1000
 
 const SCHEMA = `
@@ -81,7 +82,23 @@ create table if not exists mcp_call (
 create index if not exists mcp_call_at on mcp_call(at);
 create index if not exists mcp_call_kind on mcp_call(kind, at);
 create table if not exists op_receipt (
-  id text primary key, verb text not null, at text not null, result text not null);`
+  id text primary key, verb text not null, at text not null, result text not null);
+create table if not exists prompt (
+  id integer primary key autoincrement,
+  work text references work(id),
+  goal text,
+  kind text not null default 'prompt',
+  who text not null default 'owner',
+  title text,
+  thread_id text,
+  transcript_path text,
+  body text not null,
+  hash text not null,
+  asked_at text,
+  at text not null);
+create index if not exists prompt_work on prompt(work);
+create index if not exists prompt_goal on prompt(goal);
+create unique index if not exists prompt_scope_hash on prompt(coalesce(work, ''), coalesce(goal, ''), hash);`
 
 const MIGRATE_COLUMNS = {
   work: [

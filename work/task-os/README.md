@@ -141,6 +141,7 @@ with a chat that died.
   off, `j` and `k` next and before, `u` undo. On a phone, they are buttons.
 - **⌘K** (`Ctrl K`) finds any work, goes anywhere and does anything the buttons do.
 - Each piece shows what it waits for, what it frees and why it stands where it does. The page follows changes within a few seconds.
+- **Prompts & Transcripts** keeps full verbatim prompts, goal super-prompts, and chat transcript pointers on any task or goal (`task-os prompt add|list`, MCP `save_prompt`/`read_prompts`, and the local page drawer) — strictly local to the house database and never sent to external apps or client status projections.
 
 ## An app that makes its own screens
 

@@ -11,6 +11,7 @@ import { board } from './gather.mjs'
 import { road } from './guess.mjs'
 import { near } from './join.mjs'
 import { openStore } from './store.mjs'
+import { addPrompt, listPrompts, promptCounts } from './prompts.mjs'
 import { verbs } from './say.mjs'
 import { isReady, readyQueue } from './score.mjs'
 import { linkFor } from './app.mjs'
@@ -47,10 +48,11 @@ export function picture(open, { now = Date.now() } = {}) {
       const match = near(item.title, openOnly.filter((other) => other.id !== item.id), 1, 0.35)[0]
       if (match) dupes[item.id] = { id: match.id, title: match.title, state: match.state }
     }
+    const pCounts = promptCounts(store)
     return {
       id: house.id, name: house.name, app: Boolean(house.app?.link),
-      goals: road(store, house, all),
-      work: visible.map((one) => ({ ...one, ready: isReady(one), likelyDuplicate: dupes[one.id] ?? null })),
+      goals: road(store, house, all).map((goal) => ({ ...goal, promptCount: pCounts.byGoal.get(String(goal.n)) ?? 0 })),
+      work: visible.map((one) => ({ ...one, ready: isReady(one), likelyDuplicate: dupes[one.id] ?? null, promptCount: (pCounts.byWork.get(one.id) ?? 0) + (one.goal ? (pCounts.byGoal.get(String(one.goal)) ?? 0) : 0) })),
       readyIds,
       counts: {
         you: openOnly.filter((one) => one.state === 'you').length,
@@ -75,9 +77,34 @@ export function server(houses, { who = deviceOf, stores, run } = {}) {
       // `tailscale serve` writes this header itself and drops one the caller sent. Without it, the caller is on this machine.
       const from = req.headers['x-forwarded-for'], host = (req.headers.host ?? '').replace(/:\d+$/, '')
       if (from ? !devices.has(await who(from)) : !['127.0.0.1', 'localhost', '[::1]'].includes(host)) return say(403, 'This device is not on the list for Task OS.\n', 'text/plain')
-      const { pathname } = new URL(req.url, 'http://task-os')
+      const url = new URL(req.url, 'http://task-os'), { pathname } = url
       if (pathname === '/api/stamp' && req.method === 'GET') return say(200, { stamp: stampOf(open) })
       if (pathname === '/api/board' && req.method === 'GET') { logVisit(open, pathname, !from); return say(200, picture(open)) }
+      if (pathname === '/api/prompts' && req.method === 'GET') {
+        const houseId = url.searchParams.get('house')
+        const at = houseId ? open.find((one) => one.house.id === houseId) : open.length === 1 ? open[0] : null
+        if (!at) return say(400, { error: 'No such house' })
+        try {
+          const prompts = listPrompts(at.store, {
+            work: url.searchParams.get('work') || null,
+            goal: url.searchParams.get('goal') || null,
+            includeGoal: !['0', 'false'].includes(String(url.searchParams.get('include_goal') ?? '')),
+          })
+          return say(200, { house: at.house.id, prompts })
+        } catch (error) { return say(400, { error: error.message }) }
+      }
+      if (pathname === '/api/prompts' && req.method === 'POST') {
+        const origin = req.headers.origin && new URL(req.headers.origin).host
+        if (origin !== req.headers.host || !/^application\/json/.test(req.headers['content-type'] ?? '')) return say(403, { error: 'Only the page itself may change things.' })
+        let text = ''
+        for await (const part of req) if ((text += part).length > 2 * 1024 * 1024) return say(413, { error: 'Too long' })
+        const { house, ...given } = JSON.parse(text), at = open.find((one) => one.house.id === house)
+        if (!at) return say(400, { error: 'No such house' })
+        try {
+          const saved = addPrompt(at.store, { ...given, who: given.who ?? at.house.people?.[0] ?? 'owner', by: at.house.people?.[0] ?? 'me' })
+          return say(200, saved)
+        } catch (error) { return say(400, { error: error.message }) }
+      }
       if (['/api/do', '/api/app'].includes(pathname) && req.method === 'POST') {
         const origin = req.headers.origin && new URL(req.headers.origin).host
         if (origin !== req.headers.host || !/^application\/json/.test(req.headers['content-type'] ?? '')) return say(403, { error: 'Only the page itself may change things.' })

@@ -102,6 +102,28 @@ dialog { width: min(620px, 100% - 32px); max-width: none; margin: 14vh auto auto
 .toast { position: fixed; left: 50%; bottom: 32px; z-index: 8; padding: 12px 20px; border-radius: 99px; background: #fff; color: #0b0b0e; font-weight: 500; translate: -50% 20px; opacity: 0; pointer-events: none; transition: opacity .2s, translate .2s } .toast.on { opacity: 1; translate: -50% 0 }
 .fault { margin-top: 24px; padding: 12px 16px; border-radius: 12px; background: #ff2d551f; color: #ffb3c1; font-size: 14px }
 
+.prompts-box { margin-top: 36px }
+.prompts-drawer { margin-top: 14px; border-top: 1px solid var(--siso-line); padding-top: 10px }
+.prompts-drawer > summary, .prompt-add > summary { cursor: pointer; font-size: 14px; color: var(--siso-muted); user-select: none }
+.prompts-drawer > summary:hover, .prompt-add > summary:hover { color: var(--siso-fg) }
+.prompt-list { display: flex; flex-direction: column; gap: 12px; margin-top: 12px }
+.prompt-card { padding: 14px 16px; border: 1px solid var(--siso-line); border-radius: 12px; background: #ffffff06 }
+.prompt-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px }
+.prompt-meta .btn { margin-left: auto; min-height: 30px; padding: 0 10px; font-size: 12px }
+.prompt-kind { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; padding: 2px 8px; border-radius: 99px; background: #ffffff14 }
+.prompt-kind.kind-super_prompt { background: #5e5ce633; color: #c7c6ff }
+.prompt-kind.kind-transcript { background: #30d15826; color: #9cf0b2 }
+.prompt-tag { font-size: 12px; color: var(--siso-muted); padding: 1px 7px; border-radius: 99px; border: 1px solid var(--siso-line) }
+.prompt-title { font-weight: 600; font-size: 14px }
+.prompt-refs { margin: 0 0 8px; font-size: 12px; word-break: break-all }
+.prompt-refs code { font-family: var(--siso-mono, monospace); font-size: 12px; color: var(--siso-fg) }
+.prompt-body { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: var(--siso-mono, monospace); font-size: 13px; line-height: 1.5; max-height: 420px; overflow: auto; padding: 10px 12px; border-radius: 8px; background: #00000040 }
+.prompt-add { margin-top: 14px }
+.prompt-form { display: flex; flex-direction: column; gap: 10px; margin-top: 12px }
+.prompt-form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px }
+.prompt-form select, .prompt-form input, .prompt-form textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--siso-line); background: #00000040; color: var(--siso-fg); font: inherit; font-size: 13px }
+.prompt-form textarea { font-family: var(--siso-mono, monospace); resize: vertical }
+
 @media (min-width: 761px) and (max-width: 1080px) { .top { flex-wrap: wrap; gap: 10px 16px } }
 @media (max-width: 760px) {
   main { width: calc(100% - 32px); padding: 28px 0 120px } section { margin-top: 52px }

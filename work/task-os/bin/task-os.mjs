@@ -7,6 +7,7 @@ import { openStore } from '../src/store.mjs'
 import { board, gather } from '../src/gather.mjs'
 import { guess, road } from '../src/guess.mjs'
 import { findWork, verbs } from '../src/say.mjs'
+import { addPrompt, formatPrompts, listPrompts } from '../src/prompts.mjs'
 import { priorityRank, readyQueue } from '../src/score.mjs'
 import { ago, line, page, STATE_WORDS } from '../src/words.mjs'
 import { DISTANCE_WORDS, STATES } from '../src/state.mjs'
@@ -25,6 +26,7 @@ const HELP = `task-os: every open piece of work, read from where it already happ
   task-os later T-12 [--until]  snooze (optional YYYY-MM-DD wake date)    task-os drop T-12 --why "<words>"
   task-os triage T-12 --action  accept|done|drop|later|merge|distance     task-os priority T-12 P0
   task-os open T-12             open again                                task-os join T-3 T-12 / split T-12
+  task-os prompt add|list [T-12] save or read verbatim prompts, super-prompts & chat transcripts (--goal N --file <p>)
 
   task-os gather                read everything once (--most 60 chats)    task-os guess      guess goals & velocity
   task-os project [--send]      project verified client status (task-os.client-status.v1; dry-run by default)
@@ -45,7 +47,7 @@ const HELP = `task-os: every open piece of work, read from where it already happ
 
 Several houses on one machine: --house <name>. What is read, and from where: house.json (docs/HOUSE.md).`
 
-const STRING_OPTS = ['house', 'state', 'distance', 'who', 'run', 'token', 'proof', 'why', 'most', 'port', 'by', 'goal', 'quote', 'priority', 'due', 'until', 'action', 'into', 'rounds', 'limit', 'max', 'id', 'repo', 'ask', 'paths', 'status', 'note', 'failed', 'next', 'parts', 'sha', 'dir', 'window', 'host', 'token-dir', 'token-file', 'remote', 'coordinator', 'check-id', 'request-id']
+const STRING_OPTS = ['house', 'state', 'distance', 'who', 'run', 'token', 'proof', 'why', 'most', 'port', 'by', 'goal', 'quote', 'priority', 'due', 'until', 'action', 'into', 'rounds', 'limit', 'max', 'id', 'repo', 'ask', 'paths', 'status', 'note', 'failed', 'next', 'parts', 'sha', 'dir', 'window', 'host', 'token-dir', 'token-file', 'remote', 'coordinator', 'check-id', 'request-id', 'kind', 'title', 'thread', 'transcript', 'asked-at', 'text', 'file']
 const BOOL_OPTS = ['json', 'help', 'force', 'version', 'follow', 'send', 'digest', 'warm', 'person', 'all', 'static']
 const { values: flag, positionals: said } = parseArgs({
   allowPositionals: true,
@@ -53,7 +55,7 @@ const { values: flag, positionals: said } = parseArgs({
 })
 
 // Words that are no verb are looked for: "task-os phone test" is "task-os list phone test". With a T-12 behind it, it was a verb spelt wrong.
-const VERBS = ['list', 'ready', 'next', 'show', 'goals', 'add', 'take', 'claim', 'heartbeat', 'release', 'checkpoint', 'split-work', 'preflight', 'observe', 'fleet', 'api', 'done', 'later', 'drop', 'open', 'join', 'split', 'move', 'name', 'priority', 'due', 'goal', 'block', 'unblock', 'triage', 'gather', 'guess', 'project', 'brief', 'compass', 'dispatch', 'benchmark', 'app', 'serve', 'mcp', 'demo', 'init', 'help']
+const VERBS = ['list', 'ready', 'next', 'show', 'goals', 'add', 'prompt', 'take', 'claim', 'heartbeat', 'release', 'checkpoint', 'split-work', 'preflight', 'observe', 'fleet', 'api', 'done', 'later', 'drop', 'open', 'join', 'split', 'move', 'name', 'priority', 'due', 'goal', 'block', 'unblock', 'triage', 'gather', 'guess', 'project', 'brief', 'compass', 'dispatch', 'benchmark', 'app', 'serve', 'mcp', 'demo', 'init', 'help']
 const [verb, ...rest] = said.length && !VERBS.includes(said[0]) && !said.some((word) => /^T-\d+$/i.test(word)) ? ['list', ...said] : said
 const print = (value) => console.log(flag.json ? JSON.stringify(value, null, 2) : value), by = flag.by ?? process.env.TASK_OS_BY ?? 'command line'
 
@@ -128,7 +130,7 @@ function followCode(busy = () => false) {
 }
 
 async function one(house) {
-  const store = openStore(house.db), all = () => board(store, house), show = (id) => { const at = findWork(store, id).id; return page(all().find((had) => had.id === at), house) }
+  const store = openStore(house.db), all = () => board(store, house), show = (id) => { const at = findWork(store, id).id; return page(all().find((had) => had.id === at), house, { prompts: listPrompts(store, { work: at, includeGoal: true }) }) }
   if (!verb) {
     const now = all(); if (flag.json) return print(now)
     const last = store.one('select at from run order by at desc')
@@ -170,6 +172,37 @@ async function one(house) {
   }
   if (verb === 'show') return print(show(rest[0]))
   if (verb === 'add') return print(`${verbs.add(store, { title: rest.join(' '), distance: flag.distance, goal: flag.goal, who: flag.who, quote: flag.quote, priority: flag.priority, due: flag.due, by })} is written down.`)
+  if (verb === 'prompt') {
+    const sub = rest[0]
+    if (sub === 'add') {
+      const body = flag.text !== undefined
+        ? flag.text
+        : flag.file
+          ? fs.readFileSync(flag.file, 'utf8')
+          : !process.stdin.isTTY
+            ? fs.readFileSync(0, 'utf8')
+            : null
+      if (body === null) throw new Error('Provide --text "...", --file <path>, or pipe prompt text on stdin')
+      const saved = addPrompt(store, {
+        work: rest[1] ?? null,
+        goal: flag.goal ?? null,
+        kind: flag.kind ?? 'prompt',
+        who: flag.who ?? house.people?.[0] ?? 'owner',
+        title: flag.title ?? null,
+        thread_id: flag.thread ?? null,
+        transcript_path: flag.transcript ?? null,
+        body,
+        asked_at: flag['asked-at'] ?? null,
+        by,
+      })
+      return print(flag.json ? saved : `Saved #${saved.id} (${saved.kind})${saved.work ? ` on ${saved.work}` : ''}${saved.goal ? ` on goal ${saved.goal}` : ''}${saved.deduplicated ? ' [already saved]' : ''}.`)
+    }
+    if (sub === 'list') {
+      const items = listPrompts(store, { work: rest[1] ?? null, goal: flag.goal ?? null, includeGoal: true })
+      return print(flag.json ? items : formatPrompts(items) || 'No saved prompts.')
+    }
+    throw new Error('Usage: task-os prompt add|list [T-12] [--goal N] [--kind prompt|super_prompt|transcript] [--text "..." | --file <path>]')
+  }
   if (verb === 'join') return print(show(verbs.join(store, { id: rest[1], into: rest[0], by })))
   if (verb === 'block') return print(show(verbs.need(store, { id: rest[0], needs: rest[1], why: flag.why, by })))
   if (verb === 'unblock') return print(show(verbs.unneed(store, { id: rest[0], needs: rest[1], by })))
