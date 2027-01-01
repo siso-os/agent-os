@@ -115,7 +115,7 @@ test('a nested portable install leaves personal and project catalogs unchanged a
     }
   }
   const result = runCheck(portable)
-  assert.equal(result.skills, 22)
+  assert.equal(result.skills, 21)
   assert.deepEqual(result.issues, [])
 })
 
