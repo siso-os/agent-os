@@ -137,7 +137,7 @@
       "id": "watch-guard",
       "profile": "fleet",
       "file": "hooks/watch-guard.mjs",
-      "description": "PreToolUse across Claude, Codex and Antigravity (--agy): hard-deny passive PR watching on auto-landed repos, and any PR watch or bound PR sweep from a chat a person reads, which hands the URL to the background pr-plumber lane."
+      "description": "PreToolUse across Claude, Codex and Antigravity (--agy): hard-deny passive PR watching on auto-landed repos, and any PR watch or bound PR sweep from a chat a person reads, directing them to GitHub auto-merge or the repo's auto-lander."
     },
     {
       "id": "session-guard",

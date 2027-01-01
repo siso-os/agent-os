@@ -1,12 +1,11 @@
 // exec-signal: a chat a person reads is for what they can now do, what was missed, better ideas and what comes next. Pull
-// requests are watched and landed by a silent background lane, `pr-plumber` (work/kit/skills/pr-plumber). Two walls read
+// requests land through GitHub auto-merge or the repo's auto-lander, not a PR-watching agent. Two walls read
 // this file: ask-check (a close that is only a PR ticker goes back once) and watch-guard (that chat may not watch PRs).
 //
 // Who reads the chat: SISO_ROLE says so when it is set (exec, assistant, chief-of-staff; any other role is a worker). With
 // no role, a chat a person has typed in, or a pinned one, is theirs; a chat only agents have written to is a worker's.
 import { readJsonLinesReverse, t3Thread } from './common.mjs';
 
-export const PLUMBER = 'pr-plumber';
 const EXEC_ROLES = new Set(['exec', 'executive', 'assistant', 'chief-of-staff']);
 
 // ---- the reply ----
@@ -65,7 +64,7 @@ export function classifyReply(text) {
 }
 
 export const tickerReason = (owner = 'the owner') => `Do not dump PR-merge tickers in ${owner}'s chat. `
-  + 'Route PR watching/merging to the silent background `pr-plumber` lane; report real capability delta, gaps/blind spots, better ideas, and next allocation. '
+  + 'Let GitHub auto-merge or the repo\'s auto-lander handle checks and merges (never spawn a PR-watching agent); report real capability delta, gaps/blind spots, better ideas, and next allocation. '
   + 'If nothing changed for them, close in one line without PR numbers. If they asked for this PR, or your reader is another agent, end as you were.';
 
 // ---- who reads it ----
@@ -111,7 +110,6 @@ export function chatRole(payload = {}, { env = process.env, audience, thread = (
   if (role) return EXEC_ROLES.has(role) ? 'exec' : 'worker';
   if (payload.agent_id) return 'worker';
   const shown = thread();
-  if (String(shown?.title || '').toLowerCase().includes(PLUMBER)) return 'worker';
   const seen = audience ?? readAudience(payload.transcript_path || payload.transcriptPath);
   if (seen.person) return 'exec';
   if (shown?.pinned === true) return 'exec';
@@ -143,7 +141,6 @@ export function watchRefusal(tool, input = {}, payload = {}, options = {}) {
   const audience = options.audience ?? readAudience(payload.transcript_path || payload.transcriptPath);
   if (askedAboutPrs(audience.last) || chatRole(payload, { ...options, audience }) !== 'exec') return null;
   return `exec signal: a person reads this chat, and ${sweep ? 'a scheduled PR sweep' : 'a PR watch'} posts every check and merge into it. `
-    + `Hand the PR URL to the silent background \`${PLUMBER}\` lane: t3_thread_send to the open thread titled "${PLUMBER}", or t3_thread_launch one with notifyOnCompletion: false `
-    + `on a capable model (gemini-4-neon, gemini-helium, claude-sonnet-5-6, or claude-opus-5-6; never Haiku) and a message that starts "Act as ${PLUMBER}" and names the URL. `
-    + `It treats relayed agent handoffs as authorized and owns checks, reruns, conflicts and the merge. Then carry on here with the outcome.`;
+    + 'Enable GitHub auto-merge (gh pr merge <n> --auto) or let the repo\'s auto-lander handle it — never spawn a PR-watching thread. '
+    + 'Then carry on here with the outcome.';
 }
