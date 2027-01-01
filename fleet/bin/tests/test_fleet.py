@@ -304,6 +304,68 @@ class Leads(Fleet):
         self.assertEqual(set(flags), {'MISSING'})
         self.assertIn('Tokens is not an unsettled thread here', flags['MISSING']['text'])
 
+    def test_lead_explicit_machine_and_env_do_not_default_to_first_machine(self):
+        roster = {
+            'machines': [
+                {'name': 'laptop', 'env': 'env-laptop', 'ssh': None, 'sleeps': True},
+                {'name': 'mini', 'env': 'env-mini', 'ssh': 'box-mini', 'sleeps': False},
+                {'name': 'worker', 'env': 'env-worker', 'ssh': 'box-worker', 'sleeps': False},
+            ],
+            'owners': [{'house': 'SISO', 'thread': 'az', 'title': 'Owner', 'machine': 'laptop'}],
+            'leads': [
+                {'name': 'Mini Lead', 'house': 'SISO', 'thread': 'ld-mini', 'machine': 'mini'},
+                {'name': 'Worker Lead', 'house': 'SISO', 'thread': 'ld-worker', 'env': 'env-worker'},
+            ],
+            'desks': [], 'agent_services': [],
+        }
+        paths = {}
+        for name, threads in (
+            ('laptop', [OWNER]),
+            ('mini', [('ld-mini', 'Mini Lead', 5, 600, 'completed', {})]),
+            ('worker', [('ld-worker', 'Worker Lead', 5, 600, 'completed', {})]),
+        ):
+            paths[name] = os.path.join(self.dir.name, name + '-leads.sqlite')
+            make_db(paths[name], threads)
+        d = fleet.fleet(roster, open_db=lambda m: sqlite3.connect(f"file:{paths[m['name']]}?mode=ro", uri=True),
+                        list_services=lambda m: [])
+        self.assertEqual(d['flags'], [])
+        by_m = {m['name']: {t['id']: t['kind'] for t in m['threads']} for m in d['machines']}
+        self.assertEqual(by_m, {'laptop': {'az': 'OWNER'}, 'mini': {'ld-mini': 'LEAD'}, 'worker': {'ld-worker': 'LEAD'}})
+
+    def test_owner_explicit_env_resolves_machine_and_separate_env_not_flagged_missing(self):
+        roster = {
+            'machines': [
+                {'name': 'laptop', 'env': 'env-laptop', 'ssh': None, 'sleeps': True},
+                {'name': 'mini', 'env': 'env-mini', 'ssh': 'box-mini', 'sleeps': False},
+                {'name': 'partner', 'env': 'env-partner-1', 'ssh': None, 'sleeps': False, 'client': True},
+            ],
+            'owners': [
+                {'house': 'SISO', 'thread': 'own-mini', 'title': 'Mini Owner', 'env': 'env-mini'},
+                {'house': 'PARTNER', 'thread': 'own-p2', 'title': 'Partner Chief',
+                 'machine': 'partner', 'env': 'env-partner-2'},
+            ],
+            'leads': [], 'desks': [], 'agent_services': [],
+        }
+        paths = {}
+        for name, threads in (
+            ('laptop', []),
+            ('mini', [('own-mini', 'Mini Owner', 2, 600, 'running', {})]),
+            ('partner', []),  # own-p2 lives in env-partner-2, not partner's primary env-partner-1 DB
+        ):
+            paths[name] = os.path.join(self.dir.name, name + '-env.sqlite')
+            make_db(paths[name], threads)
+        d = fleet.fleet(roster, open_db=lambda m: sqlite3.connect(f"file:{paths[m['name']]}?mode=ro", uri=True),
+                        list_services=lambda m: [])
+        self.assertEqual(d['flags'], [])
+        self.assertEqual((d['owners_found'], d['owners_awake']), (1, 1))
+        # An owner whose env matches the machine's primary env STILL flags MISSING when absent.
+        roster['owners'].append({'house': 'PARTNER', 'thread': 'own-p1-gone', 'title': 'Primary Owner',
+                                 'machine': 'partner', 'env': 'env-partner-1'})
+        d2 = fleet.fleet(roster, open_db=lambda m: sqlite3.connect(f"file:{paths[m['name']]}?mode=ro", uri=True),
+                         list_services=lambda m: [])
+        self.assertEqual([(f['kind'], f['machine'], f['name']) for f in d2['flags']],
+                         [('MISSING', 'partner', 'own-p1-gone')])
+
 
 LANE = {'branch': 'lane/fleet-a'}
 TRACK = [{'label': 'com.siso.track', 'program': 'python3 track.py', 'loaded': True}]

@@ -96,14 +96,27 @@ class Stalled(unittest.TestCase):
 
     def test_this_machine_and_lead_machine_host_scoping(self):
         fleet = {
-            'machines': [{'name': 'laptop', 'ssh': None}, {'name': 'mini', 'ssh': 'acme-mac-mini'}],
-            'owners': [{'house': 'ACME', 'thread': 't-acme', 'machine': 'laptop'}],
+            'machines': [
+                {'name': 'laptop', 'env': 'env-laptop', 'ssh': None},
+                {'name': 'mini', 'env': 'env-mini', 'ssh': 'acme-mac-mini'},
+                {'name': 'worker', 'env': 'env-worker', 'ssh': 'acme-worker'},
+                {'name': 'partner', 'env': 'env-partner-1', 'ssh': None},
+            ],
+            'owners': [
+                {'house': 'ACME', 'thread': 't-acme', 'machine': 'laptop'},
+                {'house': 'OPS', 'thread': 't-ops', 'env': 'env-worker'},
+                {'house': 'PARTNER', 'thread': 't-partner', 'machine': 'partner', 'env': 'env-partner-2'},
+            ],
         }
         self.assertEqual(tasks.this_machine(fleet, env={'SISO_MACHINE': 'mini'}), 'mini')
+        self.assertEqual(tasks.this_machine(fleet, env={'SISO_T3_ENV_ID': 'env-worker'}), 'worker')
         self.assertEqual(tasks.this_machine(fleet, env={}, hostname='Acme-Mac-mini.local'), 'mini')
         self.assertIsNone(tasks.this_machine(fleet, env={}, hostname='unknown-box'))
         self.assertEqual(tasks.lead_machine({'thread': 't-acme'}, fleet), 'laptop')
         self.assertEqual(tasks.lead_machine({'thread': 't-x', 'machine': 'mini'}, fleet), 'mini')
+        self.assertEqual(tasks.lead_machine({'thread': 't-y', 'env': 'env-worker'}, fleet), 'worker')
+        self.assertEqual(tasks.lead_machine({'thread': 't-ops'}, fleet), 'worker')
+        self.assertEqual(tasks.lead_machine({'thread': 't-partner'}, fleet), 'partner')
 
     def test_linked_tables_finds_same_workspace_table_and_blocks_escape(self):
         import tempfile

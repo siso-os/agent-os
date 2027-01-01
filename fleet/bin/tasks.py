@@ -132,6 +132,15 @@ def at(d, mon, hh, mm):
     return D(day.year, day.month, day.day, hh, mm, tzinfo=timezone.utc)
 
 
+def _machine_by_env(fleet, env_id):
+    if not env_id:
+        return None
+    for m in fleet.get('machines') or []:
+        if m.get('env') == env_id and m.get('name'):
+            return m['name']
+    return None
+
+
 def this_machine(fleet, env=None, hostname=None):
     """Map current machine to a fleet.json machines[].name, or None when unknown (never skips when unknown)."""
     env = os.environ if env is None else env
@@ -140,6 +149,11 @@ def this_machine(fleet, env=None, hostname=None):
     names = {m.get('name', '').lower(): m.get('name') for m in machines if m.get('name')}
     if raw:
         return names.get(raw, raw)
+    env_id = (env.get('SISO_T3_ENV_ID') or '').strip()
+    if env_id:
+        matched = _machine_by_env(fleet, env_id)
+        if matched:
+            return matched
     host = (hostname if hostname is not None else socket.gethostname()).split('.')[0].lower()
     slug = re.sub(r'[^a-z0-9]+', '-', host).strip('-')
     for m in machines:
@@ -147,16 +161,28 @@ def this_machine(fleet, env=None, hostname=None):
         ssh = (m.get('ssh') or '').lower()
         if slug and (slug == name.lower() or (ssh and slug == ssh)):
             return name
+    if hostname is None:
+        local_env = pulse.local_env_id()
+        if local_env:
+            return _machine_by_env(fleet, local_env)
     return None
 
 
 def lead_machine(lead, fleet):
-    """Machine owning a lead's record/T3 thread: explicit lead.machine, else matching owners[].machine, else first machine."""
+    """Machine owning a lead's record/T3 thread: explicit lead.env / lead.machine, else matching owners[].env /
+    owners[].machine, else first machine."""
+    matched = _machine_by_env(fleet, lead.get('env'))
+    if matched:
+        return matched
     if lead.get('machine'):
         return lead['machine']
     for o in fleet.get('owners') or []:
-        if o.get('thread') == lead.get('thread') and o.get('machine'):
-            return o['machine']
+        if o.get('thread') == lead.get('thread'):
+            matched = _machine_by_env(fleet, o.get('env'))
+            if matched:
+                return matched
+            if o.get('machine'):
+                return o['machine']
     machines = fleet.get('machines') or []
     return machines[0].get('name') if machines else None
 

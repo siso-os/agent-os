@@ -139,16 +139,84 @@ class Owners(unittest.TestCase):
         names = [r['name'] for r in pulse.threads(db, LANES, owners={'own1': 'ACME OWNER'})]
         self.assertEqual(sorted(names), ['ACME OWNER', 'lane x'])
 
-    def test_roster_owners_are_the_laptops(self):
+    def test_roster_owners_include_all_machines_and_envs(self):
+        roster_data = {
+            'machines': [
+                {'name': 'laptop', 'env': pulse.LAPTOP_ENV, 'ssh': None},
+                {'name': 'mini', 'env': 'env-mini', 'ssh': 'box-mini'},
+                {'name': 'worker', 'env': 'env-worker', 'ssh': 'box-worker'},
+            ],
+            'owners': [
+                {'thread': 'own1', 'title': 'ACME · owner', 'machine': 'laptop'},
+                {'thread': 'own2', 'title': 'Shop · owner', 'machine': 'mini'},
+                {'thread': 'own3', 'title': 'Ops · owner', 'machine': 'worker', 'env': 'env-worker-alt'},
+            ],
+        }
         with tempfile.NamedTemporaryFile('w', suffix='.json') as roster:
-            json.dump({'machines': [{'name': 'laptop', 'env': pulse.LAPTOP_ENV}, {'name': 'mini', 'env': 'another'}],
-                       'owners': [{'thread': 'own1', 'title': 'ACME · owner', 'machine': 'laptop'},
-                                  {'thread': 'own2', 'title': 'Shop · owner', 'machine': 'mini'}]}, roster)
+            json.dump(roster_data, roster)
             roster.flush()
             with mock.patch.object(pulse, 'ROSTER', roster.name):
-                self.assertEqual(pulse.roster_owners(), {'own1': 'ACME · owner'})
+                self.assertEqual(pulse.roster_owners(),
+                                 {'own1': 'ACME · owner', 'own2': 'Shop · owner', 'own3': 'Ops · owner'})
+                self.assertEqual(pulse.roster_owner_envs(),
+                                 {'own1': pulse.LAPTOP_ENV, 'own2': 'env-mini', 'own3': 'env-worker-alt'})
+
+    def test_threads_reads_remote_owners_and_never_sshes_to_self(self):
+        roster_data = {
+            'machines': [
+                {'name': 'laptop', 'env': 'env-laptop', 'ssh': None},
+                {'name': 'mini', 'env': 'env-mini', 'ssh': 'box-mini'},
+                {'name': 'worker', 'env': 'env-worker', 'ssh': 'box-worker'},
+            ],
+            'owners': [
+                {'thread': 'own-lap', 'title': 'Laptop Owner', 'machine': 'laptop'},
+                {'thread': 'own-mini', 'title': 'Mini Owner', 'machine': 'mini'},
+                {'thread': 'own-worker', 'title': 'Worker Owner', 'machine': 'worker'},
+            ],
+        }
+
+        def make_owner_db(tid, title):
+            db = db_with([])
+            db.execute("delete from orchestration_v2_projection_threads")
+            db.execute("insert into orchestration_v2_projection_threads values (?,?,null,null,'{}')", (tid, title))
+            db.execute("insert into orchestration_v2_projection_runs values (?,1,'running')", (tid,))
+            return db
+
+        with tempfile.NamedTemporaryFile('w', suffix='.json') as roster:
+            json.dump(roster_data, roster)
+            roster.flush()
+            with mock.patch.object(pulse, 'ROSTER', roster.name):
+                # 1. From laptop: laptop owner is read locally, mini owner remotely, worker owner unreachable
+                seen = []
+                def open_env(env):
+                    seen.append(env)
+                    if env == 'env-mini':
+                        return make_owner_db('own-mini', 'Mini Owner')
+                    raise pulse.Unreachable('box-worker: timed out')
+
+                rows = pulse.threads(make_owner_db('own-lap', 'Laptop Owner'), {}, open_env=open_env,
+                                     local_env='env-laptop')
+                by_id = {r['thread']: r for r in rows}
+                self.assertEqual(set(by_id), {'own-lap', 'own-mini', 'own-worker'})
+                self.assertNotIn('where', by_id['own-lap'])
+                self.assertEqual((by_id['own-mini']['where'], by_id['own-mini']['run']), ('box-mini', 'running'))
+                self.assertEqual((by_id['own-worker']['where'], by_id['own-worker']['run']), ('box-worker', 'unreachable'))
+                self.assertEqual(sorted(seen), ['env-mini', 'env-worker'])
+
+                # 2. Running ON mini: mini is local (not SSHed to itself) even if listed in REMOTE
+                seen_on_mini = []
+                with mock.patch.dict(pulse.REMOTE, {'env-mini': 'box-mini'}):
+                    rows_mini = pulse.threads(
+                        make_owner_db('own-mini', 'Mini Owner'), {},
+                        open_env=lambda env: seen_on_mini.append(env) or make_owner_db('own-worker', 'Worker Owner'),
+                        local_env='env-mini',
+                    )
+                self.assertEqual(seen_on_mini, ['env-worker'])
+                by_id_mini = {r['thread']: r for r in rows_mini}
+                self.assertNotIn('where', by_id_mini['own-mini'])
+                self.assertEqual(by_id_mini['own-worker']['where'], 'box-worker')
 
     @PRIVATE
     @OURS
-    def test_fleet_roster_has_laptop_owners(self):
-        self.assertTrue(pulse.roster_owners(), "factory/fleet.json names nobody who owns a house on the laptop")
+    def test_fleet_roster_has_owners(self):
+        self.assertTrue(pulse.roster_owners(), "factory/fleet.json names no standing owners")
