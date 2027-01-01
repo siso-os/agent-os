@@ -1,5 +1,6 @@
 import { DISTANCE_WORDS } from './state.mjs'
 import { goalsOf } from './guess.mjs'
+import { formatPrompts } from './prompts.mjs'
 
 export const STATE_WORDS = {
   you: 'Waits on you',
@@ -22,7 +23,7 @@ export const line = (one) => {
   const block = one.blockedBy?.length ? ` · waits for ${one.blockedBy.map((b) => b.id).join(',')}` : ''
   return `${one.id.padEnd(6)} ${STATE_WORDS[one.state].padEnd(12)} ${prio}${one.title}${one.who ? ` · ${one.who}` : ''}${block}${score} · ${ago(one.days)}`
 }
-export function page(one, house) {
+export function page(one, house, { prompts = [] } = {}) {
   const goal = goalsOf(house).find((had) => String(had.n) === String(one.goal))
   const parts = one.scoreParts ? Object.entries(one.scoreParts).filter(([, v]) => v > 0).map(([k, v]) => `${k}=${v}`).join(', ') : null
   return [
@@ -44,5 +45,6 @@ export function page(one, house) {
     one.proof && `Proof: ${one.proof}`,
     one.unverifiedProof && `Unverified proof: ${one.unverifiedProof.ref} (${one.unverifiedProof.says})`,
     ...one.places.map((place) => `- ${place.source}: ${place.title} (${place.state})${place.url ? ` ${place.url}` : ''}`),
+    prompts.length && `\nPrompts & Transcripts (${prompts.length}):\n${formatPrompts(prompts)}`,
   ].filter(Boolean).join('\n')
 }

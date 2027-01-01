@@ -258,8 +258,129 @@ function goals() {
     ...shown().map((one) => el('section', {}, el('h2', {}, one.name), one.goals.length ? one.goals.map((goal) => {
       const now = goal.guesses.at(-1), change = goal.compression, bar = [['done', goal.done], ['moving', goal.moving], ['review', goal.review ?? 0], ['you', goal.you], ['blocked', goal.blocked ?? 0], ['lost', goal.lost]]
       return el('div', { class: 'goal' }, el('h3', {}, goal.title), goal.of > 0 && el('div', { class: 'bar', role: 'img', 'aria-label': `${goal.done} of ${goal.of} done` }, bar.filter(([, n]) => n > 0).map(([id, n]) => { const part = el('i', { color: id }); part.style.width = `${(100 * n) / goal.of}%`; return part })), el('p', { class: 'facts' }, [DISTANCE[goal.distance], `${goal.done} of ${goal.of} done`, goal.lost && `${goal.lost} lost`, goal.you && `${goal.you} wait on you`, goal.review && `${goal.review} to check`, goal.blocked && `${goal.blocked} blocked`].filter(Boolean).join(' · ')), speed(goal),
-        change && el('p', { class: `delta ${change.pct < 0 ? 'less' : change.pct > 0 ? 'more-days' : ''}` }, change.text), now && el('div', { class: 'guess' }, goal.guesses.slice(-4).map((had) => el('div', { class: had === now ? null : 'old' }, el('b', {}, long(had.days)), `${had.at.slice(0, 10)}, ${had.by}`))), now?.faster && el('p', { class: 'faster' }, `What would cut it most: ${now.faster}`))
+        change && el('p', { class: `delta ${change.pct < 0 ? 'less' : change.pct > 0 ? 'more-days' : ''}` }, change.text), now && el('div', { class: 'guess' }, goal.guesses.slice(-4).map((had) => el('div', { class: had === now ? null : 'old' }, el('b', {}, long(had.days)), `${had.at.slice(0, 10)}, ${had.by}`))), now?.faster && el('p', { class: 'faster' }, `What would cut it most: ${now.faster}`),
+        promptsDrawer({ houseId: one.id, goal: String(goal.n), count: goal.promptCount ?? 0 }))
     }) : el('p', {}, 'No goals yet. They go in house.json.')))]
+}
+
+// ---------------------------------------------------------------- Prompts & Transcripts (local house only)
+const promptStore = new Map()
+const promptOpen = new Set()
+const PROMPT_KIND_LABEL = { prompt: 'Prompt', super_prompt: 'Super-prompt', transcript: 'Transcript' }
+const promptKey = (houseId, workId, goal) => `${houseId}|${workId ?? ''}|${goal ?? ''}`
+
+async function fetchPrompts(houseId, { workId = null, goal = null, force = false } = {}) {
+  const k = promptKey(houseId, workId, goal)
+  const cur = promptStore.get(k)
+  if (!force && cur && (cur.loading || cur.stamp === board?.stamp)) return
+  promptStore.set(k, { loading: true, items: cur?.items ?? [], stamp: board?.stamp, error: null })
+  try {
+    const qs = new URLSearchParams({ house: houseId })
+    if (workId) qs.set('work', workId)
+    if (goal) qs.set('goal', goal)
+    const res = await fetch(`/api/prompts?${qs}`)
+    const got = await res.json()
+    if (!res.ok) throw new Error(got.error || 'Could not read prompts')
+    promptStore.set(k, { loading: false, items: got.prompts ?? [], stamp: board?.stamp, error: null })
+  } catch (error) {
+    promptStore.set(k, { loading: false, items: cur?.items ?? [], stamp: board?.stamp, error: error.message })
+  }
+  draw()
+}
+
+function promptsDrawer({ houseId, workId = null, goal = null, count = 0, expanded = false }) {
+  const k = promptKey(houseId, workId, goal)
+  const isOpen = expanded || promptOpen.has(k)
+  const entry = promptStore.get(k)
+  if (isOpen && (!entry || (!entry.loading && entry.stamp !== board?.stamp))) {
+    queueMicrotask(() => fetchPrompts(houseId, { workId, goal }))
+  }
+  const items = entry?.items ?? []
+  const shownCount = entry && !entry.loading ? items.length : count
+  const bodyKey = `prompt-body:${k}`, titleKey = `prompt-title:${k}`, threadKey = `prompt-thread:${k}`, pathKey = `prompt-path:${k}`, kindKey = `prompt-kind:${k}`
+
+  const saveForm = el('form', {
+    class: 'prompt-form',
+    onsubmit: async (event) => {
+      event.preventDefault()
+      const fd = new FormData(event.currentTarget)
+      const body = String(fd.get('body') ?? '')
+      if (!body.trim()) return say('Paste a prompt or transcript first.')
+      try {
+        const res = await fetch('/api/prompts', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            house: houseId,
+            work: workId,
+            goal,
+            kind: String(fd.get('kind') ?? 'prompt'),
+            title: String(fd.get('title') ?? '').trim() || null,
+            thread_id: String(fd.get('thread_id') ?? '').trim() || null,
+            transcript_path: String(fd.get('transcript_path') ?? '').trim() || null,
+            body,
+          }),
+        })
+        const got = await res.json()
+        if (!res.ok) throw new Error(got.error || 'Could not save prompt')
+        for (const dk of [bodyKey, titleKey, threadKey, pathKey, kindKey]) drafts.delete(dk)
+        say(got.deduplicated ? 'Already saved.' : 'Prompt saved locally.')
+        promptOpen.add(k)
+        await fetchPrompts(houseId, { workId, goal, force: true })
+        read()
+      } catch (error) { say(error.message) }
+    },
+  },
+    el('div', { class: 'prompt-form-row' },
+      el('select', { name: 'kind', 'data-k': kindKey, onchange: (e) => drafts.set(kindKey, e.target.value) },
+        Object.entries(PROMPT_KIND_LABEL).map(([v, label]) => el('option', { value: v, selected: (drafts.get(kindKey) ?? 'prompt') === v }, label))),
+      typed(titleKey, { name: 'title', type: 'text', placeholder: 'Short title (optional)', autocomplete: 'off' }),
+      typed(threadKey, { name: 'thread_id', type: 'text', placeholder: 'Thread ID (optional)', autocomplete: 'off' }),
+      typed(pathKey, { name: 'transcript_path', type: 'text', placeholder: 'Transcript path (optional)', autocomplete: 'off' })),
+    el('textarea', {
+      name: 'body', rows: 4, 'data-k': bodyKey,
+      placeholder: 'Paste full verbatim prompt, super-prompt, or transcript notes…',
+      value: drafts.get(bodyKey) ?? '',
+      oninput: (e) => drafts.set(bodyKey, e.target.value),
+    }),
+    el('div', { class: 'acts' }, el('button', { class: 'btn', type: 'submit' }, 'Save locally')))
+
+  const cards = entry?.error
+    ? el('p', { class: 'facts' }, entry.error)
+    : entry?.loading && !items.length
+      ? el('p', { class: 'facts' }, 'Loading prompts…')
+      : items.length
+        ? el('div', { class: 'prompt-list' }, items.map((p) => el('div', { class: 'prompt-card' },
+            el('div', { class: 'prompt-meta' },
+              el('b', { class: `prompt-kind kind-${p.kind}` }, PROMPT_KIND_LABEL[p.kind] ?? p.kind),
+              p.inherited && el('span', { class: 'prompt-tag' }, `from goal ${p.goal}`),
+              p.title && el('span', { class: 'prompt-title' }, p.title),
+              el('span', { class: 'facts' }, [p.who, (p.asked_at ?? p.at) && clock(p.asked_at ?? p.at)].filter(Boolean).join(' · ')),
+              el('button', { class: 'btn', type: 'button', onclick: () => { navigator.clipboard?.writeText(p.body).then(() => say('Copied verbatim prompt.')).catch(() => say('Could not copy.')) } }, 'Copy')),
+            (p.thread_id || p.transcript_path) && el('p', { class: 'prompt-refs facts' },
+              p.thread_id && ['Thread: ', el('code', {}, p.thread_id)],
+              p.thread_id && p.transcript_path && ' · ',
+              p.transcript_path && ['Transcript: ', el('code', {}, p.transcript_path)]),
+            el('pre', { class: 'prompt-body' }, p.body))))
+        : el('p', { class: 'facts' }, 'No verbatim prompts or transcripts saved here yet.')
+
+  if (expanded) {
+    return el('section', { class: 'prompts-box' },
+      el('h2', {}, 'Prompts & Transcripts', shownCount > 0 && el('small', {}, String(shownCount))),
+      cards,
+      el('details', { class: 'prompt-add' }, el('summary', {}, '+ Save verbatim prompt or transcript'), saveForm))
+  }
+  return el('details', {
+    class: 'prompts-drawer',
+    open: isOpen,
+    ontoggle: (event) => {
+      if (event.currentTarget.open) { promptOpen.add(k); fetchPrompts(houseId, { workId, goal }) }
+      else promptOpen.delete(k)
+    },
+  },
+    el('summary', {}, 'Prompts & Transcripts', shownCount > 0 && el('small', {}, ` (${shownCount})`)),
+    cards,
+    saveForm)
 }
 
 // ---------------------------------------------------------------- one piece
@@ -313,7 +434,7 @@ function piece(at, id) {
     el('div', { class: 'set' }, pick('Priority', 'priority', work.priority, PRIORITY, 'Priority set.', work.priority ? null : 'Not set'), pick('How far off', 'move', work.distance, DISTANCE, 'Moved.'), aims.length > 0 && pick('Goal', 'goal', goal, Object.fromEntries(aims.map((one) => [String(one.n), one.title])), 'Goal set.', 'None'),
       dated('Due', dueBox, work.due, (due, clear) => change(work, 'due', { due }, `Due ${day(due)}.`, clear), () => change(work, 'due', { due: '' }, 'No date any more.', () => drafts.delete(dueBox))), live(work) && dated('Put off until', wakeBox, work.state === 'later' ? work.said_until : null, (until, clear) => { if (until < inDays(1)) return say('Pick a day after today.'); clear(); wake(work, until) })),
     el('dl', {}, fact('What only you can do', work.state === 'you' && work.yours), fact('Still missing', work.left), fact('Done when', work.about), fact('With', work.who), fact('What shows it', work.shows), fact('Proof', work.proof && work.state !== 'review' && away(work.proof)),
-      fact('Where it stands', ...work.places.map((one) => el('div', {}, away(one.url, one.title), ` · ${one.state === 'left' ? 'left unfinished' : one.state}${one.moved ? ` · ${since(one.moved)}` : ''}`))), fact('Looked for', work.checked && live(work) && `Every later answer and merged change, ${since(work.checked)}. None shows it finished.`), fact('Name', `${work.id}, ${work.of}`))), needsList(work), WHY(work)]
+      fact('Where it stands', ...work.places.map((one) => el('div', {}, away(one.url, one.title), ` · ${one.state === 'left' ? 'left unfinished' : one.state}${one.moved ? ` · ${since(one.moved)}` : ''}`))), fact('Looked for', work.checked && live(work) && `Every later answer and merged change, ${since(work.checked)}. None shows it finished.`), fact('Name', `${work.id}, ${work.of}`))), promptsDrawer({ houseId: work.house, workId: work.id, count: work.promptCount ?? 0, expanded: true }), needsList(work), WHY(work)]
 }
 
 // ---------------------------------------------------------------- the palette and the box for new work

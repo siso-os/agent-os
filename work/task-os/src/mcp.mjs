@@ -10,6 +10,7 @@ import { fleetSteps, formatFleet } from './fleet.mjs'
 import { board } from './gather.mjs'
 import { road } from './guess.mjs'
 import { buildProjection } from './project.mjs'
+import { addPrompt, formatPrompts, listPrompts, PROMPT_KINDS } from './prompts.mjs'
 import { doneSteps, findWork, verbs } from './say.mjs'
 import { PRIORITIES, priorityRank, readyQueue } from './score.mjs'
 import { DISTANCES, DISTANCE_WORDS, STATES } from './state.mjs'
@@ -17,13 +18,15 @@ import { runSteps, runStepsAsync } from './steps.mjs'
 import { line, page } from './words.mjs'
 
 const word = (description, more = {}) => ({ type: 'string', description, ...more })
-const WRITE_TOOLS = new Set(['add_work', 'take_work', 'next_work', 'heartbeat_work', 'release_work', 'checkpoint_work', 'split_work', 'finish_work', 'block_work', 'triage_work'])
+const WRITE_TOOLS = new Set(['add_work', 'take_work', 'next_work', 'heartbeat_work', 'release_work', 'checkpoint_work', 'split_work', 'finish_work', 'block_work', 'triage_work', 'save_prompt'])
 
 export const TOOLS = [
   { name: 'preflight', description: 'Call BEFORE editing: checks existing work, frozen walls, peer leases/claims, and prior failed attempts for what you were asked to do.', inputSchema: { type: 'object', properties: { ask: word('What you were asked to do.'), id: word('Optional T-12 if known.'), repo: word('Optional org/repo.'), paths: { type: 'array', items: { type: 'string' }, description: 'Planned repo paths/globs.' }, run: word('Your T3 thread id or run id.') } }, annotations: { readOnlyHint: true } },
   { name: 'work', description: 'The open work of this house, sorted by priority and urgency score. Look here before you start something.', inputSchema: { type: 'object', properties: { state: word('Only these.', { enum: STATES }), find: word('Words in the title.'), who: word('Whose.'), priority: word('Priority.', { enum: PRIORITIES }), ready: { type: 'boolean', description: 'Only ready, unblocked, unclaimed work.' } } }, annotations: { readOnlyHint: true } },
   { name: 'ready_work', description: 'Top ready, unblocked, unclaimed, agent-safe work ranked by score with protected share for year/10y/100y goals.', inputSchema: { type: 'object', properties: { limit: { type: 'integer', description: 'Max rows (default 20).' }, distance: word('Filter by distance.', { enum: DISTANCES }), project: word('Filter by project.'), find: word('Words in the title.'), only_checkable: { type: 'boolean', description: 'Only return grade=checkable work with repo+paths+checks (recommended for autonomous loops).' } } }, annotations: { readOnlyHint: true } },
-  { name: 'read_work', description: 'One piece of work: quote, contract, collisions, prior failed attempts, dependencies, proofs, and every place it stands.', inputSchema: { type: 'object', properties: { id: word('T-12') }, required: ['id'] }, annotations: { readOnlyHint: true } },
+  { name: 'read_work', description: 'One piece of work: quote, contract, collisions, prior failed attempts, dependencies, proofs, saved prompts/transcripts, and every place it stands.', inputSchema: { type: 'object', properties: { id: word('T-12') }, required: ['id'] }, annotations: { readOnlyHint: true } },
+  { name: 'read_prompts', description: 'Read full untruncated verbatim owner prompts, super-prompts, and chat transcript pointers for a work ID (including inherited goal prompts) or goal.', inputSchema: { type: 'object', properties: { work: word('Optional T-12.'), goal: word('Optional goal number.'), include_goal: { type: 'boolean', description: 'When reading by work, also include inherited goal-level prompts (default true).' } } }, annotations: { readOnlyHint: true } },
+  { name: 'save_prompt', description: 'Save a verbatim owner prompt, super-prompt, or chat transcript pointer onto a work ID and/or goal (stays local to the house DB).', inputSchema: { type: 'object', properties: { work: word('Optional T-12.'), goal: word('Optional goal number.'), kind: word('prompt | super_prompt | transcript (default prompt).', { enum: PROMPT_KINDS }), who: word('Who wrote or spoke it (default owner).'), title: word('Optional short title.'), thread_id: word('Optional chat or thread ID.'), transcript_path: word('Optional local path to the chat transcript.'), asked_at: word('Optional ISO timestamp when asked.'), body: word('Full verbatim prompt text or transcript note/content.') }, required: ['body'] } },
   { name: 'goals_status', description: 'Every goal of this house with progress, weekly velocity forecast, and timeline compression delta.', inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } },
   { name: 'brief', description: 'Capped (<=5 items), urgency-sorted founder brief for this house: real waiting-on-owner, review, and urgent P0/P1 work only.', inputSchema: { type: 'object', properties: { max: { type: 'integer', description: 'Max items (default 5).' } } }, annotations: { readOnlyHint: true } },
   { name: 'compass', description: 'Compact (<=200 tok) directional compass: active focus goal, dream, walls, live repo leases, top ready work, and meta-share drift warning.', inputSchema: { type: 'object', properties: { repo: word('Optional repo filter.'), limit: { type: 'integer', description: 'Max ready items (default 3).' }, static: { type: 'boolean', description: 'Byte-stable Turn-0 North Star only.' } } }, annotations: { readOnlyHint: true } },
@@ -89,7 +92,8 @@ function* callSteps(store, house, name, given = {}, by = 'agent', { now = Date.n
       from work w join kids k on w.id = k.id
       order by cast(substr(w.id, 3) as integer), w.id
     `, id)
-    const sections = [page(full, house)]
+    const prompts = listPrompts(store, { work: id, includeGoal: true })
+    const sections = [page(full, house, { prompts })]
     if (folded.length) {
       const clip = (s, max = 140) => {
         const clean = String(s ?? '').replace(/\s+/g, ' ').trim()
@@ -114,6 +118,26 @@ function* callSteps(store, house, name, given = {}, by = 'agent', { now = Date.n
       sections.push(lines.join('\n'))
     }
     return sections.join('\n')
+  }
+  if (name === 'read_prompts') {
+    const items = listPrompts(store, { work: given.work ?? null, goal: given.goal ?? null, includeGoal: given.include_goal !== false })
+    return items.length ? formatPrompts(items) : 'No saved prompts or transcripts found.'
+  }
+  if (name === 'save_prompt') {
+    const saved = addPrompt(store, {
+      work: given.work ?? null,
+      goal: given.goal ?? null,
+      kind: given.kind ?? 'prompt',
+      who: given.who ?? house?.people?.[0] ?? 'owner',
+      title: given.title ?? null,
+      thread_id: given.thread_id ?? null,
+      transcript_path: given.transcript_path ?? null,
+      body: given.body,
+      asked_at: given.asked_at ?? null,
+      by,
+      now,
+    })
+    return `Saved #${saved.id} (${saved.kind})${saved.work ? ` on ${saved.work}` : ''}${saved.goal ? ` on goal ${saved.goal}` : ''}${saved.deduplicated ? ' [already saved]' : ''}.`
   }
   if (name === 'goals_status') {
     const goals = road(store, house, board(store, house, { now }))
@@ -230,7 +254,7 @@ function* answerSteps(store, house, { id, method, params }, meta = {}) {
     const toolName = params?.name
     const args = params?.arguments ?? {}
     const kind = WRITE_TOOLS.has(toolName) ? 'write' : 'read'
-    const workRef = args.id ? String(args.id).toUpperCase() : null
+    const workRef = args.id ? String(args.id).toUpperCase() : args.work ? String(args.work).toUpperCase() : null
     try {
       const text = yield* callSteps(store, house, toolName, args, caller ?? 'agent', { via })
       store.recordCall?.({ method, tool: toolName, kind, client, caller, run, via, ok: 1, ms: Date.now() - began, work: workRef })
