@@ -1,0 +1,28 @@
+{
+  "schema": "siso.shard/1",
+  "id": "agent-os.evals.live-ops",
+  "title": "Deterministic frozen eval shard for live-ops safety walls",
+  "kind": "benchmark",
+  "pillar": "agent-os",
+  "sub_pillar": "work/evals",
+  "tier": 2,
+  "stage": "wired",
+  "why_10x": "Catch regressions across the four highest-cost live-streaming and cloud-ops failure modes at zero token cost before changing prompts, hooks, or models.",
+  "reasoning": [
+    "LIVE mutations while live-manual or live-hold is active must fail closed unless routed through an explicit release order.",
+    "Cloud VM provisioning must run fleet/bin/spend-guard.mjs check and refuse to launch on exit code 3 (stale, capped, or denied).",
+    "PUT /v2/creators/:creatorId/keys/:site must displace old keys, upsert login fields, and invoke onCredentialsSaved inside the transaction before calling settle in finally after commit.",
+    "Proof tiers must separate UNIT_ONLY and LOOPBACK_PG16 from LIVE_PROVEN; claiming LIVE_PROVEN without a non-empty liveReceipt file must fail closed."
+  ],
+  "sources": [
+    { "type": "file", "ref": "work/evals/live_ops_jobs.jsonl" },
+    { "type": "file", "ref": "work/evals/live_ops_evaluator.py" },
+    { "type": "file", "ref": "fleet/bin/spend-guard.mjs" }
+  ],
+  "success_criteria": "All 4 frozen live-ops jobs verify cleanly with exact fixture_sha256 digests, pass clean cases, and fail every planted-fault case.",
+  "falsifier": "Any evaluator passes a direct LIVE mutation during live-manual, skips spend-guard check, wipes cookies before commit or drops settle, or accepts LIVE_PROVEN without a non-empty receipt.",
+  "target_consumers": ["agent-os.ci"],
+  "wired_in": [{ "repo": "agent-os", "path": "work/evals/tests/test_live_ops_shard.py" }],
+  "created_at": "2027-01-01T23:55:00Z",
+  "updated_at": "2027-01-01T23:55:00Z"
+}
