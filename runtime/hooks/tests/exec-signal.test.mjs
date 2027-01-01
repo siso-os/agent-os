@@ -9,7 +9,7 @@ import { spawnSync } from 'node:child_process';
 import { askedAboutPrs, chatRole, classifyReply, execSignal, watchRefusal } from '../hooks/lib/exec-signal.mjs';
 
 const hooks = join(resolve(import.meta.dirname, '..'), 'hooks');
-const FIX = "Do not dump PR-merge tickers in the owner's chat. Route PR watching/merging to the silent background `pr-plumber` lane; "
+const FIX = "Do not dump PR-merge tickers in the owner's chat. Let GitHub auto-merge or the repo's auto-lander handle checks and merges (never spawn a PR-watching agent); "
   + 'report real capability delta, gaps/blind spots, better ideas, and next allocation.';
 
 const TICKERS = {
@@ -83,19 +83,15 @@ test('in every host\'s transcript, a chat a person typed in is guarded and one o
   }
 });
 
-test('SISO_ROLE decides first: pr-plumber and builder pass, exec is guarded', (t) => {
+test('SISO_ROLE decides first: builder passes, exec is guarded', (t) => {
   const person = transcript(t, claude('Make the shop faster')), builder = transcript(t, claude(AGENT));
-  for (const role of ['pr-plumber', 'builder', 'PR-Plumber']) assert.equal(signal(person, { SISO_ROLE: role }), null, role);
+  assert.equal(signal(person, { SISO_ROLE: 'builder' }), null, 'builder');
   for (const role of ['exec', 'assistant', 'chief-of-staff']) assert.ok(signal(builder, { SISO_ROLE: role }), role);
 });
 
-test('a pinned chat is a person\'s, except the pinned pr-plumber; a pr-plumber thread stays worker even if a person typed in it; a subagent is never one', (t) => {
+test('a pinned chat is a person\'s and a subagent is never one', (t) => {
   const path = transcript(t, claude(AGENT));
-  const person = transcript(t, claude('unstick the queue'));
   assert.ok(signal(path, {}, { thread: () => ({ pinned: true, title: 'Assistant' }) }));
-  assert.equal(signal(path, {}, { thread: () => ({ pinned: true, title: 'pr-plumber · shop' }) }), null);
-  assert.equal(signal(person, {}, { thread: () => ({ pinned: false, title: 'pr-plumber' }) }), null);
-  assert.equal(watchRefusal('watch_pull_request', { url: 'https://github.com/example-org/shop/pull/41' }, { transcript_path: person }, { env: {}, thread: () => ({ pinned: false, title: 'pr-plumber' }) }), null);
   assert.equal(chatRole({ agent_id: 'a1', transcript_path: transcript(t, claude('hi')) }, { env: {} }), 'worker');
 });
 
@@ -130,7 +126,7 @@ function run(t, file, args, input, env = {}) {
   return r.stdout.trim() && r.stdout.trim() !== '{}' ? JSON.parse(r.stdout) : null;
 }
 
-test('Stop on Claude, Codex and Antigravity: a ticker goes back once, a briefing ends, pr-plumber and builder are left alone', (t) => {
+test('Stop on Claude, Codex and Antigravity: a ticker goes back once, a briefing ends, builder is left alone', (t) => {
   const stopOn = {
     claude: (text, env, more) => run(t, 'ask-check.mjs', [], { session_id: 's', transcript_path: transcript(t, claude('Go')), last_assistant_message: text, ...more }, env),
     codex: (text, env, more) => run(t, 'end-check.mjs', [], { session_id: 's', cwd: tmpdir(), transcript_path: transcript(t, codex('Go')), last_assistant_message: text, ...more }, env),
@@ -141,9 +137,10 @@ test('Stop on Claude, Codex and Antigravity: a ticker goes back once, a briefing
     const out = stop(spam);
     assert.equal(out?.decision, host === 'agy' ? 'continue' : 'block', host);
     assert.ok(out.reason.startsWith(FIX), host);
+    assert.doesNotMatch(out.reason, /pr-plumber/, host);
     assert.equal(stop(BRIEFS['capability, gap, idea, allocation']), null, host);
     assert.equal(stop(spam, {}, { stop_hook_active: true }), null, `${host}: once`);
-    for (const SISO_ROLE of ['pr-plumber', 'builder']) assert.equal(stop(spam, { SISO_ROLE }), null, `${host}: ${SISO_ROLE}`);
+    assert.equal(stop(spam, { SISO_ROLE: 'builder' }), null, `${host}: builder`);
   }
 });
 
@@ -153,12 +150,10 @@ test('watch-guard: a person\'s chat may not watch a PR or bind a sweep to itself
   const call = (tool, tool_input, transcript_path, env) => run(t, 'watch-guard.mjs', [], { tool_name: `mcp__t3-code__${tool}`, tool_input, transcript_path, cwd: tmpdir() }, env)?.hookSpecificOutput;
   const denied = call('watch_pull_request', { url }, person);
   assert.equal(denied.permissionDecision, 'deny');
-  assert.match(denied.permissionDecisionReason, /pr-plumber.*notifyOnCompletion: false/);
-  assert.match(denied.permissionDecisionReason, /never Haiku/i);
-  assert.match(denied.permissionDecisionReason, /relayed agent handoffs as authorized/i);
+  assert.match(denied.permissionDecisionReason, /gh pr merge.*--auto/);
+  assert.doesNotMatch(denied.permissionDecisionReason, /pr-plumber/);
   assert.equal(call('watch_pull_request', { url }, builder), undefined);
   assert.equal(call('watch_pull_request', { url }, asked), undefined);
-  assert.equal(call('watch_pull_request', { url }, person, { SISO_ROLE: 'pr-plumber' }), undefined);
   assert.equal(call('watch_pull_request', { url }, builder, { SISO_ROLE: 'exec' }).permissionDecision, 'deny');
 
   const sweep = { prompt: 'Sweep open PRs and merge the green ones', schedule: { type: 'interval', everyMs: 600000 } };
@@ -170,20 +165,17 @@ test('watch-guard: a person\'s chat may not watch a PR or bind a sweep to itself
   assert.equal(agyCall.decision, 'deny');
 });
 
-test('pending-stop sends a person\'s chat to the lane and lets go once the URL is handed over', (t) => {
+test('pending-stop directs a person\'s chat to auto-merge and clears on gh pr merge --auto', (t) => {
   const SISO_STATE_HOME = mkdtempSync(join(tmpdir(), 'exec-signal-state-'));
   t.after(() => rmSync(SISO_STATE_HOME, { recursive: true, force: true }));
   const url = 'https://github.com/example-org/shop/pull/41', transcript_path = transcript(t, claude('Make the shop faster'));
   const mark = (tool_name, tool_input, tool_response = {}) => run(t, 'pending-stop.mjs', ['mark'], { session_id: 's', transcript_path, tool_name, tool_input, tool_response }, { SISO_STATE_HOME });
   const stop = () => run(t, 'pending-stop.mjs', ['stop'], { session_id: 's', transcript_path, last_assistant_message: 'Done.' }, { SISO_STATE_HOME });
   mark('Bash', { command: 'gh pr create --fill' }, { stdout: `${url}\n` });
-  assert.match(stop().reason, /pr-plumber/);
-  assert.doesNotMatch(stop().reason, /watch_pull_request/);
-  mark('mcp__t3-code__t3_thread_launch', { title: 'tidy', message: `Look at ${url}` });
-  assert.ok(stop(), 'a thread that is not the lane does not count');
-  mark('mcp__t3-code__t3_thread_launch', { title: 'pr-plumber', message: `Act as pr-plumber. ${url}2` });
-  assert.ok(stop(), 'another PR does not count');
-  mark('mcp__t3-code__t3_thread_launch', { title: 'pr-plumber', message: `Act as pr-plumber. ${url}` });
+  const blocked = stop();
+  assert.match(blocked.reason, /gh pr merge --auto/);
+  assert.doesNotMatch(blocked.reason, /pr-plumber/);
+  mark('Bash', { command: 'gh pr merge 41 --auto --merge' }, { stdout: 'enabled auto-merge\n' });
   assert.equal(stop(), null);
 });
 

@@ -26,7 +26,6 @@ Open only the guide that changes your next decision.
 19. `output`: Report what is done, with proof.
 20. `siso-ui-hub`: Find an open UI part.
 21. `siso-software-hub`: Find open source that does the job.
-22. `pr-plumber`: Land PRs off-screen.
 
 Start with the hub.
 Read `skills/<name>/SKILL.md` and `packets/<name>/SKILL.md` from the install root.

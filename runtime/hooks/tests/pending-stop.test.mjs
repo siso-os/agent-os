@@ -80,7 +80,7 @@ test('t3_background_wait that T3 did not match, or for another id, keeps the blo
   assert.equal(stop(t).decision, 'block');
 });
 
-// A builder's chat; a chat a person reads is sent to the pr-plumber lane instead (exec-signal.test.mjs).
+// A builder's chat; a chat a person reads is sent to auto-merge instead (exec-signal.test.mjs).
 test('a PR hint offers watch_pull_request and never a foreground wait', () => {
   const s = session();
   mark(s, 'Bash', { command: 'gh pr create --fill' }, { stdout: 'https://github.com/example-org/siso/pull/990\n' });

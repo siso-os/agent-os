@@ -7,5 +7,4 @@
 
 | Folder | What | Why | Replaced by | Second copy |
 |---|---|---|---|---|
-
-Nothing has been retired yet.
+| `2027-01-01-pr-plumber` | `work/kit/skills/pr-plumber/SKILL.md` | Permanent PR-watching agent wasted model tokens and spawned unnecessary cross-thread chatter | GitHub auto-merge (`gh pr merge --auto`), repo auto-landers, and deterministic stall alerts | None |

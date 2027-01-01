@@ -9,7 +9,7 @@ import { must } from '../src/must.ts'
 const boot = readFileSync(join(ROOT, 'AGENTS.stack.md'), 'utf8')
 const CORE = ['first-principles', '100x-roi', 'poteto-engineering', 'correct', 'showing-cool-demos', 'ui-design-bar', 'code-search', 'siso-client-birth',
   'bedrock-hub', 'siso-deep-shard-audit', 'siso-audit-worker', 'attack-premise', 'blinded-eval', 'full-send', 'unslop', 'siso-speed-audit', 'handover',
-    'explain', 'output', 'siso-ui-hub', 'siso-software-hub', 'pr-plumber']
+    'explain', 'output', 'siso-ui-hub', 'siso-software-hub']
 
 test('AGENTS.stack.md is under 2048 bytes', () => {
   const bytes = statSync(join(ROOT, 'AGENTS.stack.md')).size

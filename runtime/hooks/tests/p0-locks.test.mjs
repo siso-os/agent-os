@@ -150,7 +150,7 @@ test('watch-guard: a partner repo is auto-landed only where the private overlay 
   for (const [repo, blocked] of overlay('kit-hooks-cases').watch ?? []) assert.equal(watch(repo) !== null, blocked, repo);
 });
 
-test('watch-guard allows watch_pull_request for pr-plumber on auto-landed repos while still denying leads, normal chats, and gh watch', (t) => {
+test('watch-guard denies watch_pull_request and gh watch on auto-landed repos for every role', (t) => {
   const was = process.env.SISO_OVERLAY;
   t.after(() => { if (was === undefined) delete process.env.SISO_OVERLAY; else process.env.SISO_OVERLAY = was; });
   const overlayDir = fileURLToPath(new URL('./fixtures/overlay', import.meta.url));
@@ -160,23 +160,15 @@ test('watch-guard allows watch_pull_request for pr-plumber on auto-landed repos 
   }, [], { SISO_OVERLAY: overlayDir, ...env });
 
   for (const repo of ['example-org/siso', 'siso-os/siso-ecosystem']) {
-    // Normal chat (unset SISO_ROLE), lead/exec, and ordinary builder remain blocked.
-    for (const env of [{}, { SISO_ROLE: 'exec' }, { SISO_ROLE: 'builder' }]) {
+    for (const env of [{}, { SISO_ROLE: 'exec' }, { SISO_ROLE: 'builder' }, { SISO_ROLE: 'pr-plumber' }]) {
       const denied = callWatch(repo, env);
       assert.equal(denied.status, 0);
       assert.equal(JSON.parse(denied.stdout).hookSpecificOutput.permissionDecision, 'deny', `${repo} with ${JSON.stringify(env)}`);
     }
-    // pr-plumber worker is allowed watch_pull_request.
-    for (const role of ['pr-plumber', 'PR-Plumber']) {
-      const allowed = callWatch(repo, { SISO_ROLE: role });
-      assert.equal(allowed.status, 0);
-      assert.equal(allowed.stdout, '', `${repo} with SISO_ROLE=${role}`);
-    }
-    // Foreground gh watch remains denied even for pr-plumber.
     const ghWatch = run('hooks/watch-guard.mjs', {
       tool_name: 'Bash',
       tool_input: { command: `gh pr checks 123 -R ${repo} --watch` },
-    }, [], { SISO_OVERLAY: overlayDir, SISO_ROLE: 'pr-plumber' });
+    }, [], { SISO_OVERLAY: overlayDir, SISO_ROLE: 'builder' });
     assert.equal(JSON.parse(ghWatch.stdout).hookSpecificOutput.permissionDecision, 'deny', `gh watch ${repo}`);
   }
 });

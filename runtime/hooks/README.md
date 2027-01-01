@@ -41,9 +41,9 @@ The installer writes versioned source under `~/.siso/agent-hooks/`, merges SISO-
 | `codex-wall` | `fleet` | merge-guard's walls in a Codex seat, under one command line a person accepts once |
 | `model-guard` | `fleet` | Validates model names against `control_plane.route.launch_refusal`, enforces scout tiering, and caps concurrent writers |
 | `subagent-no-ask` | `fleet` | Denies interactive question, permission, and secret popups across all supported hosts |
-| `watch-guard` | `fleet` | Blocks passive PR watching on auto-landed repos, and any PR watch or bound PR sweep from a chat a person reads (it goes to the background `pr-plumber` lane) |
+| `watch-guard` | `fleet` | Blocks passive PR watching on auto-landed repos, and any PR watch or bound PR sweep from a chat a person reads (use GitHub auto-merge or the repo's auto-lander instead) |
 | `session-guard` | none | Not wired: a chat has no size limit, auto-compact makes the room. It told a chat to hand over at a token or item count |
-| `ask-check` | `fleet` | Bounces closing replies that needlessly ask for permission on reversible DEV work, and closes that are only a PR ticker in a chat a person reads. `SISO_ROLE=exec` always guards a chat; `pr-plumber` or `builder` never |
+| `ask-check` | `fleet` | Bounces closing replies that needlessly ask for permission on reversible DEV work, and closes that are only a PR ticker in a chat a person reads. `SISO_ROLE=exec` always guards a chat; `builder` never |
 | `end-check` | `fleet` | Runs `.agents/hooks/stop-verify.sh` on Codex/Antigravity turn end when code changed |
 
 `hooks.manifest.json` is the single machine-readable event map (`layers.json` enforces a single copy across `agent-os`). Deprecated `ralph-loop` has been removed.

@@ -29,7 +29,7 @@ the last thing you did or said.
   explain it in a few words the first time.
 - Use numbers with a comparison: "4 seconds, down from 11".
 - Give times in real units and say the worst case.
-- Say what people can do now, never which pull request merged. Those belong to `pr-plumber`.
+- Say what people can do now, never which pull request merged. Auto-merge handles the landing.
 - A win says what works now and how you know. If you have not seen it working,
   write "shipped, not seen working yet".
 - For an error: the cause, then the fix, in a flat tone.
