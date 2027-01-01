@@ -1020,20 +1020,34 @@ def pass_steps_at_head(gd, full_head, short_head, last_check, extra=()):
 
 def build_relay(root, goal, nxt, blockers, *, parent=None, lineage_root=None, hop=None,
                 working_set=None, open_waits=None, done_when=None, route=None,
-                do_not_redo=None, decisions=None):
-    name = repo_name(root)
-    full_head, branch = head_branch(root)
-    mb, ref = merge_base(root)
-    st = git_state(root, commits=3, at=(full_head, branch), base=(mb, ref))
-    files = changed_files(root, mb or "HEAD")
-    leases = lease_list(root, name)
-    last = None
-    sp = state_path(root)
-    if sp and sp.is_file():
-        data = load_json(sp.read_text(errors="replace"))
-        if isinstance(data, dict):
-            last = {k: data.get(k) for k in ("verdict", "head", "base", "tests", "ran", "fails")}
-            last["stale"] = str(data.get("head"))[:10] != st["head"]
+                do_not_redo=None, decisions=None, is_git=None):
+    root = Path(root).resolve()
+    if is_git is None:
+        is_git = repo_root(root) is not None
+    if is_git:
+        name = repo_name(root)
+        full_head, branch = head_branch(root)
+        mb, ref = merge_base(root)
+        st = git_state(root, commits=3, at=(full_head, branch), base=(mb, ref))
+        files = changed_files(root, mb or "HEAD")
+        leases = lease_list(root, name)
+        last = None
+        sp = state_path(root)
+        if sp and sp.is_file():
+            data = load_json(sp.read_text(errors="replace"))
+            if isinstance(data, dict):
+                last = {k: data.get(k) for k in ("verdict", "head", "base", "tests", "ran", "fails")}
+                last["stale"] = str(data.get("head"))[:10] != st["head"]
+    else:
+        name = root.name or "workspace"
+        full_head, branch = "", "-"
+        mb, ref = None, None
+        st = {"branch": "-", "head": "-", "upstream": None, "ahead": None, "behind": None,
+              "dirty_count": 0, "dirty": [], "commits": []}
+        files = []
+        leases = lease_list(root, name)
+        last = None
+        sp = None
 
     clean_parent = redact(one_line(parent, 80)) if parent else None
     clean_root = redact(one_line(lineage_root or parent, 80)) if (lineage_root or parent) else None
@@ -1051,7 +1065,8 @@ def build_relay(root, goal, nxt, blockers, *, parent=None, lineage_root=None, ho
     clean_done = redact(one_line(done_when, 200)) if done_when else None
     clean_route = redact(one_line(route, 200)) if route else None
 
-    pack = {"schema": SCHEMA + "/relay", "repo": name, "root": str(root), "branch": st["branch"],
+    pack = {"schema": SCHEMA + "/relay", "git": "ok" if is_git else "none",
+            "repo": name, "root": str(root), "branch": st["branch"],
             "head": st["head"], "upstream": ref, "merge_base": (mb or "")[:10], "ahead": st["ahead"],
             "behind": st["behind"], "dirty_count": st["dirty_count"], "changed_files": files,
             "changed_count": len(files), "recent_commits": st["commits"],
@@ -1074,9 +1089,12 @@ def render_relay(p):
     lc = p["last_check"]
     lin = p.get("lineage") or {}
     L = ["# siso-chain relay pack (fresh runner: read this, not the old transcript)",
-         f"repo: {p['repo']}  root: {p['root']}",
-         f"branch: {p['branch']}  head: {p['head']}  vs {p['upstream'] or '-'} (merge-base {p['merge_base'] or '-'}) "
-         f"ahead={p['ahead']} behind={p['behind']} dirty={p['dirty_count']}"]
+         f"repo: {p['repo']}  root: {p['root']}"]
+    if p.get("git") == "none":
+        L.append("git: none")
+    else:
+        L.append(f"branch: {p['branch']}  head: {p['head']}  vs {p['upstream'] or '-'} (merge-base {p['merge_base'] or '-'}) "
+                 f"ahead={p['ahead']} behind={p['behind']} dirty={p['dirty_count']}")
     if lin.get("parent") or lin.get("root") or lin.get("hop", 1) > 1:
         L.append(f"lineage: hop={lin.get('hop', 1)} parent={lin.get('parent') or '-'} root={lin.get('root') or '-'}")
     L.append(f"goal: {p['goal']}")
@@ -1103,11 +1121,14 @@ def render_relay(p):
         L.append(f"decisions ({len(p['decisions'])}):")
         L += [f"  - {d}" for d in p["decisions"]]
     L.append(f"leases[{p['leases']['status']}]: " + (", ".join(p["leases"]["detail"]) or "none"))
-    L.append("recent commits:")
-    L += [f"  {c}" for c in p["recent_commits"]]
-    L.append(f"changed files ({p['changed_count']}):")
-    L += [f"  {f}" for f in p["changed_files"]]
-    L.append("start: siso-orient --repo <root>  then  siso-chain check --repo <root>")
+    if p.get("git") == "none":
+        L.append("start: cd <root>  (workspace mode; pass --repo <git-checkout> for siso-orient / siso-chain check)")
+    else:
+        L.append("recent commits:")
+        L += [f"  {c}" for c in p["recent_commits"]]
+        L.append(f"changed files ({p['changed_count']}):")
+        L += [f"  {f}" for f in p["changed_files"]]
+        L.append("start: siso-orient --repo <root>  then  siso-chain check --repo <root>")
     return "\n".join(L)
 
 
@@ -1229,8 +1250,12 @@ def note_relay(args, size):
 
 def cmd_relay(args):
     root = repo_root(args.repo)
-    if not root:
-        return emit_error(args, "relay-pack", "not a git checkout (use --repo)")
+    is_git = root is not None
+    if not is_git:
+        cand = Path(os.path.expanduser(args.repo or ".")).resolve()
+        if not cand.exists():
+            return emit_error(args, "relay-pack", f"path does not exist: {args.repo}")
+        root = cand if cand.is_dir() else cand.parent
     if not (args.goal or "").strip():
         return emit_error(args, "relay-pack", "--goal is required and non-empty")
     try:
@@ -1240,6 +1265,7 @@ def cmd_relay(args):
             working_set=args.working_set, open_waits=args.wait,
             done_when=args.done_when, route=args.route,
             do_not_redo=args.do_not_redo, decisions=args.decision,
+            is_git=is_git,
         )
     except ValueError as e:
         return emit_error(args, "relay-pack", str(e))

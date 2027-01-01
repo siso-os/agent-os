@@ -481,6 +481,49 @@ class Relay(ChainBase):
                 rc, _, err = self.run_cli("relay-pack", "--goal", "g", "--wait", bad_wait)
                 self.assertEqual(rc, 2, err)
 
+    def test_relay_pack_succeeds_in_both_git_repo_and_non_git_workspace(self):
+        # 1. Non-git multi-repo workspace root (e.g. ~/Workspace) succeeds with git: none
+        ws = self.tmp / "MultiRepo_Workspace"
+        ws.mkdir()
+        args = ("relay-pack", "--goal", "keep always-on owners healthy", "--next", "rotate overseer",
+                "--parent", "thread-p1", "--hop", "2", "--decision", "move owners off laptop",
+                "--do-not-redo", "preflight:PASS")
+        rc_t, text_out, err_t = self.run_cli(*args, cwd=ws)
+        self.assertEqual(rc_t, 0, text_out + err_t)
+        self.assertLessEqual(len(text_out.rstrip("\n").encode()), 4096)
+        self.assertIn("repo: MultiRepo_Workspace", text_out)
+        self.assertIn("git: none", text_out)
+        self.assertIn("goal: keep always-on owners healthy", text_out)
+        self.assertIn("do_not_redo (PASS @ HEAD): preflight:PASS", text_out)
+
+        rc_j, data = self.chain_json(*args, cwd=ws)
+        self.assertEqual(rc_j, 0, data)
+        self.assertEqual(data["git"], "none")
+        self.assertEqual(data["repo"], "MultiRepo_Workspace")
+        self.assertEqual(data["root"], str(ws))
+        self.assertEqual((data["branch"], data["head"], data["dirty_count"]), ("-", "-", 0))
+        self.assertEqual((data["changed_files"], data["recent_commits"]), ([], []))
+        self.assertEqual(data["lineage"]["hop"], 2)
+
+        # 2. Passing --repo <git-repo> from a non-git cwd still enriches full git state
+        self.write("bin/foo.py", FOO + "\n# dirty\n")
+        rc_g, gdata = self.chain_json("relay-pack", "--repo", str(self.repo), "--goal", "git enriched", cwd=ws)
+        self.assertEqual(rc_g, 0, gdata)
+        self.assertEqual(gdata["git"], "ok")
+        self.assertEqual(gdata["branch"], "feat/x")
+        self.assertNotIn(gdata["head"], ("-", "?", ""))
+        self.assertEqual(gdata["dirty_count"], 1)
+        self.assertIn("bin/foo.py", gdata["changed_files"])
+
+        # 3. Inside a git repo directly also succeeds with git: ok
+        rc_d, ddata = self.chain_json("relay-pack", "--goal", "inside git repo")
+        self.assertEqual(rc_d, 0, ddata)
+        self.assertEqual((ddata["git"], ddata["branch"], ddata["dirty_count"]), ("ok", "feat/x", 1))
+
+        # 4. Nonexistent --repo path still fails closed (exit 2)
+        rc_bad, _, err_bad = self.run_cli("relay-pack", "--repo", str(self.tmp / "does-not-exist"), "--goal", "g", cwd=ws)
+        self.assertEqual(rc_bad, 2, err_bad)
+
     def test_relay_pack_fit_trims_working_set_before_goal_and_never_exceeds_4kb(self):
         """IDEA-097: fit_relay trims working_set before goal text, and extreme payloads stay <= 4096 bytes."""
         # 1. Construct a payload slightly over 4096 bytes so working_set trims while goal stays intact!

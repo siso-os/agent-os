@@ -44,6 +44,43 @@ REMOTE = CONFIG.get('remote') or {'00000000-0000-0000-0000-000000000002': 'mac-m
 REMOTE_DB = '~/.t3/userdata/' + CONFIG.get('remote_db', 'state.sqlite')
 REMOTE_TIMEOUT = 20
 ASK = f"a question to {fleet_overlay.load('fleet_overlay').get('owner', 'the owner')}"
+
+
+def local_env_id(env_file=None):
+    """This machine's T3 environment id, from $SISO_T3_ENV_ID or ~/.t3/userdata/environment-id."""
+    override = os.environ.get('SISO_T3_ENV_ID', '').strip()
+    if override:
+        return override
+    path = env_file or str(DATA / 'environment-id')
+    try:
+        return open(path, encoding='utf-8').read().strip() or None
+    except OSError:
+        return None
+
+
+def _load_roster(path=None):
+    try:
+        return json.load(open(path or ROSTER, encoding='utf-8'))
+    except (OSError, ValueError):
+        return {}
+
+
+def remote_hosts(roster=None, local_env=None):
+    """Map of remote T3 environment id -> ssh host, merging REMOTE and fleet.json machines while excluding this host."""
+    me = local_env_id() if local_env is None else local_env
+    remotes = dict(REMOTE)
+    r = _load_roster() if roster is None else roster
+    aliases = r.get('ssh_alias') or {}
+    for m in r.get('machines', []):
+        env = m.get('env')
+        if not env or env == me or m.get('via'):
+            continue
+        host = m.get('ssh') or m.get('ssh_host') or aliases.get(m.get('name'))
+        if host:
+            remotes.setdefault(env, host)
+    if me:
+        remotes.pop(me, None)
+    return remotes
 p = lambda s: D.fromisoformat(s.replace('Z', '+00:00'))
 mins = lambda s: round((NOW - p(s)).total_seconds() / 60) if s else None
 ago = lambda m: '?' if m is None else f'{m} min' if m < 120 else f'{m // 60} h' if m < 2880 else f'{m // 1440} d'
@@ -123,9 +160,10 @@ class Rows(list):
 
 
 def connect(env=None):
-    """The T3 database a thread lives in: this machine's, or the Mini's over ssh."""
-    if env in REMOTE:
-        return Remote(REMOTE[env])
+    """The T3 database a thread lives in: this machine's, or another host's over ssh."""
+    remotes = remote_hosts()
+    if env in remotes:
+        return Remote(remotes[env])
     return sqlite3.connect(f'file:{DB}?mode=ro', uri=True, timeout=5)
 
 
@@ -176,49 +214,85 @@ def is_stopped(run, quiet_min, next_line, status):
     return run not in ACTIVE and (quiet_min is None or quiet_min >= STOPPED_MIN) and doable(next_line, status)
 
 
-def roster_owners():
-    """thread id -> title for factory/fleet.json's owners on this machine (the laptop's T3)."""
-    try:
-        r = json.load(open(ROSTER, encoding='utf-8'))
-    except (OSError, ValueError):
-        return {}
-    env = {m['name']: m.get('env') for m in r.get('machines', [])}
-    return {o['thread']: o['title'] for o in r.get('owners', []) if env.get(o['machine']) in (LAPTOP_ENV, None)}
+def roster_owners(roster=None):
+    """thread id -> title for every standing owner in factory/fleet.json (on any machine: laptop, mini, pitt-mac, ...)."""
+    r = _load_roster() if roster is None else roster
+    return {o['thread']: o['title'] for o in r.get('owners', []) if o.get('thread') and o.get('title')}
 
 
-def threads(db, lanes, open_env=connect, owners=None):
-    """One row per lane thread and standing owner. A lane on another machine is read there (open_env); if that
+def roster_owner_envs(roster=None):
+    """thread id -> T3 environment id for each standing owner in factory/fleet.json (explicit owner.env, else machine.env)."""
+    r = _load_roster() if roster is None else roster
+    env_by_machine = {m['name']: m.get('env') for m in r.get('machines', []) if m.get('name')}
+    out = {}
+    for o in r.get('owners', []):
+        tid = o.get('thread')
+        if not tid:
+            continue
+        env = o.get('env') or env_by_machine.get(o.get('machine'))
+        if env:
+            out[tid] = env
+    return out
+
+
+def threads(db, lanes, open_env=connect, owners=None, local_env=None):
+    """One row per lane thread and standing owner. A lane or owner on another machine is read there (open_env); if that
     machine can't be reached its row says run 'unreachable' and it is never stopped."""
     home = db
+    roster = _load_roster() if owners is None else {}
+    remotes = remote_hosts(roster=roster, local_env=local_env)
     env_of = {v['thread']: v.get('env') for v in lanes.values()}
     conns = {}
     wanted = {v['thread']: 'lane ' + k for k, v in lanes.items()}
     q = lambda sql, *a: home.execute(sql, a).fetchall()
-    for tid, title in (roster_owners() if owners is None else owners).items():
-        if q("select 1 from orchestration_v2_projection_threads where thread_id = ? and archived_at is null "
-             "and deleted_at is null", tid):
+    if owners is None:
+        owner_titles = roster_owners(roster)
+        owner_envs = roster_owner_envs(roster)
+    else:
+        owner_titles, owner_envs = {}, {}
+        for tid, spec in owners.items():
+            if isinstance(spec, dict):
+                owner_titles[tid] = spec.get('title', tid)
+                if spec.get('env'):
+                    owner_envs[tid] = spec['env']
+            else:
+                owner_titles[tid] = spec
+    for tid, env in owner_envs.items():
+        env_of.setdefault(tid, env)
+    for tid, title in owner_titles.items():
+        if env_of.get(tid) in remotes:
+            wanted.setdefault(tid, title)
+        elif q("select 1 from orchestration_v2_projection_threads where thread_id = ? and archived_at is null "
+               "and deleted_at is null", tid):
             wanted.setdefault(tid, title)
     rows = []
     for tid, name in wanted.items():
         env = env_of.get(tid)
-        if env in REMOTE:
+        live_only = not name.startswith('lane ')
+        if env in remotes:
             try:
-                rows.append(thread_row(conns.setdefault(env, open_env(env)), tid, name, lanes, where=REMOTE[env]))
+                row = thread_row(conns.setdefault(env, open_env(env)), tid, name, lanes,
+                                 where=remotes[env], live_only=live_only)
+                if row:
+                    rows.append(row)
             except Unreachable as e:
                 rows.append({'thread': tid, 'name': name, 'run': 'unreachable', 'quiet_min': None, 'waits': [],
-                             'open_prs': [], 'where': REMOTE[env], 'error': str(e), 'stopped': False,
+                             'open_prs': [], 'where': remotes[env], 'error': str(e), 'stopped': False,
                              **({'next': lanes[name[5:]]['next'], 'needs': lanes[name[5:]]['needs']}
                                 if name.startswith('lane ') else {})})
             continue
-        row = thread_row(home, tid, name, lanes)
+        row = thread_row(home, tid, name, lanes, live_only=live_only)
         if row:
             rows.append(row)
     return rows
 
 
-def thread_row(db, tid, name, lanes, where=None):
+def thread_row(db, tid, name, lanes, where=None, live_only=False):
     q = lambda sql, *a: db.execute(sql, a).fetchall()
-    t = q('select payload_json from orchestration_v2_projection_threads where thread_id = ?', tid)
+    sql = 'select payload_json from orchestration_v2_projection_threads where thread_id = ?'
+    if live_only:
+        sql += ' and archived_at is null and deleted_at is null'
+    t = q(sql, tid)
     if not t:
         return None
     payload = json.loads(t[0][0])

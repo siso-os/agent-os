@@ -273,12 +273,34 @@ def open_db(machine):
     return pulse.connect()
 
 
+def entry_machine(entry, roster, default=None):
+    """Machine name owning a roster row: explicit `env` matching a roster machine wins, else explicit `machine`,
+    else `default`."""
+    env = entry.get('env')
+    if env:
+        for m in roster.get('machines', []):
+            if m.get('env') == env and m.get('name'):
+                return m['name']
+    return entry.get('machine') or default
+
+
+def in_separate_env(entry, roster):
+    """True when a roster entry explicitly declares a T3 `env` different from its host machine's default `env`."""
+    env = entry.get('env')
+    if not env:
+        return False
+    machine_env = {m['name']: m.get('env') for m in roster.get('machines', []) if m.get('name')}
+    host_env = machine_env.get(entry_machine(entry, roster))
+    return bool(host_env and env != host_env)
+
+
 def roster_leads(roster):
-    """The roster's leads that are not also owners, each with a `machine` (the roster's first machine unless it names
-    one) and a `title` (its `name`), so they read like the other roster rows."""
+    """The roster's leads that are not also owners, each with a `machine` (explicit `env` matching a roster machine,
+    else explicit `machine`, else the roster's first machine) and a `title` (its `name`), so they read like the other
+    roster rows."""
     owned = {o['thread'] for o in roster.get('owners', [])}
     first = (roster.get('machines') or [{}])[0].get('name')
-    return [{**d, 'machine': d.get('machine', first), 'title': d.get('title', d.get('name', '?'))}
+    return [{**d, 'machine': entry_machine(d, roster, default=first), 'title': d.get('title', d.get('name', '?'))}
             for d in roster.get('leads', []) if d['thread'] not in owned]
 
 
@@ -324,10 +346,10 @@ def read_machine(machine, roster, open_db=open_db, list_services=services, list_
         m['error'] = err[len(host) + 2:] if err.startswith(host + ': ') else err[:80]   # Remote already cut ssh's line to 80; drop its host prefix so the line itself shows
         return m
     m['reachable'] = True
-    owners = {o['thread']: o for o in roster.get('owners', []) if o['machine'] == machine['name']}
+    owners = {o['thread']: o for o in roster.get('owners', []) if entry_machine(o, roster) == machine['name']}
     leads = {d['thread']: d for d in roster_leads(roster) if d['machine'] == machine['name']}
-    desks = {d['thread']: d for d in roster.get('desks', []) if d['machine'] == machine['name']}
-    timers = {d['thread']: d for d in roster.get('timers', []) if d['machine'] == machine['name']}
+    desks = {d['thread']: d for d in roster.get('desks', []) if entry_machine(d, roster) == machine['name']}
+    timers = {d['thread']: d for d in roster.get('timers', []) if entry_machine(d, roster) == machine['name']}
     for r in rows:
         m['helpers'] = r.pop('helpers') or 0
         if machine.get('client'):
@@ -707,7 +729,7 @@ def flags(machines, roster):
                     f"runs {s['program']}")
         found = {t['id'] for t in m['threads']}
         for r in roster.get('owners', []) + roster_leads(roster) + roster.get('desks', []) + roster.get('timers', []):
-            if r['machine'] == m['name'] and r['thread'] not in found:
+            if entry_machine(r, roster) == m['name'] and r['thread'] not in found and not in_separate_env(r, roster):
                 add('MISSING', m['name'], r['thread'], f"{r['title']} is not an unsettled thread here",
                     'not an unsettled thread here')
     for house, n in sorted(jobs.items()):
@@ -730,7 +752,7 @@ def fleet(roster, open_db=open_db, list_services=services, list_leases=None, sil
     owners = roster.get('owners', [])
     return {'at': NOW.strftime('%Y-%m-%dT%H:%MZ'), 'owners_in_roster': len(owners),
             'owners_found': sum(o['thread'] in found for o in owners),
-            'owners_awake': sum(o['thread'] in found and not sleeps.get(o['machine'], True) for o in owners),
+            'owners_awake': sum(o['thread'] in found and not sleeps.get(entry_machine(o, roster), True) for o in owners),
             'jobs': sum(t['kind'] == 'JOB' for m in machines for t in m['threads']),
             'chats': sum(t['kind'] == 'CHAT' for m in machines for t in m['threads']),
             'machines': machines, 'flags': fl,
