@@ -474,7 +474,9 @@ class MachineAuditTests(unittest.TestCase):
                 f" 8501  9999 40960  0.0    02:00:00 /opt/google/chrome/chrome --headless=new --user-data-dir={leak_profile} about:blank",
             ])
             procs = mod.parse_ps_rows(ps_text)
-            with mock.patch.dict(os.environ, {"HOME": home}):
+            # Patch out /tmp disposable roots because TemporaryDirectory() lives under /tmp on stock Linux runners.
+            with mock.patch.dict(os.environ, {"HOME": home}), \
+                    mock.patch.object(mod, "DISPOSABLE_CHROME_ROOTS", ("/nonexistent-tmp-root/",)):
                 orphans = mod.detect_orphaned_chrome(
                     procs,
                     min_age_s=600,
@@ -517,7 +519,9 @@ class MachineAuditTests(unittest.TestCase):
                 f" 4601  7777  4096  0.0    04:00:00 /usr/bin/postgres -D {d_agent_tmp}",
             ])
             procs = mod.parse_ps_rows(ps_text)
-            with mock.patch.dict(os.environ, {"HOME": home}):
+            # Patch out /tmp disposable roots because TemporaryDirectory() lives under /tmp on stock Linux runners.
+            with mock.patch.dict(os.environ, {"HOME": home}), \
+                    mock.patch.object(mod, "DISPOSABLE_PG_ROOTS", ("/nonexistent-tmp-root/",)):
                 orphans = mod.detect_orphaned_pg(procs, min_age_s=1800)
                 self.assertEqual([o["pid"] for o in orphans], [4101, 4201, 4301])
                 killed = []
