@@ -129,7 +129,7 @@ test('Codex and Antigravity run it when a turn ends; Claude does not, because ea
   assert.ok(!profiles.claude.events.Stop.some((e) => e.hook === 'end-check'));
 });
 
-test('Codex Stop also blocks a needless DEV permission ask once when repo checks are clean, and leaves real walls alone', (t) => {
+test('Codex Stop blocks a needless DEV permission ask up to twice when repo checks are clean, stops at cap 2, and leaves real walls alone', (t) => {
   const { dir } = repo(t);
   const stateHome = mkdtempSync(join(tmpdir(), 'end-check-codex-ask-'));
   t.after(() => { environment = {}; rmSync(stateHome, { recursive: true, force: true }); });
@@ -140,10 +140,17 @@ test('Codex Stop also blocks a needless DEV permission ask once when repo checks
   }));
   assert.equal(blocked.decision, 'block');
   assert.match(blocked.reason, /already given you permission|already said yes/);
-  assert.equal(codex(dir, {
+  const second = JSON.parse(codex(dir, {
     session_id: 'codex-1',
     stop_hook_active: true,
     last_assistant_message: 'Say go and I will ship it.'
+  }));
+  assert.equal(second.decision, 'block');
+  assert.match(second.reason, /Second send-back \(2\/2\)/);
+  assert.equal(codex(dir, {
+    session_id: 'codex-1',
+    stop_hook_active: true,
+    last_assistant_message: 'Standing by for your go.'
   }), '');
   assert.equal(codex(dir, {
     session_id: 'codex-2',
@@ -152,6 +159,9 @@ test('Codex Stop also blocks a needless DEV permission ask once when repo checks
   const logged = readFileSync(join(stateHome, 'ask-check.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
   assert.equal(logged[0].host, 'codex');
   assert.equal(logged[1].host, 'codex');
+  assert.equal(logged[1].bounce, 2);
+  assert.equal(logged[2].host, 'codex');
+  assert.equal(logged[2].still, 'Standing by for your go.');
 });
 
 test('default stop-verify timeout budget is 60s and respects explicit SISO_STOP_VERIFY_TIMEOUT_MS override', (t) => {
