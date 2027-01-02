@@ -3,7 +3,7 @@
 come back. Read-only everywhere.
 
 Usage: releases.py [days]   (default 30)
-Writes factory/releases.json. Raw rows are kept (every release, every change's landed and LIVE times) so any window
+Writes factory/releases.json (or SISO_RELEASES_OUT when set). Raw rows are kept (every release, every change's landed and LIVE times) so any window
 can be re-cut later. Times, shas, counts and labels only: no client data.
 
 Which house has which source, and where, is in factory/overlay/bin-releases.json (private). The three kinds of source:
@@ -17,15 +17,16 @@ Which house has which source, and where, is in factory/overlay/bin-releases.json
 A change's LIVE time is the first forward release whose GitHub compare from the release before it contains the
 change's merge commit. LIVE moving backward (compare says "behind") counts as the release before it breaking LIVE.
 """
-import json, os, re, subprocess, sys
+import json, os, re, subprocess, sys, tempfile
 from datetime import datetime as D, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import fleet_overlay  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(ROOT, 'factory', 'releases.json')
-DAYS = int(sys.argv[1]) if len(sys.argv) > 1 else 30
+DEFAULT_OUT = os.path.join(ROOT, 'factory', 'releases.json')
+OUT = os.path.expanduser(os.environ.get('SISO_RELEASES_OUT', '').strip()) or DEFAULT_OUT
+DAYS = 30
 NOW = D.now(timezone.utc)
 SINCE = NOW - timedelta(days=DAYS)
 p = lambda s: D.fromisoformat(s.replace('Z', '+00:00'))
@@ -187,26 +188,81 @@ def pct(xs, q):
 
 # GitHub compares are cached outside the repo: a pair of shas never changes, and the cache is 0.5 MB of shas.
 CACHE = os.path.expanduser('~/SISO_Workspace/_data/scratch/factory-board/compare-cache.json')
-data = json.load(open(OUT, encoding='utf-8')) if os.path.exists(OUT) else {'houses': {}}
-cache = data.pop('compare_cache', None) or (json.load(open(CACHE)) if os.path.exists(CACHE) else {})
 SOURCES = {'box-logs': box_logs, 'row-file': row_file, 'lane-reflog': lane_reflog}
-for house, cfg in fleet_overlay.load('releases').get('houses', {}).items():
+data = {'houses': {}}
+
+
+def load_prior_data(out_path=OUT, default_out=DEFAULT_OUT):
+    if os.path.exists(out_path):
+        with open(out_path, encoding='utf-8') as f:
+            return json.load(f)
+    if os.path.abspath(out_path) != os.path.abspath(default_out) and os.path.exists(default_out):
+        with open(default_out, encoding='utf-8') as f:
+            return json.load(f)
+    return {'houses': {}}
+
+
+def write_json_atomic(path, payload, *, ensure_ascii=False):
+    target = os.path.abspath(path)
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_path = tempfile.mkstemp(prefix='.releases.', suffix='.tmp', dir=parent)
     try:
-        rows, events = SOURCES[cfg['source']](house, cfg)
-        h = measure(house, cfg['repo'], rows, events, cache)
-    except Exception as e:
-        print(f'{house}: BLOCKED ({e})')
-        data['houses'].setdefault(house, {})['blocked'] = str(e)[:200]
-        continue
-    h['measured_at'] = iso(NOW)
-    data['houses'][house] = h
-    hrs = [v['hours'] for v in h['live'].values()]
-    restore = [b['restore_min'] for b in h['broke'] if b['restore_min'] is not None]
-    print(f"{house}: {len(hrs)} changes reached LIVE in {DAYS} d, landed to LIVE typical {pct(hrs, .5)} h, "
-          f"slow end {pct(hrs, .9)} h; {len(h['not_live_yet'])} landed not on LIVE yet; "
-          f"{len(h['broke'])} of {h['swapped']} releases broke LIVE; put back typical {pct(restore, .5)} min")
-data['measured_at'] = iso(NOW)
-json.dump(data, open(OUT, 'w', encoding='utf-8'), ensure_ascii=False)
-os.makedirs(os.path.dirname(CACHE), exist_ok=True)
-json.dump(cache, open(CACHE, 'w'))
-print(OUT)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(payload, f, ensure_ascii=ensure_ascii)
+            f.flush()
+            os.fsync(f.fileno())
+        if os.path.exists(target):
+            try:
+                os.chmod(tmp_path, os.stat(target).st_mode & 0o777)
+            except OSError:
+                pass
+        os.replace(tmp_path, target)
+    except BaseException:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        raise
+
+
+def main(argv=None):
+    global DAYS, NOW, SINCE, data
+    args = sys.argv[1:] if argv is None else argv
+    DAYS = int(args[0]) if args else 30
+    NOW = D.now(timezone.utc)
+    SINCE = NOW - timedelta(days=DAYS)
+    data = load_prior_data(OUT, DEFAULT_OUT)
+    data.setdefault('houses', {})
+    cache = data.pop('compare_cache', None)
+    if not cache:
+        if os.path.exists(CACHE):
+            with open(CACHE, encoding='utf-8') as f:
+                cache = json.load(f)
+        else:
+            cache = {}
+    for house, cfg in fleet_overlay.load('releases').get('houses', {}).items():
+        try:
+            rows, events = SOURCES[cfg['source']](house, cfg)
+            h = measure(house, cfg['repo'], rows, events, cache)
+        except Exception as e:
+            print(f'{house}: BLOCKED ({e})')
+            data['houses'].setdefault(house, {})['blocked'] = str(e)[:200]
+            continue
+        h['measured_at'] = iso(NOW)
+        data['houses'][house] = h
+        hrs = [v['hours'] for v in h['live'].values()]
+        restore = [b['restore_min'] for b in h['broke'] if b['restore_min'] is not None]
+        print(f"{house}: {len(hrs)} changes reached LIVE in {DAYS} d, landed to LIVE typical {pct(hrs, .5)} h, "
+              f"slow end {pct(hrs, .9)} h; {len(h['not_live_yet'])} landed not on LIVE yet; "
+              f"{len(h['broke'])} of {h['swapped']} releases broke LIVE; put back typical {pct(restore, .5)} min")
+    data['measured_at'] = iso(NOW)
+    write_json_atomic(OUT, data, ensure_ascii=False)
+    os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+    with open(CACHE, 'w', encoding='utf-8') as f:
+        json.dump(cache, f)
+    print(OUT)
+
+
+if __name__ == '__main__':
+    main()
