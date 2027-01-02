@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// DEPRECATED: replaced by siso-os/siso-ecosystem packages/compound/stop-gate.ts (siso-compound stop-check --hook).
+// DEPRECATED: replaced by siso-os/siso-ecosystem packages/scar-promote/compound/stop-gate.ts (siso-compound stop-check --hook).
 // continue-until-accept: opt-in, fail-open Stop hook (Claude Code / Codex). State, not prose, decides.
 // Blocks a stop only when <dir>/<session_id>.json holds an open ACCEPT ({"accept": "...", "green": false}) and the
 // last reply has no ⛔ pause. A `?` is no escape hatch; wording is never read beyond the ⛔ mark. On the 3rd hit it
@@ -45,7 +45,7 @@ export function decide(payload, dir = process.env.SISO_ACCEPT_DIR || path.join(o
 }
 
 if (import.meta.main) {
-  process.stderr.write('DEPRECATED: continue-until-accept is replaced by siso-os/siso-ecosystem packages/compound/stop-gate.ts (siso-compound stop-check --hook).\n');
+  process.stderr.write('DEPRECATED: continue-until-accept is replaced by siso-os/siso-ecosystem packages/scar-promote/compound/stop-gate.ts (siso-compound stop-check --hook).\n');
   try {
     const out = decide(JSON.parse(fs.readFileSync(0, 'utf8') || '{}'));
     if (out) process.stdout.write(JSON.stringify(out));

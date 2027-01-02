@@ -19,7 +19,7 @@ function writeStub(root, rel, tag) {
 function populateBedrock(root, tag, { withSmoke = true } = {}) {
   writeStub(root, 'packages/ui-verify/siso-ui.ts', tag);
   writeStub(root, 'packages/ui-verify/ui-gate.ts', tag);
-  writeStub(root, 'packages/shadow/api-parity-gate.ts', tag);
+  writeStub(root, 'packages/deploy/shadow/api-parity-gate.ts', tag);
   writeStub(root, 'packages/kit/toolchain.ts', tag);
   if (withSmoke) writeStub(root, 'packages/ui-verify/smoke.ts', tag);
 }
@@ -54,7 +54,7 @@ test('non-ui wrappers require only their own entrypoint and work on Bedrock with
     const env = { HOME: home, SISO_KIT_STORE: store };
     for (const [name, entry] of [
       ['siso-ui-fuzz', 'packages/ui-verify/ui-gate.ts'],
-      ['siso-api-fuzz', 'packages/shadow/api-parity-gate.ts'],
+      ['siso-api-fuzz', 'packages/deploy/shadow/api-parity-gate.ts'],
       ['siso-tools-doctor', 'packages/kit/toolchain.ts'],
     ]) {
       const res = runWrapper(name, repo, env);
@@ -89,7 +89,7 @@ test('wrappers prefer pinned kit.lock cache over an unpinned ~/Projects/siso-eco
     for (const [name, entry] of [
       ['siso-ui', 'packages/ui-verify/siso-ui.ts'],
       ['siso-ui-fuzz', 'packages/ui-verify/ui-gate.ts'],
-      ['siso-api-fuzz', 'packages/shadow/api-parity-gate.ts'],
+      ['siso-api-fuzz', 'packages/deploy/shadow/api-parity-gate.ts'],
       ['siso-tools-doctor', 'packages/kit/toolchain.ts'],
     ]) {
       const res = runWrapper(name, repo, env);
@@ -119,6 +119,26 @@ test('clean machine with kit.lock and no hydrated Bedrock fails closed naming th
       assert.match(res.stderr, new RegExp(REF), `${name} stderr must name pinned bedrockRef`);
       assert.match(res.stderr, new RegExp(`\\.cache/siso-kit/${REF}`), `${name} stderr must name cache hydration path`);
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('siso-api-fuzz remains backwards-compatible with pre-v3.51.3 packages/shadow/api-parity-gate.ts', () => {
+  const root = mkdtempSync(join(tmpdir(), 'det-wrappers-legacy-shadow-'));
+  try {
+    const repo = join(root, 'repo');
+    const home = join(root, 'home');
+    const store = join(root, 'store');
+    const pinned = join(store, REF);
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(home, { recursive: true });
+    writeFileSync(join(repo, 'kit.lock'), JSON.stringify({ kitVersion: '2.28.0', bedrockRef: REF }));
+    writeStub(pinned, 'packages/shadow/api-parity-gate.ts', 'legacy-3512');
+
+    const res = runWrapper('siso-api-fuzz', repo, { HOME: home, SISO_KIT_STORE: store });
+    assert.equal(res.status, 0, `siso-api-fuzz legacy failed: ${res.stderr}`);
+    assert.equal(res.stdout.trim(), 'legacy-3512:packages/shadow/api-parity-gate.ts');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

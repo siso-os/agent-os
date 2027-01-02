@@ -217,7 +217,7 @@ def _resolve_target_repo(event: dict[str, Any], failure_class: str) -> str:
         return "great-library"
     if any(tok in paths for tok in ("runtime/hooks", "runtime/skills", "work/evals", "work/rinse_queue", "fleet/")):
         return "agent-os"
-    if any(tok in paths for tok in ("packages/formal", "packages/wiring-gate", "packages/compound", "packages/flywheel")):
+    if any(tok in paths for tok in ("packages/formal", "packages/wiring-gate", "packages/scar-promote", "packages/compound", "packages/flywheel")):
         return "bedrock"
     if any(tok in paths for tok in ("bos/", "screens/", "apps/", "invoic", "billing")):
         return "agency-os"

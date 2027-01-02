@@ -242,7 +242,7 @@ PAPER_ROUTES = {
     "B08": (r"retrieval|agent (?:context|memory)|citation verification|world graph", r"packages/(?:atlas|agent-kit|fusion)/"),
     "B09": (r"documentation (?:drift|generation)|stale docs|knowledge compiler", r"packages/(?:knowledge|docgc)/"),
     "B10": (r"rollback|deployment|release rehearsal|canary rollout", r"packages/deploy/"),
-    "GQ-023": (r"review cost|(?:developer|agency) productivity|cost per (?:accepted )?task", r"packages/flywheel/|bin/siso-gq023"),
+    "GQ-023": (r"review cost|(?:developer|agency) productivity|cost per (?:accepted )?task", r"packages/(?:scar-promote/)?flywheel/|bin/siso-gq023"),
     "general": (r"white[ -]?papers?|paper (?:intake|inbox)|system cards?", r"packages/papers/"),
 }
 

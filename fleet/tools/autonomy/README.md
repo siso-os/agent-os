@@ -3,7 +3,7 @@
 ## Canonical stop-gate
 
 The canonical stop-gate lives in Bedrock (`siso-os/siso-ecosystem`):
-`packages/compound/stop-gate.ts` (`siso-compound stop-check --hook`).
+`packages/scar-promote/compound/stop-gate.ts` (`siso-compound stop-check --hook`).
 
 ## Deprecated scripts
 
