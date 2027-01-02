@@ -85,6 +85,8 @@ class OwnerBriefTests(unittest.TestCase):
         for query in CONTROLS:
             self.assertIsNone(route(query, ""), query)
         self.assertIsNone(route("CI", "packages/truth/index.ts"))
+        self.assertEqual(route("unrelated", "packages/knowledge/docgc/index.ts"), "B09")
+        self.assertEqual(route("unrelated", "packages/scar-promote/flywheel/cost-ledger.ts"), "GQ-023")
 
     def test_coverage_and_explicit_lookup_without_git(self):
         self.save()

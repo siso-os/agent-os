@@ -32,8 +32,8 @@
       "bin/siso-spell.ts",
       "bin/siso-familiar.ts",
       "src/spell-observe.ts",
-      "~/Projects/siso-ecosystem/packages/evolve/deflate.ts",
-      "~/Projects/siso-ecosystem/packages/god-questions/bin/siso-skill-ablate-run.ts"
+      "~/Projects/siso-ecosystem/packages/radar/evolve/deflate.ts",
+      "~/Projects/siso-ecosystem/packages/knowledge/god-questions/bin/siso-skill-ablate.ts"
     ],
     "schemas": [
       "siso.spell/1",

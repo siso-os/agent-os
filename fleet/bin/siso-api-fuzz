@@ -2,8 +2,10 @@
 # siso-runtime-sync: copy
 # Deterministic OpenAPI contract & differential fuzzer (oasdiff, fuzz, fuzz-single).
 set -eu
-ENTRY="packages/shadow/api-parity-gate.ts"
+ENTRY="packages/deploy/shadow/api-parity-gate.ts"
+LEGACY_ENTRY="packages/shadow/api-parity-gate.ts"
 ROOT=""
+RESOLVED_ENTRY=""
 
 find_kit_ref() {
   dir="$PWD"
@@ -25,13 +27,19 @@ try_root() {
   cand="$1"
   if [ -n "$cand" ] && [ -f "$cand/$ENTRY" ]; then
     ROOT="$cand"
+    RESOLVED_ENTRY="$ENTRY"
+    return 0
+  fi
+  if [ -n "$cand" ] && [ -f "$cand/$LEGACY_ENTRY" ]; then
+    ROOT="$cand"
+    RESOLVED_ENTRY="$LEGACY_ENTRY"
     return 0
   fi
   return 1
 }
 
 if [ -n "${SISO_BEDROCK:-}" ]; then
-  ROOT="$SISO_BEDROCK"
+  try_root "$SISO_BEDROCK" || true
 else
   REF=$(find_kit_ref 2>/dev/null || true)
   if [ -n "$REF" ]; then
@@ -53,7 +61,7 @@ else
     done
   fi
 fi
-if [ -z "$ROOT" ] || [ ! -f "$ROOT/$ENTRY" ]; then
+if [ -z "$ROOT" ] || [ -z "$RESOLVED_ENTRY" ] || [ ! -f "$ROOT/$RESOLVED_ENTRY" ]; then
   if [ -n "${REF:-}" ]; then
     echo "siso-api-fuzz: missing $ENTRY for kit.lock bedrockRef $REF (hydrate ~/.cache/siso-kit/$REF from siso-os/siso-ecosystem or set SISO_BEDROCK)" >&2
   else
@@ -61,4 +69,4 @@ if [ -z "$ROOT" ] || [ ! -f "$ROOT/$ENTRY" ]; then
   fi
   exit 2
 fi
-exec "${SISO_NODE:-node}" "$ROOT/$ENTRY" "$@"
+exec "${SISO_NODE:-node}" "$ROOT/$RESOLVED_ENTRY" "$@"

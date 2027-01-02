@@ -1,4 +1,4 @@
-// DEPRECATED: replaced by siso-os/siso-ecosystem packages/compound/stop-gate.ts (siso-compound stop-check --hook).
+// DEPRECATED: replaced by siso-os/siso-ecosystem packages/scar-promote/compound/stop-gate.ts (siso-compound stop-check --hook).
 // Install only in the selected seat's Stop command. No config writes.
 // Review each block by setting false_block to true or false in a copy of the log.
 import { readFileSync, appendFileSync } from 'node:fs';
@@ -41,7 +41,7 @@ export function pilot(payload, seat, dir) {
   return result;
 }
 if (import.meta.main) {
-  process.stderr.write('DEPRECATED: pilot-stop-hook is replaced by siso-os/siso-ecosystem packages/compound/stop-gate.ts (siso-compound stop-check --hook).\n');
+  process.stderr.write('DEPRECATED: pilot-stop-hook is replaced by siso-os/siso-ecosystem packages/scar-promote/compound/stop-gate.ts (siso-compound stop-check --hook).\n');
   const [mode, name] = process.argv.slice(2);
   if (mode === '--analyze' && name) console.log(JSON.stringify(analyze(readFileSync(name, 'utf8'))));
   else if (mode === '--enable-seat') {

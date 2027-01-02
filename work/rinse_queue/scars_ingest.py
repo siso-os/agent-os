@@ -198,7 +198,7 @@ def ingest_scars_payload(
             "kind": "vaccine" if kind == "bedrock_vaccine_candidate" else "rule",
             "pillar": target_repo,
             "adr0031_domain": target_repo,
-            "sub_pillar": "packages/vaccines" if kind == "bedrock_vaccine_candidate" else "packages/gates",
+            "sub_pillar": "packages/scar-promote/vaccines" if kind == "bedrock_vaccine_candidate" else "packages/gates",
             "tier": tier,
             "priority_score": priority_score,
             "licence": license_spdx,

@@ -289,20 +289,24 @@ certify)
   step_bg() { ( step "$@" ) >"$home/step-$1.log" 2>&1 & bg_pids+=($!); bg_names+=("$1"); }
   step_bg audit node packages/gates/bin/siso-gates.ts --repo . --fail-below T3 --tree "$tree" --out "$r/audit.json"
   step_bg every-test-runs node packages/truth/bin/siso-every-test-runs.ts --repo . --tree "$tree" --out "$r/every-test-runs.json"
-  step_bg seeds node packages/dst/bin/siso-dst-explore.ts --runs 2000 --tree "$tree" --out "$r/seeds.json"
+  dst_bin="packages/dst/bin/dst-explore.ts"
+  [ -f "$dst_bin" ] || dst_bin="packages/dst/bin/siso-dst-explore.ts"
+  step_bg seeds node "$dst_bin" --runs 2000 --tree "$tree" --out "$r/seeds.json"
   step_bg pass-k env SISO_TIME_SCALE=2 node packages/truth/bin/siso-pass-k.ts --repo . --k 3 --parallel --tree "$tree" \
     --cmd "TZ=UTC node bin/siso-test.ts --mode=cold --trace=off --concurrency=$pk_conc" --out "$r/pass-k.json"
   step_bg check node bin/siso-check.ts --push --no-cache --runs 3 --tree "$tree" --out "$r/check.json"
   step_bg mutants node packages/truth/bin/siso-ach-mutate.ts --repo . --invariants INVARIANTS.json --mutants mutants.json --jobs "$half" --tree "$tree" --out "$r/mutants-ledger.json"
   for i in "${!bg_pids[@]}"; do wait "${bg_pids[$i]}" || true; cat "$home/step-${bg_names[$i]}.log"; done
   run_file="docs/flywheel/RUN-$version.json"
-  step router sh -c "node packages/flywheel/bin/siso-next-work.ts --repo . --tree '$tree' --json > '$home/next.json'"
+  router_bin="packages/scar-promote/flywheel/bin/siso-next-work.ts"
+  [ -f "$router_bin" ] || router_bin="packages/flywheel/bin/siso-next-work.ts"
+  step router sh -c "node '$router_bin' --repo . --tree '$tree' --json > '$home/next.json'"
   # RUN-<version>.json: router verdict + input sha256s + refreshed summary (required by siso-flywheel-fresh) + planeSha256.
   # shellcheck disable=SC2016 # JavaScript template literal, not shell
-  step run-receipt env "RUN_OUT=$run_file" "RUN_NEXT=$home/next.json" "RUN_VERSION=$version" "RUN_TREE=$tree" "RUN_RDIR=$r" node --input-type=module -e '
+  step run-receipt env "RUN_OUT=$run_file" "RUN_NEXT=$home/next.json" "RUN_VERSION=$version" "RUN_TREE=$tree" "RUN_RDIR=$r" "RUN_ROUTER=$router_bin" node --input-type=module -e '
     import fs from "node:fs"; import crypto from "node:crypto";
     const fw = await import(process.cwd() + "/bin/siso-flywheel-fresh.ts");
-    const out = process.env.RUN_OUT, next = process.env.RUN_NEXT, version = process.env.RUN_VERSION, tree = process.env.RUN_TREE, r = process.env.RUN_RDIR;
+    const out = process.env.RUN_OUT, next = process.env.RUN_NEXT, version = process.env.RUN_VERSION, tree = process.env.RUN_TREE, r = process.env.RUN_RDIR, router = process.env.RUN_ROUTER;
     const nx = JSON.parse(fs.readFileSync(next, "utf8"));
     const readJ = (n) => JSON.parse(fs.readFileSync(`${r}/${n}`, "utf8"));
     const names = ["check.json", "pass-k.json", "audit.json", "every-test-runs.json", "mutants-ledger.json", "seeds.json"];
@@ -317,7 +321,7 @@ certify)
     };
     const planeSha256 = typeof fw.computePlaneSha256 === "function" ? fw.computePlaneSha256(process.cwd()) : undefined;
     const run = { schema: "siso.flywheel-run/1", version, tree, ...(planeSha256 ? { planeSha256 } : {}),
-      now: new Date().toISOString().replace(/\.\d+Z$/, "Z"), router: "packages/flywheel/bin/siso-next-work.ts",
+      now: new Date().toISOString().replace(/\.\d+Z$/, "Z"), router,
       state: nx.state, counts: nx.counts, inputs, refreshed, held: nx.held };
     fs.writeFileSync(out, JSON.stringify(run, null, 2) + "\n");'
   if [ -f "$run_file" ]; then
