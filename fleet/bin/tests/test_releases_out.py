@@ -1,5 +1,7 @@
 """Unit tests for SISO_RELEASES_OUT external state path handling in fleet/bin/releases.py."""
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import shutil
@@ -9,6 +11,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 BIN_DIR = Path(__file__).resolve().parent.parent
 RELEASES_PY = BIN_DIR / "releases.py"
@@ -250,6 +253,50 @@ class TestReleasesOut(unittest.TestCase):
 
         self.assertEqual(target.read_bytes(), original)
         self.assertEqual([p.name for p in target.parent.iterdir()], ["releases.json"])
+
+    def test_exec_as_main_populates_host_contract_globals(self):
+        seed_payload = {
+            "measured_at": "2026-12-01T00:00:00Z",
+            "houses": {"Beta": {"repo": "example-org/beta", "swapped": 2}},
+        }
+        seed_raw = (json.dumps(seed_payload, indent=2) + "\n").encode("utf-8")
+        self.default_out.write_bytes(seed_raw)
+
+        cache_file = self.home_dir / "SISO_Workspace" / "_data" / "scratch" / "factory-board" / "compare-cache.json"
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        cache_seed = {"1111111...2222222": {"status": "ahead", "shas": ["2222222"]}}
+        cache_file.write_text(json.dumps(cache_seed), encoding="utf-8")
+
+        state_out = self.tmp / "exec-state" / "releases.json"
+        script_path = self.bin_dir / "releases.py"
+        code = compile(script_path.read_text(encoding="utf-8"), str(script_path), "exec")
+        ns = {"__name__": "__main__", "__file__": str(script_path)}
+
+        saved_path = list(sys.path)
+        env_patch = {
+            "HOME": str(self.home_dir),
+            "SISO_OVERLAY": "0",
+            "SISO_RELEASES_OUT": str(state_out),
+        }
+        buf = io.StringIO()
+        try:
+            with mock.patch.dict(os.environ, env_patch, clear=False), \
+                 mock.patch.object(sys, "argv", [str(script_path), "14"]), \
+                 contextlib.redirect_stdout(buf):
+                exec(code, ns)
+        finally:
+            sys.path[:] = saved_path
+
+        for key in ("data", "cache", "OUT", "NOW", "SINCE"):
+            self.assertIn(key, ns)
+        self.assertEqual(ns["OUT"], str(state_out))
+        self.assertIsInstance(ns["NOW"], datetime)
+        self.assertIsInstance(ns["SINCE"], datetime)
+        self.assertEqual(ns["NOW"] - ns["SINCE"], timedelta(days=14))
+        self.assertEqual(ns["data"]["houses"]["Beta"]["swapped"], 2)
+        self.assertIn("measured_at", ns["data"])
+        self.assertEqual(ns["cache"], cache_seed)
+        self.assertEqual(self.default_out.read_bytes(), seed_raw)
 
 
 if __name__ == "__main__":

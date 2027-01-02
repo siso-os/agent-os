@@ -190,6 +190,7 @@ def pct(xs, q):
 CACHE = os.path.expanduser('~/SISO_Workspace/_data/scratch/factory-board/compare-cache.json')
 SOURCES = {'box-logs': box_logs, 'row-file': row_file, 'lane-reflog': lane_reflog}
 data = {'houses': {}}
+cache = {}
 
 
 def load_prior_data(out_path=OUT, default_out=DEFAULT_OUT):
@@ -227,7 +228,7 @@ def write_json_atomic(path, payload, *, ensure_ascii=False):
 
 
 def main(argv=None):
-    global DAYS, NOW, SINCE, data
+    global DAYS, NOW, SINCE, data, cache
     args = sys.argv[1:] if argv is None else argv
     DAYS = int(args[0]) if args else 30
     NOW = D.now(timezone.utc)
