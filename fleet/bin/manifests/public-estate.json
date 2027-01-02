@@ -1,6 +1,8 @@
 {
-  "latest": {"bedrock": "v3.51.0"},
+  "latest": {"bedrock": "v3.51.2"},
   "releases": {
+    "7dd13bd8048068d2c66e80dca6a8a2853bc37529": "v3.51.2",
+    "1803bd702a0b21bf06bbe5c6d06edb97bad67185": "v3.51.1",
     "da0691149904cda0b82170469c928ff00cbc8854": "v3.51.0",
     "0ced571a7c11af5ce680d3cbc938c1c1ddea8314": "v3.50.0",
     "9ab40642233cf9f50af2cbe80c0b112e4ed94e8c": "v3.49.0",
