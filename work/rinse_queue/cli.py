@@ -19,6 +19,7 @@ from typing import Any
 
 from work.rinse_queue.failure_to_gate import compile_failure_batch
 from work.rinse_queue.queue import RinseQueue, StateTransitionError, parse_utc
+from work.rinse_queue.scars_ingest import ingest_scars_file
 
 
 def _read_json_input(path_str: str) -> Any:
@@ -71,6 +72,17 @@ def _build_parser() -> argparse.ArgumentParser:
     p_comp.add_argument("--input", required=True, help="Path to failure event or batch JSON (or - for stdin)")
     p_comp.add_argument("--out", type=Path, default=None, help="Optional output file path for compiled gate specs")
     p_comp.add_argument("--json", action="store_true", help="Emit deterministic JSON output")
+
+    p_ing = sub.add_parser("ingest-scars", help="Ingest a siso.scars/1 SCARS.json into Bedrock candidates and rinse_queue shards")
+    p_ing.add_argument("--input", type=Path, required=True, help="Path to source SCARS.json (read-only)")
+    p_ing.add_argument("--source-label", default=None, help="Label for source repo (defaults to parent directory name)")
+    p_ing.add_argument("--target-repo", default=None, help="Optional ADR-0031 target repo override")
+    p_ing.add_argument("--only-id", action="append", default=None, help="Restrict ingestion to specific scar id (repeatable)")
+    p_ing.add_argument("--guards", default=None, help="Filter scars by guards value (e.g. tooling)")
+    p_ing.add_argument("--limit", type=int, default=None, help="Maximum accepted candidates to emit")
+    p_ing.add_argument("--enqueue-to", type=Path, default=None, help="Optional rinse_queue JSON path to enqueue emitted shards into")
+    p_ing.add_argument("--out", type=Path, default=None, help="Optional output file path for ingestion report JSON")
+    p_ing.add_argument("--json", action="store_true", help="Emit deterministic JSON output")
 
     p_status = sub.add_parser("status", help="Inspect queue counts, upcoming candidates, and verify receipt hashes")
     p_status.add_argument("--queue", type=Path, required=True, help="Path to queue state JSON file")
@@ -151,6 +163,22 @@ def main(argv: list[str] | None = None) -> int:
                 args.out.write_text(json.dumps(compiled, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
             _emit(compiled, as_json=as_json)
             return 0 if compiled["rejected_count"] == 0 else 1
+
+        if args.command == "ingest-scars":
+            ingested = ingest_scars_file(
+                args.input,
+                source_label=args.source_label,
+                target_repo_override=args.target_repo,
+                only_ids=set(args.only_id) if args.only_id else None,
+                guards_filter=args.guards,
+                limit=args.limit,
+                enqueue_to=args.enqueue_to,
+            )
+            if args.out is not None:
+                args.out.parent.mkdir(parents=True, exist_ok=True)
+                args.out.write_text(json.dumps(ingested, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+            _emit(ingested, as_json=as_json)
+            return 0 if ingested["rejected_count"] == 0 else 1
 
         if args.command == "status":
             if not args.queue.exists():

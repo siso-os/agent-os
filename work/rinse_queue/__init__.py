@@ -22,15 +22,23 @@ from work.rinse_queue.queue import (
     evaluate_admission_gates,
     verify_receipt,
 )
+from work.rinse_queue.scars_ingest import (
+    CANDIDATE_SCHEMA,
+    INGEST_SCHEMA,
+    ingest_scars_file,
+    ingest_scars_payload,
+)
 
 __all__ = [
     "ADR0031_REPOS",
     "ALLOWED_SPDX_LICENSES",
     "ALLOWED_TRANSITIONS",
+    "CANDIDATE_SCHEMA",
     "FAILURE_CLASSES",
     "FAILURE_EVENT_SCHEMA",
     "GATE_NAMES",
     "GATE_SPEC_SCHEMA",
+    "INGEST_SCHEMA",
     "QUEUE_SCHEMA",
     "RECEIPT_SCHEMA",
     "RULE_FAMILIES",
@@ -39,6 +47,8 @@ __all__ = [
     "compile_failure_batch",
     "compile_failure_event",
     "evaluate_admission_gates",
+    "ingest_scars_file",
+    "ingest_scars_payload",
     "scan_for_pii_or_secrets",
     "verify_receipt",
 ]

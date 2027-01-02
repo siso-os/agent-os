@@ -16,6 +16,7 @@ who may edit which files, which agent gets which job, what each agent sees, and 
 | Thread health | `thread_health.py` | Reads a JSON snapshot of threads and leases; flags oversized threads, frozen children, overlapping leases and double owners. `bin/t3-fleet-audit` reads a live T3 database instead. |
 | Code graph | `bin/siso-codegraph`, `tools/codegraph/` | Finds symbols, callers, near-duplicates and the tests a change can break, across repos. Also an MCP server: `bin/siso-codegraph-mcp`. |
 | Hooks | `../runtime/hooks/` (`fleet` profile) | Canonical Node hooks installed from `runtime/hooks/hooks.manifest.json`, holding merges until checks pass and enforcing fleet walls. |
+| Spend guard | [`bin/spend-guard.mjs`](bin/spend-guard.README.md) | Multi-project GCP VM, NAT, Cloud Run, Cloud Build, and Logs spending cut-off (`tick`, `look`, `check`, `nights`, `status`). |
 | Seats | [`siso-seats`](../runtime/hooks/bin/siso-seats) | Installs, updates and rolls back an agent's settings and hooks as one folder. |
 | Rust tools | `rust/` | `siso-room-fast`: is there room for one more job? [`siso-hook-fast`](rust/siso-hook-fast/README.md): answers the per-call hooks in under 1 ms at p50 when it can prove their answer. Coming in v0.2: `siso-codegraphd` (code graph) and `siso-history` (search over saved chats). |
 | Native tools | `native/`, `bin/siso-native` | Small C and Rust programs, built on first use and cached. |

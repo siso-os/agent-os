@@ -18,6 +18,7 @@ python3 -m work.rinse_queue enqueue --queue /tmp/rinse.json --input batch.json -
 python3 -m work.rinse_queue next --queue /tmp/rinse.json --limit 3 --claim --json
 python3 -m work.rinse_queue admit --queue /tmp/rinse.json --slug <slug> --evidence evidence.json --json
 python3 -m work.rinse_queue compile-failure --input failure.json --json
+python3 -m work.rinse_queue ingest-scars --input SCARS.json --source-label example-app --enqueue-to /tmp/rinse.json --json
 python3 -m work.rinse_queue status --queue /tmp/rinse.json --json
 ```
 
