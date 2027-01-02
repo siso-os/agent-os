@@ -63,7 +63,7 @@ The first sync asks for everything T3 Code still holds. Run the sync every day a
 | Command | What it does |
 |---|---|
 | `init` | Writes a starter config and prints the steps above. Never overwrites one. |
-| `sync [--days N \| --since YYYY-MM-DD] [--force]` | Asks each machine's T3 Code server for its daily usage, merges it into the ledger, copies the ledger to the mirrors and writes `status.json`. Exits 1 when a machine or a mirror failed; the ledger is still written. |
+| `sync [--days N \| --since YYYY-MM-DD] [--force] [--dry-run] [--json]` | Asks each machine's T3 Code server for its daily usage, reads any opt-in `externalSources[]` JSONL exports, merges them into the ledger, copies the ledger to the mirrors and writes `status.json`. Exits 1 when a machine, external source or mirror failed; the ledger is still written. `--dry-run` checks config and resolved paths without connecting or writing files. |
 | `report [--json]` | Lifetime total, by year, the last 12 months, by machine and by provider. A price covers ledger rows only. |
 | `status [--json] [--max-age-hours N]` | The last sync, per machine and mirror. Exits 1 when something failed, the last sync is older than 36 hours, or T3 Code shows over 5% less than the ledger holds for a machine. |
 
@@ -92,6 +92,7 @@ The first sync asks for everything T3 Code still holds. Run the sync every day a
 |---|---|
 | `ledgerDir` | Where `daily.jsonl`, `status.json` and the optional `backtrack.json` live. |
 | `machines[]` | `name` (yours to choose, used in every row), `url` (the T3 Code server, `ws://` or `wss://`), `tokenFile` (the session from the step above). Optional `rollup`: everything this machine reports belongs to that rollup. |
+| `externalSources[]` | Optional opt-in daily JSONL exports (for example Token Factory, Colab G4 GPU, ephemeral GCP boxes, Vertex or Cloud Run): `name` (unique across `machines` and `externalSources`), `path` (supports `~` and `$VAR`), optional `provider` fallback and optional `rollup`. |
 | `rollups[]` | See [Rollups](#rollups). |
 | `mirrors[]` | See [Mirrors](#mirrors). |
 | `windowDays` | Days each daily sync re-reads. Default 14. |
@@ -109,6 +110,7 @@ One machine can collect for all of them, as long as it can reach each T3 Code se
 - **A gap closes by itself.** Each machine's window reaches back to the day before its last good sync, up to `catchUpDays`. A collector that was off for a month asks for that month.
 - **A damaged ledger stops the sync.** If a line of `daily.jsonl` cannot be read, nothing is written, so a short history never replaces a long one. Restore the file from a mirror.
 - **A bad answer never gets in.** Token counts that are not whole, non-negative numbers stop that machine's sync.
+- **External JSONL sources obey the same rules.** Opt-in `externalSources[]` entries use unique names separate from T3 machines, default their row `source` to `ext:<name>`, validate real UTC days, whole non-negative safe integers and non-negative finite costs, fail closed on any unreadable or malformed line (writing nothing from that source), strip non-allowlisted fields, honor rollups, and merge monotonically day by day. When `externalSources` is omitted, sync and status behavior is unchanged.
 - **`--force` is the one way down.** `sync --force --since DAY` accepts a lower fetch, for a day you know was recorded wrong.
 
 Each row is one JSON line:

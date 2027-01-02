@@ -99,6 +99,139 @@ function count(value, field) {
   return value;
 }
 
+function isValidUtcDay(day) {
+  if (typeof day !== "string" || !DAY.test(day)) return false;
+  const parsed = new Date(`${day}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === day;
+}
+
+function externalText(value, where, field) {
+  if (typeof value !== "string" || value.trim() === "") throw new Error(`${where} has a bad ${field}: ${JSON.stringify(value)}`);
+  return value.trim();
+}
+
+function externalCount(value, where, field) {
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error(`${where} has a bad ${field}: ${JSON.stringify(value)}`);
+  return value;
+}
+
+function addSafe(left, right, where, field) {
+  const total = left + right;
+  if (!Number.isSafeInteger(total)) throw new Error(`${where} overflows safe integer ${field}`);
+  return total;
+}
+
+/**
+ * Parses daily JSONL rows from an opt-in external usage export (such as Token Factory, Colab GPU, Vertex or Cloud Run).
+ * Every line is validated strictly and fails closed on malformed JSON, invalid UTC days, negative or non-integer
+ * counts, bad costs, or missing required fields. Only allowlisted numeric/metadata fields are kept.
+ */
+export function externalRowsFrom(content, extSource, { rollups = [], profiles = new Map(), seenAt, file = extSource.path } = {}) {
+  const rows = new Map();
+  const lines = String(content).split("\n");
+  for (const [index, rawLine] of lines.entries()) {
+    if (rawLine.trim() === "") continue;
+    const where = `${file} line ${index + 1}`;
+    let entry;
+    try {
+      entry = JSON.parse(rawLine);
+    } catch (error) {
+      throw new Error(`${where} is not valid JSON: ${error.message}`);
+    }
+    if (entry === null || typeof entry !== "object" || Array.isArray(entry)) {
+      throw new Error(`${where} must be a JSON object`);
+    }
+    if (!isValidUtcDay(entry.day)) throw new Error(`${where} has a bad day: ${JSON.stringify(entry.day)}`);
+
+    const provider = entry.provider === undefined ? extSource.provider : externalText(entry.provider, where, "provider");
+    if (!provider) throw new Error(`${where} has no provider (set it on the row or externalSources[].provider)`);
+
+    const rawSource = entry.source === undefined ? "" : externalText(entry.source, where, "source");
+    const rawAccount = entry.account === undefined ? "" : externalText(entry.account, where, "account");
+    const rawModel = entry.model === undefined ? "unknown" : externalText(entry.model, where, "model");
+
+    const rollup = extSource.rollup ?? rollupOf(rawSource, rollups, profiles);
+    const source = rollup ?? (rawSource || `ext:${extSource.name}`);
+    const account = rollup ?? (rawAccount || extSource.name);
+    const model = rollup ? ROLLUP_MODEL : rawModel;
+
+    const hasChannels =
+      entry.input !== undefined ||
+      entry.cachedInput !== undefined ||
+      entry.cacheWrite !== undefined ||
+      entry.output !== undefined;
+    if (!hasChannels && entry.tokens === undefined) {
+      throw new Error(`${where} has no token counts (provide tokens or input/cachedInput/cacheWrite/output)`);
+    }
+
+    let input = 0;
+    let cachedInput = 0;
+    let cacheWrite = 0;
+    let output = 0;
+    let tokens = 0;
+    if (hasChannels) {
+      input = externalCount(entry.input ?? 0, where, "input");
+      cachedInput = externalCount(entry.cachedInput ?? 0, where, "cachedInput");
+      cacheWrite = externalCount(entry.cacheWrite ?? 0, where, "cacheWrite");
+      output = externalCount(entry.output ?? 0, where, "output");
+      const channelSum = addSafe(addSafe(input, cachedInput, where, "tokens"), addSafe(cacheWrite, output, where, "tokens"), where, "tokens");
+      if (entry.tokens !== undefined) {
+        const declared = externalCount(entry.tokens, where, "tokens");
+        if (declared !== channelSum) {
+          throw new Error(`${where} tokens (${declared}) does not match channel sum (${channelSum})`);
+        }
+      }
+      tokens = channelSum;
+    } else {
+      tokens = externalCount(entry.tokens, where, "tokens");
+    }
+
+    const reasoning = externalCount(entry.reasoning ?? 0, where, "reasoning");
+    const records = externalCount(entry.records ?? 0, where, "records");
+    const sessions = externalCount(entry.sessions ?? 0, where, "sessions");
+    const costUsd = entry.costUsd === undefined ? 0 : entry.costUsd;
+    if (typeof costUsd !== "number" || !Number.isFinite(costUsd) || costUsd < 0) {
+      throw new Error(`${where} has a bad costUsd: ${JSON.stringify(entry.costUsd)}`);
+    }
+
+    const key = [entry.day, provider, source, model].join("\u0000");
+    const row = rows.get(key) ?? {
+      day: entry.day,
+      machine: extSource.name,
+      provider,
+      account,
+      source,
+      model,
+      input: 0,
+      cachedInput: 0,
+      cacheWrite: 0,
+      output: 0,
+      reasoning: 0,
+      tokens: 0,
+      costUsd: 0,
+      records: 0,
+      sessions: 0,
+      seenAt,
+    };
+    row.input = addSafe(row.input, input, where, "input");
+    row.cachedInput = addSafe(row.cachedInput, cachedInput, where, "cachedInput");
+    row.cacheWrite = addSafe(row.cacheWrite, cacheWrite, where, "cacheWrite");
+    row.output = addSafe(row.output, output, where, "output");
+    row.reasoning = addSafe(row.reasoning, reasoning, where, "reasoning");
+    row.tokens = addSafe(row.tokens, tokens, where, "tokens");
+    row.costUsd += costUsd;
+    row.records = addSafe(row.records, records, where, "records");
+    row.sessions = addSafe(row.sessions, sessions, where, "sessions");
+    rows.set(key, row);
+  }
+  return [...rows.values()];
+}
+
+export function readExternalSource(extSource, options = {}) {
+  const content = readFileSync(extSource.path, "utf8");
+  return externalRowsFrom(content, extSource, { ...options, file: extSource.path });
+}
+
 /**
  * T3's usage buckets for one machine as ledger rows. A rolled-up source keeps its tokens and loses everything else:
  * one row per day and provider, naming no folder and no model.
