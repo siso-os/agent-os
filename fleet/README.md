@@ -17,6 +17,7 @@ who may edit which files, which agent gets which job, what each agent sees, and 
 | Code graph | `bin/siso-codegraph`, `tools/codegraph/` | Finds symbols, callers, near-duplicates and the tests a change can break, across repos. Also an MCP server: `bin/siso-codegraph-mcp`. |
 | Hooks | `../runtime/hooks/` (`fleet` profile) | Canonical Node hooks installed from `runtime/hooks/hooks.manifest.json`, holding merges until checks pass and enforcing fleet walls. |
 | Spend guard | [`bin/spend-guard.mjs`](bin/spend-guard.README.md) | Multi-project GCP VM, NAT, Cloud Run, Cloud Build, and Logs spending cut-off (`tick`, `look`, `check`, `nights`, `status`). |
+| Phone harness | `bin/siso-phone-harness.mjs`, `bin/adb-phone.sh` | Generic USB/TCP Android device helper (`--check`, `--reverse`, `--open`, `--wake`, `--telemetry`), pure telemetry parser/readiness gate (battery, battery saver, thermal throttling), and CDP mobile probe builder. |
 | Seats | [`siso-seats`](../runtime/hooks/bin/siso-seats) | Installs, updates and rolls back an agent's settings and hooks as one folder. |
 | Rust tools | `rust/` | `siso-room-fast`: is there room for one more job? [`siso-hook-fast`](rust/siso-hook-fast/README.md): answers the per-call hooks in under 1 ms at p50 when it can prove their answer. Coming in v0.2: `siso-codegraphd` (code graph) and `siso-history` (search over saved chats). |
 | Native tools | `native/`, `bin/siso-native` | Small C and Rust programs, built on first use and cached. |
@@ -32,6 +33,8 @@ bin/siso-leverage board --json     # compare measured benchmarks
 bin/siso-leverage measure --repo agent-os="$(git rev-parse --show-toplevel)" --dry
 bin/laptop-cap-guard pick          # show the candidate without sending a signal
 bin/laptop-cap-park                # preview moves and expiry
+bin/adb-phone.sh --help            # generic USB/TCP Android device helper
+bin/siso-phone-harness.mjs --selftest # telemetry parser, readiness gate, and CDP probe self-test
 bin/ci-run --inventory     # every test file, and whether something runs it
 bin/ci-run                 # run the suites
 bin/ci-run --shard 1/2 --cache-dir ../.ci-passes  # run 2/2 on a second worker
