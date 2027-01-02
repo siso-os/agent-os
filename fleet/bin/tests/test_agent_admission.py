@@ -72,11 +72,27 @@ class Admission(unittest.TestCase):
                 return ROOM["agent_capacity"](Path(tmp), True, 100, free, normal)["verdict"]
             with concurrent.futures.ThreadPoolExecutor(8) as pool:
                 results = list(pool.map(go, range(40)))
-            self.assertEqual(results.count("reserved"), 20)
-            self.assertEqual(results.count("wait"), 20)
+            # 6144 MiB / 230 MiB = 26 RAM-bounded starts (no longer artificially capped at 2*cores=20).
+            self.assertEqual(results.count("reserved"), 26)
+            self.assertEqual(results.count("wait"), 14)
             self.assertEqual(ROOM["agent_capacity"](Path(tmp), False, 114, free, normal)["slots"], 0)
-            self.assertEqual(ROOM["agent_capacity"](Path(tmp), False, 115, free, normal)["slots"], 20)
-            self.assertEqual(ROOM["agent_capacity"](Path(tmp), True, 115, free, normal)["slots"], 19)
+            self.assertEqual(ROOM["agent_capacity"](Path(tmp), False, 115, free, normal)["slots"], 26)
+            self.assertEqual(ROOM["agent_capacity"](Path(tmp), True, 115, free, normal)["slots"], 25)
+
+    def test_pitt_and_gcp_scale_to_ram_headroom_without_2x_core_cap(self):
+        # 8-core Pitt with ~7.7 GiB RAM budget (9.7 GiB free - 2 GiB reserve) and 220 MiB p90 harness:
+        # reserve = ceil(1.15 * 220) = 253 MiB -> 7884 // 253 = 31 slots (previously capped at 8*2=16!).
+        pitt_sample = dict(normal(), cores=8, p90_family_mib=220, p90_harness_mib=220, load1=2.0, load5=1.5)
+        dec = ROOM["agent_decision"](snapshot(host="pitt", ram_mib=7884, disk_mib=100_000), pitt_sample, [])
+        self.assertEqual((dec["verdict"], dec["reserve_mib"], dec["slots"]), ("available", 253, 31))
+        # Pitt & GCP share the 384 MiB server reserve cap even if one worker has a 700 MiB harness.
+        heavy_sample = dict(pitt_sample, p90_harness_mib=700)
+        for srv in ("mini", "pitt", "gcp"):
+            d = ROOM["agent_decision"](snapshot(host=srv, ram_mib=7884, disk_mib=100_000), heavy_sample, [])
+            self.assertEqual((d["verdict"], d["reserve_mib"], d["slots"]), ("available", 384, 20), srv)
+        # 32 GiB / 8-vCPU GCP box with 26 GiB budget scales up to 64 burst starts (cores*8) instead of 16.
+        gcp_dec = ROOM["agent_decision"](snapshot(host="gcp", ram_mib=26_624, disk_mib=100_000), pitt_sample, [])
+        self.assertEqual((gcp_dec["verdict"], gcp_dec["slots"]), ("available", 64))
 
     def test_registered_builds_and_pending_starts_share_resource_budgets(self):
         with tempfile.TemporaryDirectory() as tmp:

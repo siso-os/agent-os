@@ -148,8 +148,8 @@ class RoomTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as place, patch.dict(os.environ, SISO_OVERLAY=place):
             (Path(place) / "bin-siso-room.json").write_text(json.dumps({"workers": ["acme", "minister"]}))
             for own, want in {"mini-omarchy": "mini", "Mini-Omarchy": "mini", "pitt-omarchy": "pitt",
-                              "acme-build-2": "acme", "minister-1": "minister", "someones-desktop": "laptop",
-                              "my-mini": "laptop", "": "laptop"}.items():
+                              "gcp-runner-1": "gcp", "acme-build-2": "acme", "minister-1": "minister",
+                              "someones-desktop": "laptop", "my-mini": "laptop", "": "laptop"}.items():
                 with self.subTest(own), patch("socket.gethostname", return_value=own):
                     self.assertEqual(room["host_name"]({}, "linux"), want)
                     self.assertEqual(room["host_name"]({"SISO_HOST": " Laptop "}, "linux"), "laptop")
@@ -158,10 +158,39 @@ class RoomTests(unittest.TestCase):
             self.assertEqual(room["host_name"]({}, "linux"), "worker")
 
     def test_the_tier_counts_from_the_floor_each_system_measures_above(self):
-        # 40 GiB free is 10 above the 30 GiB hold line, whether space was counted from 4 GiB (Mac) or 20 GiB (Linux).
-        for system, space in (("darwin", 36), ("linux", 20)):
+        # 40 GiB free is 10 above the 30 GiB hold line: servers measure from 4 GiB on both Mac and Linux.
+        for system in ("darwin", "linux"):
             with patch.object(sys, "platform", system):
-                self.assertEqual(room["host_tier"]("mini", space * 1024), room["floor_tier"](10 * GIB))
+                self.assertEqual(room["host_tier"]("mini", 36 * 1024), room["floor_tier"](10 * GIB))
+                self.assertEqual(room["host_tier"]("pitt", 36 * 1024), room["floor_tier"](10 * GIB))
+
+    def test_linux_servers_use_4gib_crash_floor_and_10pct_mem_psi(self):
+        # Mini on Linux (151 GiB SSD) with 12 GiB free (well above 4 GiB crash floor, below 20/40 GiB)
+        # and 3% memory PSI from isolated container reclaim must admit I/O-bound agents; 3 GiB free must wait.
+        data = dict(decision="ready", active_jobs=0, free_bytes=12*GIB, floor_bytes=4*GIB,
+                    ram_budget_bytes=9*GIB, claimed_ram_bytes=0, claimed_disk_bytes=0)
+        sample = dict(budget_mib=9216, disk_free_gib=12, desktop_cpu_pct=1.0, memory_stall_pct=3.5, load1=2.0, cores=10)
+        native = runpy.run_path(str(TOOL.parent / "agent-room"))
+        native.update(capacity=lambda: sample)
+        with patch.object(sys, "platform", "linux"), patch("runpy.run_path", return_value=native), \
+                patch.dict(os.environ, SISO_HOST="", SISO_OVERLAY="0"), patch("socket.gethostname", return_value="mini-omarchy"), \
+                patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, json.dumps({"data": data}))) as run:
+            host, ram, disk, reasons = room["capacity"]([])
+            self.assertEqual(run.call_args_list[0].args[0][-4:], ["--floor", "4", "--json", "--no-cpu"])
+        self.assertEqual((host, ram, disk, reasons), ("mini", 9216, 8 * 1024, []))
+
+        # Below the 4 GiB OS crash floor, servers STILL block on disk-floor!
+        low_data = dict(data, free_bytes=3*GIB, decision="defer", reasons=["disk-floor"])
+        low_sample = dict(sample, disk_free_gib=3, memory_stall_pct=10.5)
+        native.update(capacity=lambda: low_sample)
+        with patch.object(sys, "platform", "linux"), patch("runpy.run_path", return_value=native), \
+                patch.dict(os.environ, SISO_HOST="", SISO_OVERLAY="0"), patch("socket.gethostname", return_value="mini-omarchy"), \
+                patch("subprocess.run", return_value=subprocess.CompletedProcess([], 3, json.dumps({"data": low_data}))):
+            host, ram, disk, reasons = room["capacity"]([])
+        self.assertEqual((host, disk), ("mini", 0))
+        self.assertIn("low disk", reasons)
+        self.assertIn("disk floor", reasons)
+        self.assertIn("memory stalls", reasons)
 
     def test_claims_and_floor_are_never_ignored_or_counted_twice(self):
         data = dict(decision="ready", active_jobs=1, free_bytes=6*GIB, floor_bytes=4*GIB,

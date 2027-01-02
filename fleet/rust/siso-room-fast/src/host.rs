@@ -56,7 +56,7 @@ fn valid_host(name: &str) -> bool {
 }
 
 /// The Linux servers, by how their own names start. Any other Linux machine is somebody's desktop.
-const LINUX_SERVERS: [&str; 2] = ["mini", "pitt"];
+pub const LINUX_SERVERS: [&str; 3] = ["mini", "pitt", "gcp"];
 
 /// `SISO_HOST` when set, else by the machine's own name. A machine whose name starts with a worker's is that worker. An
 /// unrecognised Mac counts as the Mini, and an unrecognised Linux machine as the laptop.
@@ -171,12 +171,16 @@ pub fn combine(host: String, disk: &Report, active: &[Job], machine: &Machine) -
     // A slot can exist briefly before its job claims from siso-disk. Never add the two together.
     let reserved = disk.claims.ram.max(active.iter().map(|j| j.ram).sum::<i128>() * MIB);
     let used = disk.claims.disk.max(active.iter().map(|j| j.disk).sum::<i128>() * MIB);
+    let server = host != "laptop";
     let (budget, floor, mut reasons) = match machine {
         Machine::Mac { load1, cores } => {
             let busy = if *load1 >= *cores as f64 { vec!["high load"] } else { Vec::new() };
             (disk.ram_avail - disk.ram_reserve, disk.floor, busy)
         }
-        Machine::Laptop(d) => (d.budget_mib * MIB, disk.floor.max(LAPTOP_HOLD_GIB * GIB), d.reasons()),
+        Machine::Laptop(d) => {
+            let min_floor = if server { MINI_SYSTEM_RESERVE_GIB } else { LAPTOP_HOLD_GIB };
+            (d.budget_mib * MIB, disk.floor.max(min_floor * GIB), d.reasons_for(server))
+        }
     };
     let space = disk.free - used - floor;
     if space < 0 {
@@ -203,15 +207,17 @@ pub fn measure(home: &Path, active: &[Job]) -> Result<Room> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn measure(home: &Path, active: &[Job]) -> Result<Room> {
+    let host = host_name()?;
+    let floor_gib = if host != "laptop" { MINI_SYSTEM_RESERVE_GIB } else { LAPTOP_HOLD_GIB };
     let proc = Path::new("/proc");
     let read = || crate::linux::memory(proc, Path::new("/sys"));
-    let disk = disk::report(home, &disk_state(home), LAPTOP_HOLD_GIB, read)?;
+    let disk = disk::report(home, &disk_state(home), floor_gib, read)?;
     let uid = crate::state::uid();
     let user = PathBuf::from(format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service"));
     let free = disk::free_bytes(home).ok_or(PROBE_ERROR)?;
     let usable = std::thread::available_parallelism()?.get() as i128;
     let desktop = crate::linux::desktop(&user, proc, free, round2(load()?.0), usable)?;
-    Ok(combine(host_name()?, &disk, active, &Machine::Laptop(desktop)))
+    Ok(combine(host, &disk, active, &Machine::Laptop(desktop)))
 }
 
 #[cfg(target_os = "macos")]
@@ -276,6 +282,7 @@ mod tests {
             ("mini-omarchy", "mini"),
             ("Mini-Omarchy\n", "mini"),
             ("pitt-omarchy", "pitt"),
+            ("gcp-runner-1", "gcp"),
             ("acme-build-2", "acme"),
             ("minister-1", "minister"), // a worker the overlay names comes before the servers
             ("someones-desktop", "laptop"),

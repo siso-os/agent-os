@@ -447,6 +447,155 @@ class MachineAuditTests(unittest.TestCase):
         codes = [f["code"] for f in mod.build_findings(report)]
         self.assertIn("orphaned-ffmpeg", codes)
 
+    def test_linux_systemd_user_reparented_chrome_agent_tmp_and_deleted_cwd(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = os.path.realpath(td)
+            agent_tmp = os.path.join(home, ".cache", "agent-tmp")
+            leak_profile = os.path.join(agent_tmp, "e2e-chrome-Leak42")
+            kept_outside = os.path.join(home, "important-profile")
+            protected_profile = os.path.join(home, ".config", "google-chrome")
+            for d in (leak_profile, kept_outside, protected_profile):
+                os.makedirs(d)
+            os.symlink(kept_outside, os.path.join(agent_tmp, "escape-link"))
+
+            ps_text = "\n".join([
+                "    1     0  1000  0.0 10-00:00:00 /sbin/init splash",
+                " 2036     1  4000  0.0 10-00:00:00 /usr/lib/systemd/systemd --user --deserialize=67",
+                # 1. /opt/google/chrome/chrome under ~/.cache/agent-tmp, reparented to systemd --user -> REAP
+                f" 8101  2036 51200  0.0    05:00:00 /opt/google/chrome/chrome --headless=new --user-data-dir={leak_profile} about:blank",
+                f" 8102  8101 20480  0.0    05:00:00 /opt/google/chrome/chrome --type=renderer --user-data-dir={leak_profile}",
+                # 2. Headless test Chrome with deleted cwd (non-tmp worktree deleted), reparented to systemd --user -> REAP (no dir delete)
+                f" 8201  2036 40960  0.0    02:00:00 /opt/google/chrome/chrome --headless=new --user-data-dir={home}/gone-worktree/prof about:blank",
+                # 3. Protected profile even with deleted cwd -> NEVER touch
+                f" 8301  2036 40960  0.0    02:00:00 /opt/google/chrome/chrome --headless=new --user-data-dir={protected_profile} about:blank",
+                # 4. Symlink escape out of ~/.cache/agent-tmp -> NEVER touch
+                f" 8401  2036 40960  0.0    02:00:00 /opt/google/chrome/chrome --headless=new --user-data-dir={agent_tmp}/escape-link about:blank",
+                # 5. Live parent (not PID 1 or systemd --user) -> NEVER touch
+                f" 8501  9999 40960  0.0    02:00:00 /opt/google/chrome/chrome --headless=new --user-data-dir={leak_profile} about:blank",
+            ])
+            procs = mod.parse_ps_rows(ps_text)
+            with mock.patch.dict(os.environ, {"HOME": home}):
+                orphans = mod.detect_orphaned_chrome(
+                    procs,
+                    min_age_s=600,
+                    has_cdp_client=lambda _pid: False,
+                    has_deleted_cwd=lambda pid: pid in (8201, 8301),
+                )
+                self.assertEqual([o["pid"] for o in orphans], [8101, 8201])
+                self.assertEqual(orphans[0]["helper_pids"], [8102])
+                self.assertTrue(orphans[1].get("deleted_cwd"))
+                with mock.patch.object(mod.os, "kill", side_effect=ProcessLookupError):
+                    reaped = mod.reap_orphaned_chrome(orphans)
+                self.assertEqual(reaped["removed_dirs"], [leak_profile])
+                self.assertFalse(os.path.exists(leak_profile))
+                self.assertTrue(os.path.isdir(agent_tmp))
+                self.assertTrue(os.path.isdir(kept_outside))
+
+    def test_linux_systemd_user_reparented_pg_and_disposable_roots(self):
+        with tempfile.TemporaryDirectory() as td:
+            home = os.path.realpath(td)
+            d_agent_tmp = os.path.join(home, ".cache", "agent-tmp", "pg-run-1", "data")
+            d_pg16_runs = os.path.join(home, ".cache", "app-v3", "pg16-runs", "run-99", "data")
+            d_scratch = os.path.join(home, "SISO_Workspace", "_data", "scratch", "tpg-abc", "data")
+            d_system = os.path.join(home, "persistent-pg", "data")
+            for d in (d_agent_tmp, d_pg16_runs, d_scratch, d_system):
+                os.makedirs(d)
+
+            ps_text = "\n".join([
+                "    1     0  1000  0.0 10-00:00:00 /sbin/init",
+                " 2036     1  4000  0.0 10-00:00:00 /usr/lib/systemd/systemd --user",
+                f" 4101  2036  4096  0.0    04:00:00 /usr/bin/postgres -D {d_agent_tmp}",
+                " 4102  4101  1024  0.0    04:00:00 postgres: checkpointer",
+                f" 4201  2036  4096  0.0    04:00:00 /usr/bin/postgres -D {d_pg16_runs}",
+                f" 4301  2036  4096  0.0    04:00:00 /usr/bin/postgres -D {d_scratch}",
+                # Has active client -> SKIP
+                f" 4401  2036  4096  0.0    04:00:00 /usr/bin/postgres -D {d_agent_tmp}",
+                " 4402  4401  2048  0.0    04:00:00 postgres: dev app [local] idle",
+                # Non-disposable root -> SKIP
+                f" 4501  2036  4096  0.0    04:00:00 /usr/bin/postgres -D {d_system}",
+                # Live parent (not systemd --user) -> SKIP
+                f" 4601  7777  4096  0.0    04:00:00 /usr/bin/postgres -D {d_agent_tmp}",
+            ])
+            procs = mod.parse_ps_rows(ps_text)
+            with mock.patch.dict(os.environ, {"HOME": home}):
+                orphans = mod.detect_orphaned_pg(procs, min_age_s=1800)
+                self.assertEqual([o["pid"] for o in orphans], [4101, 4201, 4301])
+                killed = []
+                with mock.patch.object(mod, "_run", return_value=(1, "", "pg_ctl mismatch")), \
+                        mock.patch.object(mod.os, "kill", side_effect=lambda pid, sig: killed.append((pid, sig))):
+                    res = mod.reap_orphaned_pg(orphans)
+                self.assertEqual(res["stopped_pids"], [4101, 4201, 4301])
+                self.assertEqual(killed, [(4101, mod.signal.SIGTERM), (4201, mod.signal.SIGTERM), (4301, mod.signal.SIGTERM)])
+                self.assertFalse(os.path.exists(os.path.dirname(d_agent_tmp)))
+                self.assertFalse(os.path.exists(os.path.dirname(d_pg16_runs)))
+                self.assertFalse(os.path.exists(os.path.dirname(d_scratch)))
+                # Root directories themselves must NEVER be deleted
+                self.assertTrue(os.path.isdir(os.path.join(home, ".cache", "agent-tmp")))
+                self.assertTrue(os.path.isdir(os.path.join(home, ".cache", "app-v3", "pg16-runs")))
+                self.assertTrue(os.path.isdir(os.path.join(home, "SISO_Workspace", "_data", "scratch")))
+
+    def test_linux_systemd_user_reparented_ffmpeg_detected(self):
+        ps_text = "\n".join([
+            "    1     0  1000  0.0 10-00:00:00 /sbin/init",
+            " 2036     1  4000  0.0 10-00:00:00 /usr/lib/systemd/systemd --user",
+            " 5101  2036  1200  0.0    11:00:00 ffmpeg -listen 1 -f flv -i rtmp://127.0.0.1:58430/live/a -f flv pipe:1",
+            " 5102  8888  1200  0.0    11:00:00 ffmpeg -listen 1 -f flv -i rtmp://127.0.0.1:58431/live/b -f flv pipe:1",
+        ])
+        procs = mod.parse_ps_rows(ps_text)
+        orphans = mod.detect_orphaned_ffmpeg(procs, min_age_s=1800, has_tcp_client=lambda _pid: False)
+        self.assertEqual([o["pid"] for o in orphans], [5101])
+
+    def test_proc_has_established_tcp_and_lsof_fuse_warning_handling(self):
+        with tempfile.TemporaryDirectory() as td:
+            proc = Path(td)
+            # PID 100: socket inode 55555 in LISTEN (0A) only -> False
+            (proc / "100/fd").mkdir(parents=True)
+            (proc / "100/net").mkdir(parents=True)
+            os.symlink("socket:[55555]", proc / "100/fd/3")
+            (proc / "100/net/tcp").write_text(
+                "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+                "   0: 0100007F:23F0 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 55555 1\n"
+            )
+            (proc / "100/net/tcp6").write_text(
+                "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+            )
+            self.assertFalse(mod._proc_has_established_tcp(100, str(proc)))
+
+            # Add ESTABLISHED (01) socket inode 77777 in tcp6 -> True
+            os.symlink("socket:[77777]", proc / "100/fd/4")
+            (proc / "100/net/tcp6").write_text(
+                "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+                "   0: 00000000000000000000000001000000:23F0 00000000000000000000000001000000:C350 01 00000000:00000000 00:00000000 00000000 1000 0 77777 1\n"
+            )
+            self.assertTrue(mod._proc_has_established_tcp(100, str(proc)))
+
+            # Missing /proc/<pid>/fd -> fail-closed True
+            self.assertTrue(mod._proc_has_established_tcp(999, str(proc)))
+
+            # Missing /proc/<pid>/net/tcp with socket fd -> fail-closed True
+            (proc / "100/net/tcp").unlink()
+            self.assertTrue(mod._proc_has_established_tcp(100, str(proc)))
+
+            # /proc/<pid>/cwd "(deleted)" detection on Linux
+            os.symlink("/tmp/removed-worktree (deleted)", proc / "100/cwd")
+            with mock.patch.object(mod.platform, "system", return_value="Linux"):
+                self.assertTrue(mod._proc_cwd_is_deleted(100, str(proc)))
+
+        # lsof path: benign FUSE/gvfsd-fuse WARNING with rc=1 -> False (not falsely fail-closed!)
+        fuse_warn = (
+            "lsof: WARNING: can't stat() fuse.gvfsd-fuse file system /run/user/1000/gvfs\n"
+            "      Output information may be incomplete.\n"
+        )
+        with mock.patch.object(mod.shutil, "which", return_value="/usr/bin/lsof"):
+            with mock.patch.object(mod, "_run", return_value=(1, "", fuse_warn)):
+                self.assertFalse(mod._lsof_has_established_tcp(1234))
+            # Real lsof error with rc=1 -> fail-closed True
+            with mock.patch.object(mod, "_run", return_value=(1, "", "lsof: status error on -p: Permission denied\n")):
+                self.assertTrue(mod._lsof_has_established_tcp(1234))
+            # ESTABLISHED output line -> True
+            with mock.patch.object(mod, "_run", return_value=(0, "COMMAND PID USER FD TYPE DEVICE SIZE/OFF NODE NAME\nchrome 1234 u 5u IPv4 0 0t0 TCP 127.0.0.1:9222->127.0.0.1:50000 (ESTABLISHED)\n", "")):
+                self.assertTrue(mod._lsof_has_established_tcp(1234))
+
 
 if __name__ == "__main__":
     unittest.main()

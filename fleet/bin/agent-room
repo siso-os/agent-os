@@ -242,16 +242,21 @@ def capacity(root=USER, proc=Path('/proc')):
         "memory_stall_pct": max(stalls),
         "load1": round(os.getloadavg()[0], 2),
         "cores": len(os.sched_getaffinity(0)),
+        "headless": headless,
     }
 
 
-def reasons(m, estimate):
-    # Same floors as room.py and desktop PSI thresholds as laptop-cap check.
+def reasons(m, estimate, *, server=False):
+    # Desktop laptop keeps room.py's 20 GiB disk floor and tight 2% memory PSI to protect UI smoothness.
+    # Dedicated headless Linux servers (mini, pitt, gcp) keep the 4 GiB OS disk-crash floor and 10% PSI
+    # so normal page-cache / container reclaim doesn't lock out I/O-bound agents while RAM is free.
+    disk_floor = 4 if server else 20
+    mem_psi = 10 if server else 2
     return [label for condition, label in (
-        (m["disk_free_gib"] < 20, "low disk"),
+        (m["disk_free_gib"] < disk_floor, "low disk"),
         (m["load1"] >= .75 * m["cores"], "high load"),
         (m["desktop_cpu_pct"] >= 10, "desktop CPU stalls"),
-        (m["memory_stall_pct"] >= 2, "memory stalls"),
+        (m["memory_stall_pct"] >= mem_psi, "memory stalls"),
         (m["budget_mib"] < estimate, "insufficient RAM budget"),
     ) if condition]
 
@@ -355,7 +360,7 @@ def main():
         m = None
     data["capacity"] = m
     unknown = m is None or data["runs"] is None
-    hold = [] if m is None else reasons(m, args.check_mib or 1)
+    hold = [] if m is None else reasons(m, args.check_mib or 1, server=bool(m.get("headless")))
     verdict = "fits" if args.check_mib else "no pressure gate hit"
     if unknown or hold:
         verdict = "unknown" if unknown else "wait"
