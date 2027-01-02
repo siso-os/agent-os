@@ -16,9 +16,9 @@ env:
 jobs:
   siso-wiring-gate:
     name: siso-wiring-gate and offline 40-job evals
-    uses: siso-os/siso-ecosystem/.github/workflows/ci-fast.yml@9ab40642233cf9f50af2cbe80c0b112e4ed94e8c # v3.49.0
+    uses: siso-os/siso-ecosystem/.github/workflows/ci-fast.yml@da0691149904cda0b82170469c928ff00cbc8854 # v3.51.0
     with:
-      ref: 9ab40642233cf9f50af2cbe80c0b112e4ed94e8c # v3.49.0
+      ref: da0691149904cda0b82170469c928ff00cbc8854 # v3.51.0
       runs-on: ubuntu-24.04
       clock: ${{ github.event_name == 'push' && 'trunk' || 'pr' }}
   repo:   # the layout, the sources, the boundaries, private data and the lander
