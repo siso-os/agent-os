@@ -686,6 +686,27 @@ class TestGodQuestionsBridge(unittest.TestCase):
             res = scan_paths([good_md])
             self.assertTrue(res["ok"])
 
+    def test_cli_direct_script_invocation_and_invalid_subcommand(self) -> None:
+        cli_script = TOOLS_DIR / "agent_primitives" / "cli.py"
+        with tempfile.TemporaryDirectory() as td:
+            help_res = subprocess.run(
+                [sys.executable, "-B", str(cli_script), "--help"],
+                capture_output=True,
+                text=True,
+                cwd=td,
+            )
+            self.assertEqual(help_res.returncode, 0, help_res.stderr)
+            for sub in ("cachelint", "gq023", "problem-graph", "trace-verify", "stop-gate", "gq-plan"):
+                self.assertIn(sub, help_res.stdout)
+
+            bad_res = subprocess.run(
+                [sys.executable, "-B", str(cli_script), "does-not-exist"],
+                capture_output=True,
+                text=True,
+                cwd=td,
+            )
+            self.assertEqual(bad_res.returncode, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -18,10 +18,14 @@ See [`docs/MIGRATION-FROM-BEDROCK.md`](../../../docs/MIGRATION-FROM-BEDROCK.md) 
 ## Usage
 
 ```bash
-# Run CLI checks
+# Run via the top-level Agent OS dispatcher
+python3 bin/agent-os agent-primitives --help
+python3 bin/agent-os agent-primitives cachelint AGENTS.md
+python3 bin/agent-os agent-primitives gq023 --repo . --days 14
+python3 bin/agent-os agent-primitives gq-plan "agent hook latency" --pillar agent-os
+
+# Or invoke as a Python module directly
 python3 -m fleet.tools.agent_primitives cachelint AGENTS.md
-python3 -m fleet.tools.agent_primitives gq023 --repo . --days 14
-python3 -m fleet.tools.agent_primitives gq-plan "agent hook latency" --pillar agent-os
 
 # Run unit + planted-fault tests
 python3 -B -m unittest -v fleet/bin/tests/test_agent_primitives.py

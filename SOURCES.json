@@ -129,6 +129,18 @@
             "fleet/bin/tests/test_mac_agent_job.py"
           ],
           "notes": "Comments made public-safe; --version added to mac-agent-job."
+        },
+        {
+          "name": "agent-primitives",
+          "repo": "https://github.com/siso-os/siso-ecosystem",
+          "commit": "9ab40642233cf9f50af2cbe80c0b112e4ed94e8c",
+          "date": "2027-01-01",
+          "license": "MIT",
+          "files": [
+            "fleet/tools/agent_primitives",
+            "fleet/bin/tests/test_agent_primitives.py"
+          ],
+          "notes": "Zero-dependency Python ports of Bedrock packages/cachelint, packages/trace-compile, packages/think/{problem-graph.core,gq023-meter,token-ledger}, and packages/compound/stop-gate (ADR-0031), plus a subprocess JSON bridge to great-library engines/god-questions/gq.py (index stays upstream)."
         }
       ]
     },

@@ -220,6 +220,52 @@ class AgentOs(unittest.TestCase):
     def test_an_unknown_part_is_refused(self):
         self.assertEqual(subprocess.run([str(BIN / 'agent-os'), 'nope'], capture_output=True).returncode, 2)
 
+    def test_agent_primitives_cli_wiring_and_planted_faults(self):
+        self.assertIn('agent-primitives', agent_os.PARTS)
+
+        top_help = subprocess.run([sys.executable, '-B', str(BIN / 'agent-os'), '--help'], capture_output=True, text=True)
+        self.assertEqual(top_help.returncode, 0, top_help.stderr)
+        self.assertIn('agent-primitives', top_help.stdout)
+
+        with tempfile.TemporaryDirectory() as folder:
+            help_run = subprocess.run(
+                [sys.executable, '-B', str(BIN / 'agent-os'), 'agent-primitives', '--help'],
+                capture_output=True, text=True, cwd=folder,
+            )
+            self.assertEqual(help_run.returncode, 0, help_run.stderr)
+            for sub in ('cachelint', 'gq023', 'problem-graph', 'trace-verify', 'stop-gate', 'gq-plan'):
+                self.assertIn(sub, help_run.stdout)
+
+            clean_md = Path(folder) / 'AGENTS.md'
+            clean_md.write_text('# Stable Prefix\nKeep cache hits high.\n', encoding='utf-8')
+            ok_run = subprocess.run(
+                [sys.executable, '-B', str(BIN / 'agent-os'), 'agent-primitives', 'cachelint', str(clean_md)],
+                capture_output=True, text=True, cwd=folder,
+            )
+            self.assertEqual(ok_run.returncode, 0, ok_run.stderr)
+            self.assertTrue(json.loads(ok_run.stdout)['ok'])
+
+            # Planted fault: volatile timestamp inside a prompt builder fails cachelint non-zero.
+            bad_prompt = Path(folder) / 'system-prompt.py'
+            bad_prompt.write_text(
+                'from datetime import datetime\n'
+                'SYSTEM_PROMPT = f"Today is {datetime.now().isoformat()}"\n',
+                encoding='utf-8',
+            )
+            bad_run = subprocess.run(
+                [sys.executable, '-B', str(BIN / 'agent-os'), 'agent-primitives', 'cachelint', str(bad_prompt)],
+                capture_output=True, text=True, cwd=folder,
+            )
+            self.assertEqual(bad_run.returncode, 1, bad_run.stdout + bad_run.stderr)
+            self.assertFalse(json.loads(bad_run.stdout)['ok'])
+
+            # Planted fault: invalid subcommand fails non-zero.
+            invalid = subprocess.run(
+                [sys.executable, '-B', str(BIN / 'agent-os'), 'agent-primitives', 'not-a-subcommand'],
+                capture_output=True, text=True, cwd=folder,
+            )
+            self.assertNotEqual(invalid.returncode, 0)
+
 
 class SiteFacts(unittest.TestCase):
     def test_emit_site_facts_schema_receipts_and_speed(self):
