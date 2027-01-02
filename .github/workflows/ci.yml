@@ -88,6 +88,16 @@ jobs:
           python3 -B -m unittest -v work/intent_ledger/test_intent_ledger.py 2>&1 | tee "$RUNNER_TEMP/intent-ledger.log"
           grep -Eq '^Ran [1-9][0-9]* tests' "$RUNNER_TEMP/intent-ledger.log"
           grep -qx 'OK' "$RUNNER_TEMP/intent-ledger.log"
+      - name: Agent primitives tests and CLI smoke (no skips)
+        shell: bash
+        run: |
+          python3 -B -m unittest -v fleet/bin/tests/test_agent_primitives.py 2>&1 | tee "$RUNNER_TEMP/agent-primitives.log"
+          grep -Eq '^Ran (1[7-9]|[2-9][0-9]|[0-9]{3,}) tests' "$RUNNER_TEMP/agent-primitives.log"
+          grep -qx 'OK' "$RUNNER_TEMP/agent-primitives.log"
+          python3 -B bin/agent-os agent-primitives --help > "$RUNNER_TEMP/agent-primitives-help.log"
+          for sub in cachelint gq023 problem-graph trace-verify stop-gate gq-plan; do
+            grep -qw "$sub" "$RUNNER_TEMP/agent-primitives-help.log"
+          done
       - name: Resolve gitleaks release metadata
         id: gitleaks-meta
         env:

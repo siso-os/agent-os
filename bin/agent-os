@@ -14,6 +14,7 @@ PARTS = {  # name: (command, what it does)
     'fleet-raid': (['node', 'fleet/tools/fleet-raid/cli.ts'], 'index a repo, validate scouts and plan disjoint file groups'),
     'weave-merge': (['node', 'fleet/tools/weave-merge/weave-driver.ts'], '3-way JSON merge driver with optional weave-driver handoff'),
     'policy-cages': (['node', 'fleet/tools/policy-cages/cli.ts'], 'fail-closed tool, spend, JSON depth and rate guards'),
+    'agent-primitives': (['python3', 'fleet/tools/agent_primitives/cli.py'], 'cachelint, trace-verify, problem-graph, gq023, stop-gate, gq-plan'),
     'room': (['fleet/bin/siso-room'], 'is there room for one more heavy job?'),
     'route': (['fleet/bin/siso-route'], 'check a job before it starts and when it comes back'),
     'codegraph': (['fleet/bin/siso-codegraph'], 'find symbols, callers and the tests a change can break'),
@@ -36,7 +37,9 @@ FIXED_ARGS = {
 def main(argv):
     if not argv or argv[0] in ('-h', '--help', 'help'):
         print('usage: agent-os <part> [arguments]\n')
-        print('\n'.join(f'  {name:<10} {about:<58} {command[-1]}' for name, (command, about) in PARTS.items()))
+        name_w = max(len(name) for name in PARTS)
+        about_w = max(len(about) for _, about in PARTS.values())
+        print('\n'.join(f'  {name:<{name_w}} {about:<{about_w}} {command[-1]}' for name, (command, about) in PARTS.items()))
         return 0
     if argv[0] not in PARTS:
         print(f"agent-os: no part called {argv[0]!r}. Parts: {', '.join(PARTS)}", file=sys.stderr)

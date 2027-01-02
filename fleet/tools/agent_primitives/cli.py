@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Unified offline CLI for ``agent_primitives``."""
 from __future__ import annotations
 
@@ -7,12 +8,23 @@ from pathlib import Path
 import sys
 from typing import Sequence
 
-from .cachelint import scan_paths
-from .god_questions_bridge import GodQuestionsBridge, GodQuestionsBridgeError
-from .gq023_meter import measure_gq023
-from .problem_graph import evaluate_graph, lint_graph, top_bottlenecks
-from .stop_gate import StopLoopGuard, last_assistant_text, stop_check
-from .trace_compile import verify_spell
+if __package__ in (None, ""):
+    _TOOLS_DIR = str(Path(__file__).resolve().parents[1])
+    if _TOOLS_DIR not in sys.path:
+        sys.path.insert(0, _TOOLS_DIR)
+    from agent_primitives.cachelint import scan_paths
+    from agent_primitives.god_questions_bridge import GodQuestionsBridge, GodQuestionsBridgeError
+    from agent_primitives.gq023_meter import measure_gq023
+    from agent_primitives.problem_graph import evaluate_graph, lint_graph, top_bottlenecks
+    from agent_primitives.stop_gate import StopLoopGuard, last_assistant_text, stop_check
+    from agent_primitives.trace_compile import verify_spell
+else:
+    from .cachelint import scan_paths
+    from .god_questions_bridge import GodQuestionsBridge, GodQuestionsBridgeError
+    from .gq023_meter import measure_gq023
+    from .problem_graph import evaluate_graph, lint_graph, top_bottlenecks
+    from .stop_gate import StopLoopGuard, last_assistant_text, stop_check
+    from .trace_compile import verify_spell
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -104,3 +116,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
