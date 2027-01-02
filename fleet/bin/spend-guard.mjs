@@ -35,7 +35,6 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
 
 function envRegex(name, fallback) {
   const raw = process.env[name]
@@ -488,7 +487,7 @@ function check(remote, name) {
   if (no) { console.error(`spend-guard: no new box: ${no}`); process.exitCode = 3 }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   const [mode, ...flags] = process.argv.slice(2), at = flags.indexOf('--for')
   try {
     if (mode === 'tick') await tick()
