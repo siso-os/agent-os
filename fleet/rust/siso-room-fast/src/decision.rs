@@ -1,22 +1,20 @@
 //! May another agent start here now?
-use crate::host::{Room, Sample, LAPTOP_HOLD_GIB, MINI_HOLD_GIB, MINI_SYSTEM_RESERVE_GIB};
+use crate::host::{Room, Sample, LINUX_SERVERS, MINI_HOLD_GIB, MINI_SYSTEM_RESERVE_GIB};
 use crate::state::{self, Start};
 use crate::{Result, GIB, MIB};
 use std::path::Path;
 
-const AGENT_DISK_MIB: i128 = 256;
+const AGENT_DISK_MIB: i128 = 64;
 /// (floor, cap, share of the 90th-percentile worker) for the RAM that one new agent is charged.
 const MINI_RESERVE: (i128, i128, f64) = (192, 384, 1.15);
 const RESERVE: (i128, i128, f64) = (256, 1536, 1.25);
 
-/// The admission floor that free disk is counted above: the Mini's reserve on a Mac, the Disk OS floor on Linux.
-const MEASURED_FROM_GIB: i128 = if cfg!(target_os = "macos") { MINI_SYSTEM_RESERVE_GIB } else { LAPTOP_HOLD_GIB };
-
 pub fn floor_tier(host: &str, disk_mib: i128) -> &'static str {
-    // The room is counted from the admission floor, and the tiers from the line where the host holds new work.
+    // The room is counted from the admission floor (4 GiB on servers, 20 GiB on desktop laptop),
+    // and the tiers from the line where the host holds new work.
     let margin = match host {
         "laptop" => disk_mib * MIB,
-        _ => disk_mib * MIB + (MEASURED_FROM_GIB - MINI_HOLD_GIB) * GIB,
+        _ => disk_mib * MIB + (MINI_SYSTEM_RESERVE_GIB - MINI_HOLD_GIB) * GIB,
     };
     match margin {
         m if m >= 10 * GIB => "healthy",
@@ -68,7 +66,7 @@ pub struct Decision {
 /// refuses new starts under sustained load (`load5 >= cores * 2`) or runaway spikes (`load1 >= cores * 3`) so
 /// bursts cannot spiral into I/O and swap thrashing.
 pub fn agent_decision(room: Room, sample: Sample, starts: &[Start]) -> Decision {
-    let (least, most, share) = if room.host == "mini" { MINI_RESERVE } else { RESERVE };
+    let (least, most, share) = if LINUX_SERVERS.contains(&room.host.as_str()) { MINI_RESERVE } else { RESERVE };
     let reserve_mib = ((share * sample.workers.p90_harness_mib as f64).ceil() as i128).clamp(least, most);
     let recent = starts.len() as i128;
     let mut reasons = room.reasons.clone();
@@ -78,7 +76,7 @@ pub fn agent_decision(room: Room, sample: Sample, starts: &[Start]) -> Decision 
     }
     let by_memory = (room.ram_mib - starts.iter().map(|s| s.1).sum::<i128>()).div_euclid(reserve_mib);
     let by_storage = room.disk_mib / AGENT_DISK_MIB - recent;
-    let by_cpu = (sample.cores * 2).max(2) - recent;
+    let by_cpu = (sample.cores * 8).max(4) - recent;
     for (fit, reason) in
         [(by_cpu, "provider CPU budget"), (by_memory, "provider RAM budget"), (by_storage, "provider disk budget")]
     {

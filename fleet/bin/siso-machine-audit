@@ -94,6 +94,7 @@ PG_SYS_BACKENDS = (
 CHROME_MAIN_MARKERS = (
     "Google Chrome.app/Contents/MacOS/Google Chrome",
     "Chromium.app/Contents/MacOS/Chromium",
+    "/opt/google/chrome/chrome",
     "/google-chrome",
     "/chromium",
     "chrome-headless-shell",
@@ -112,6 +113,9 @@ PROTECTED_CHROME_PATH_MARKERS = (
     ".config/google-chrome",
     ".config/chromium",
     ".t3/userdata",
+)
+_LSOF_BENIGN_STDERR_RE = re.compile(
+    r"^(?:lsof:\s+WARNING:\s+can't stat\(|Output information may be incomplete\.)"
 )
 
 
@@ -314,9 +318,60 @@ def probe_agents(procs: list[dict[str, Any]]) -> dict[str, Any]:
     return {"summary": summary, "stale_over_12h": stale}
 
 
+def _orphan_parent_pids(procs: list[dict[str, Any]]) -> set[int]:
+    """PIDs that adopt orphaned processes: PID 1 (init/launchd) plus Linux `systemd --user` subreapers."""
+    reapers = {1}
+    for p in procs:
+        if p["ppid"] != 1:
+            continue
+        args = p["args"]
+        head = args.split(None, 1)[0] if args else ""
+        if os.path.basename(head) == "systemd" and re.search(r"(?:^|\s)--user(?:\s|$)", args):
+            reapers.add(p["pid"])
+    return reapers
+
+
+def _is_disposable_pg_dir(ddir: str) -> bool:
+    """Return True only when `ddir` resolves strictly inside a known disposable Postgres test root."""
+    if not ddir:
+        return False
+    real = os.path.realpath(ddir)
+    roots = (
+        *DISPOSABLE_PG_ROOTS,
+        os.path.expanduser("~/tmp/"),
+        os.path.expanduser("~/.cache/agent-tmp/"),
+        os.path.expanduser("~/SISO_Workspace/_data/scratch/"),
+        *map(os.path.expanduser, PRIVATE.get("pg_roots", ())),
+    )
+    for root in roots:
+        base = os.path.realpath(root)
+        if real.startswith(base + os.sep):
+            return True
+    cache_root = os.path.realpath(os.path.expanduser("~/.cache"))
+    if real.startswith(cache_root + os.sep):
+        parts = Path(real).relative_to(cache_root).parts
+        # Matches ~/.cache/<project>/pg16-runs/<run-id>[/...] without hardcoding project names.
+        if len(parts) >= 3 and parts[1] == "pg16-runs":
+            return True
+    return False
+
+
+def _is_dedicated_pg_temp_dir(target: str) -> bool:
+    """Return True when `target` is a strict child of a dedicated disposable temp root (agent-tmp or pg16-runs)."""
+    real = os.path.realpath(target)
+    agent_tmp = os.path.realpath(os.path.expanduser("~/.cache/agent-tmp"))
+    if real.startswith(agent_tmp + os.sep):
+        return True
+    cache_root = os.path.realpath(os.path.expanduser("~/.cache"))
+    if real.startswith(cache_root + os.sep):
+        parts = Path(real).relative_to(cache_root).parts
+        if len(parts) >= 3 and parts[1] == "pg16-runs":
+            return True
+    return False
+
+
 def detect_orphaned_pg(procs: list[dict[str, Any]], min_age_s: int = 1800) -> list[dict[str, Any]]:
-    home_tmp = os.path.expanduser("~/tmp/")
-    allowed_roots = (*DISPOSABLE_PG_ROOTS, home_tmp, *map(os.path.expanduser, PRIVATE.get("pg_roots", ())))
+    orphan_parents = _orphan_parent_pids(procs)
     masters = []
     children: dict[int, list[dict[str, Any]]] = {}
     for p in procs:
@@ -330,11 +385,11 @@ def detect_orphaned_pg(procs: list[dict[str, Any]], min_age_s: int = 1800) -> li
 
     orphans = []
     for p, ddir in masters:
-        if not any(ddir.startswith(r) for r in allowed_roots):
+        if not _is_disposable_pg_dir(ddir):
             continue
         kids = children.get(p["pid"], [])
         clients = [k for k in kids if not any(s in k["args"] for s in PG_SYS_BACKENDS)]
-        if p["ppid"] == 1 and len(clients) == 0 and p["age_s"] >= min_age_s:
+        if p["ppid"] in orphan_parents and len(clients) == 0 and p["age_s"] >= min_age_s:
             orphans.append({
                 "pid": p["pid"],
                 "age_s": p["age_s"],
@@ -345,18 +400,76 @@ def detect_orphaned_pg(procs: list[dict[str, Any]], min_age_s: int = 1800) -> li
     return orphans
 
 
-def _chrome_has_cdp_client(pid: int) -> bool:
-    """Return True if pid has any ESTABLISHED TCP client (or if lsof is unavailable/errors: fail-closed)."""
+def _proc_has_established_tcp(pid: int, proc_root: str = "/proc") -> bool:
+    """Linux `/proc`-based ESTABLISHED TCP socket check (zero subprocesses, immune to FUSE/gvfs mounts).
+    Fails closed (returns True) on unreadable `/proc/<pid>/fd` or `/proc/<pid>/net/tcp`."""
+    fd_dir = os.path.join(proc_root, str(pid), "fd")
+    inodes: set[str] = set()
+    try:
+        entries = list(os.scandir(fd_dir))
+    except OSError:
+        return True
+    for entry in entries:
+        try:
+            target = os.readlink(entry.path)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        if target.startswith("socket:[") and target.endswith("]"):
+            inodes.add(target[8:-1])
+    if not inodes:
+        return False
+
+    net_dir = os.path.join(proc_root, str(pid), "net")
+    for idx, name in enumerate(("tcp", "tcp6")):
+        path = os.path.join(net_dir, name)
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                next(fh, None)  # header
+                for line in fh:
+                    parts = line.split()
+                    if len(parts) >= 10 and parts[3] == "01" and parts[9] in inodes:
+                        return True
+        except FileNotFoundError:
+            if idx == 0:
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _lsof_has_established_tcp(pid: int) -> bool:
+    """Return True if pid has any ESTABLISHED TCP client via lsof (fail-closed on real errors, ignoring benign FUSE stat warnings)."""
     lsof_bin = shutil.which("lsof") or ("/usr/sbin/lsof" if os.path.exists("/usr/sbin/lsof") else None)
     if not lsof_bin:
         return True
     rc, out, err = _run([lsof_bin, "-Pan", "-p", str(pid), "-iTCP", "-sTCP:ESTABLISHED"], timeout=3.0)
     if rc not in (0, 1):
         return True
-    if rc == 1 and err.strip():
-        return True
+    if rc == 1:
+        real_err = [ln.strip() for ln in err.splitlines() if ln.strip() and not _LSOF_BENIGN_STDERR_RE.match(ln.strip())]
+        if real_err:
+            return True
     lines = [ln for ln in out.splitlines() if ln.strip()]
     return len(lines) > 1
+
+
+def _chrome_has_cdp_client(pid: int) -> bool:
+    """Return True if pid has any ESTABLISHED TCP client (fail-closed on probe error)."""
+    if platform.system() == "Linux":
+        return _proc_has_established_tcp(pid)
+    return _lsof_has_established_tcp(pid)
+
+
+def _proc_cwd_is_deleted(pid: int, proc_root: str = "/proc") -> bool:
+    """Return True on Linux when `/proc/<pid>/cwd` points to a deleted directory."""
+    if platform.system() != "Linux":
+        return False
+    try:
+        return os.readlink(os.path.join(proc_root, str(pid), "cwd")).endswith(" (deleted)")
+    except OSError:
+        return False
 
 
 def _disposable_chrome_parts(udir: str, home_tmp: str) -> tuple[str, ...]:
@@ -365,7 +478,13 @@ def _disposable_chrome_parts(udir: str, home_tmp: str) -> tuple[str, ...]:
     real = os.path.realpath(udir)
     if any(m in p for m in PROTECTED_CHROME_PATH_MARKERS for p in (udir, real)):
         return ()
-    for root in (*DISPOSABLE_CHROME_ROOTS, home_tmp):
+    roots = (
+        *DISPOSABLE_CHROME_ROOTS,
+        home_tmp,
+        os.path.expanduser("~/.cache/agent-tmp/"),
+        *map(os.path.expanduser, PRIVATE.get("chrome_roots", ())),
+    )
+    for root in roots:
         base = os.path.realpath(root)
         if real.startswith(base + os.sep):
             return Path(real).relative_to(base).parts
@@ -394,11 +513,13 @@ def detect_orphaned_chrome(
     procs: list[dict[str, Any]],
     min_age_s: int = 600,
     has_cdp_client: Callable[[int], bool] = _chrome_has_cdp_client,
+    has_deleted_cwd: Callable[[int], bool] = _proc_cwd_is_deleted,
 ) -> list[dict[str, Any]]:
-    """Detect fail-closed orphaned headless test Chrome/Chromium instances (PPID=1, disposable temp profile, 0 CDP clients)."""
+    """Detect fail-closed orphaned headless test Chrome/Chromium instances (reparented to init or systemd --user, disposable temp profile or deleted cwd, 0 CDP clients)."""
     home_tmp = os.path.expanduser("~/tmp/")
+    orphan_parents = _orphan_parent_pids(procs)
     children_map: dict[int, list[dict[str, Any]]] = {}
-    candidates: list[tuple[dict[str, Any], str]] = []
+    candidates: list[tuple[dict[str, Any], str, bool]] = []
 
     for p in procs:
         children_map.setdefault(p["ppid"], []).append(p)
@@ -410,17 +531,19 @@ def detect_orphaned_chrome(
         if not re.search(r"(?:^|\s)--headless(?:=\S+|\s|$)", a):
             continue
         m_udir = re.search(r"--user-data-dir=(\S+)", a)
-        if not m_udir:
+        udir = m_udir.group(1).strip("\"'") if m_udir else ""
+        if udir and any(m in path for m in PROTECTED_CHROME_PATH_MARKERS for path in (udir, os.path.realpath(udir))):
             continue
-        udir = m_udir.group(1).strip("\"'")
-        if not _disposable_chrome_parts(udir, home_tmp):
+        disposable = bool(udir and _disposable_chrome_parts(udir, home_tmp))
+        deleted_cwd = False if disposable else has_deleted_cwd(p["pid"])
+        if not disposable and not deleted_cwd:
             continue
-        candidates.append((p, udir))
+        candidates.append((p, udir, deleted_cwd))
 
-    root_orphan_pids = {p["pid"] for p, _ in candidates if p["ppid"] == 1}
+    root_orphan_pids = {p["pid"] for p, _, _ in candidates if p["ppid"] in orphan_parents}
     orphans: list[dict[str, Any]] = []
-    for p, udir in candidates:
-        if p["ppid"] != 1 and p["ppid"] not in root_orphan_pids:
+    for p, udir, deleted_cwd in candidates:
+        if p["ppid"] not in orphan_parents and p["ppid"] not in root_orphan_pids:
             continue
         if p["age_s"] < min_age_s:
             continue
@@ -428,7 +551,7 @@ def detect_orphaned_chrome(
             continue
         desc = _collect_descendants(p["pid"], children_map)
         helper_pids = [d["pid"] for d in desc]
-        orphans.append({
+        entry: dict[str, Any] = {
             "pid": p["pid"],
             "ppid": p["ppid"],
             "age_s": p["age_s"],
@@ -437,7 +560,10 @@ def detect_orphaned_chrome(
             "helper_count": len(helper_pids),
             "helper_pids": helper_pids,
             "rss_mib": round((p["rss_kb"] + sum(d["rss_kb"] for d in desc)) / 1024.0, 1),
-        })
+        }
+        if deleted_cwd:
+            entry["deleted_cwd"] = True
+        orphans.append(entry)
     return orphans
 
 
@@ -446,10 +572,11 @@ def detect_orphaned_ffmpeg(
     min_age_s: int = 1800,
     has_tcp_client: Callable[[int], bool] = _chrome_has_cdp_client,
 ) -> list[dict[str, Any]]:
-    """Detect fail-closed orphaned loopback RTMP test ffmpeg listeners (PPID=1, -listen 1, rtmp://127.0.0.1, pipe:1, 0 TCP clients)."""
+    """Detect fail-closed orphaned loopback RTMP test ffmpeg listeners (reparented to init or systemd --user, -listen 1, rtmp://127.0.0.1, pipe:1, 0 TCP clients)."""
+    orphan_parents = _orphan_parent_pids(procs)
     orphans: list[dict[str, Any]] = []
     for p in procs:
-        if p["ppid"] != 1 or p["age_s"] < min_age_s:
+        if p["ppid"] not in orphan_parents or p["age_s"] < min_age_s:
             continue
         a = p["args"]
         head = a.split(None, 1)[0] if a else ""
@@ -798,28 +925,47 @@ def permission_popup(answer: bool, state: Path | None, wait_s: int = 1800, now: 
 
 
 def reap_orphaned_pg(orphans: list[dict[str, Any]]) -> dict[str, Any]:
-    pg_ctl = (
-        shutil.which("pg_ctl")
-        or "/opt/homebrew/opt/postgresql@16/bin/pg_ctl"
+    pg_ctl = next(
+        (
+            cand
+            for cand in (
+                shutil.which("pg_ctl"),
+                "/usr/lib/postgresql/16/bin/pg_ctl",
+                "/opt/homebrew/opt/postgresql@16/bin/pg_ctl",
+            )
+            if cand and os.path.exists(cand)
+        ),
+        None,
     )
     stopped = []
     removed_dirs = []
     for o in orphans:
         ddir = o["data_dir"]
-        if os.path.exists(pg_ctl):
-            _run([pg_ctl, "-D", ddir, "-m", "fast", "-w", "-t", "5", "stop"], timeout=8.0)
-        else:
+        rc_stop = 1
+        if pg_ctl:
+            rc_stop, _, _ = _run([pg_ctl, "-D", ddir, "-m", "fast", "-w", "-t", "5", "stop"], timeout=8.0)
+        if rc_stop != 0:
             try:
-                os.kill(int(o["pid"]), 15)
+                os.kill(int(o["pid"]), signal.SIGTERM)
             except OSError:
                 pass
         stopped.append(o["pid"])
-        parent = os.path.dirname(ddir.rstrip("/"))
+        clean_ddir = ddir.rstrip("/")
+        parent = os.path.dirname(clean_ddir)
         grand = os.path.dirname(parent)
-        target = grand if os.path.basename(grand).startswith(NESTED_PG_PREFIXES) else parent
-        if os.path.basename(target).startswith(DISPOSABLE_PG_PREFIXES):
-            shutil.rmtree(target, ignore_errors=True)
-            removed_dirs.append(target)
+        if os.path.basename(grand).startswith(NESTED_PG_PREFIXES) and _is_disposable_pg_dir(grand):
+            target = grand
+        elif _is_disposable_pg_dir(parent):
+            target = parent
+        else:
+            target = clean_ddir
+        if _is_disposable_pg_dir(target) and (
+            os.path.basename(target).startswith(DISPOSABLE_PG_PREFIXES)
+            or _is_dedicated_pg_temp_dir(target)
+        ):
+            real_target = os.path.realpath(target)
+            shutil.rmtree(real_target, ignore_errors=True)
+            removed_dirs.append(real_target)
     return {"stopped_pids": stopped, "removed_dirs": removed_dirs}
 
 
@@ -868,12 +1014,14 @@ def reap_orphaned_chrome(orphans: list[dict[str, Any]]) -> dict[str, Any]:
         except OSError:
             pass
 
+    agent_tmp_root = os.path.realpath(os.path.expanduser("~/.cache/agent-tmp/"))
     for o in orphans:
         udir = str(o.get("user_data_dir") or "").rstrip("/")
         parts = _disposable_chrome_parts(udir, home_tmp) if udir else ()
-        # The profile itself or a folder above it carries the test's name; only the profile is removed.
-        if any(part.startswith(DISPOSABLE_CHROME_PREFIXES) for part in parts) and os.path.isdir(udir):
-            real = os.path.realpath(udir)
+        real = os.path.realpath(udir) if udir else ""
+        in_agent_tmp = bool(parts) and real.startswith(agent_tmp_root + os.sep)
+        # The profile itself or a folder above it carries the test's name (or sits under dedicated ~/.cache/agent-tmp); only the profile is removed.
+        if (in_agent_tmp or any(part.startswith(DISPOSABLE_CHROME_PREFIXES) for part in parts)) and os.path.isdir(udir):
             shutil.rmtree(real, ignore_errors=True)
             removed_dirs.append(real)
 

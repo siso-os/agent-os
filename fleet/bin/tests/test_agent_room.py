@@ -167,6 +167,11 @@ class Room(unittest.TestCase):
         for key, value in dict(disk_free_gib=19, load1=6, desktop_cpu_pct=10,
                                memory_stall_pct=2, budget_mib=511).items():
             self.assertTrue(room["reasons"]({**CALM, key: value}, 512), key)
+        # Server policy keeps 4 GiB disk-crash floor and 10% memory PSI while tolerating 5 GiB free / 5% PSI.
+        server_ok = dict(CALM, disk_free_gib=5, memory_stall_pct=5.0)
+        self.assertEqual(room["reasons"](server_ok, 512, server=True), [])
+        self.assertIn("low disk", room["reasons"]({**server_ok, "disk_free_gib": 3}, 512, server=True))
+        self.assertIn("memory stalls", room["reasons"]({**server_ok, "memory_stall_pct": 10.0}, 512, server=True))
 
     def test_cli_never_reports_fit_on_unknown(self):
         main = room["main"]

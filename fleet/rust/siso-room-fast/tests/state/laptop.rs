@@ -77,6 +77,26 @@ fn the_desktops_pressure_and_job_policy_decide() {
 }
 
 #[test]
+fn linux_servers_keep_4gib_crash_floor_and_10pct_mem_psi() {
+    let server = Laptop::new();
+    server.proc("pressure/memory", &stalls(3.5));
+    let sample = desktop(&server.root("user"), &server.root("proc"), 12 * GIB, 2.0, 10).unwrap();
+    let disk = decide(4 * GIB, Some(12 * GIB), &server.memory(), Claims::default(), None).unwrap();
+    let r = combine("mini".into(), &disk, &[], &Machine::Laptop(sample));
+    assert_eq!((r.disk_mib, r.reasons), (8 * 1024, vec![]));
+
+    // Below 4 GiB OS crash floor or >= 10% memory PSI still gates servers.
+    server.proc("pressure/memory", &stalls(10.5));
+    let bad_sample = desktop(&server.root("user"), &server.root("proc"), 3 * GIB, 2.0, 10).unwrap();
+    let low_disk = decide(4 * GIB, Some(3 * GIB), &server.memory(), Claims::default(), None).unwrap();
+    let blocked = combine("mini".into(), &low_disk, &[], &Machine::Laptop(bad_sample));
+    assert_eq!(blocked.disk_mib, 0);
+    assert!(blocked.reasons.contains(&"low disk"));
+    assert!(blocked.reasons.contains(&"disk floor"));
+    assert!(blocked.reasons.contains(&"memory stalls"));
+}
+
+#[test]
 fn disabled_early_reclaim_still_respects_the_hard_limit_and_host_reserve() {
     let laptop = Laptop::new();
     // 2 GiB in use, 5 GiB soft and 6 GiB hard, with 8 GiB available on the host.

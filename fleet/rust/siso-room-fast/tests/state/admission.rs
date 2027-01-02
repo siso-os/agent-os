@@ -58,7 +58,8 @@ fn a_machine_busy_with_builds_still_takes_agents_until_sustained_overload() {
 fn each_host_keeps_its_own_reserve_limits() {
     for (host, p90, reserve) in [
         ("mini", 0, 192), ("mini", 166, 192), ("mini", 167, 193), ("mini", 200, 230), ("mini", 333, 383),
-        ("mini", 334, 384), ("mini", 5000, 384), ("laptop", 0, 256), ("worker", 205, 257), ("worker", 800, 1000),
+        ("mini", 334, 384), ("mini", 5000, 384), ("pitt", 358, 384), ("pitt", 220, 253), ("gcp", 700, 384),
+        ("laptop", 0, 256), ("worker", 205, 257), ("worker", 800, 1000),
         ("laptop", 1228, 1535), ("worker", 1229, 1536), ("laptop", 5000, 1536),
     ] {
         let mut sample = normal();
@@ -122,11 +123,21 @@ fn competing_starts_are_charged_before_their_processes_appear() {
             });
         }
     });
-    assert_eq!((reserved.into_inner(), waited.into_inner()), (20, 20));
+    assert_eq!((reserved.into_inner(), waited.into_inner()), (26, 14));
     assert_eq!(ask(&tmp.0, false, 114).unwrap(), ("wait", 0));
-    assert_eq!(ask(&tmp.0, false, 115).unwrap(), ("available", 20));
-    assert_eq!(ask(&tmp.0, true, 115).unwrap(), ("reserved", 19));
+    assert_eq!(ask(&tmp.0, false, 115).unwrap(), ("available", 26));
+    assert_eq!(ask(&tmp.0, true, 115).unwrap(), ("reserved", 25));
     assert_eq!(fs::read_to_string(tmp.0.join(START_JOURNAL)).unwrap(), "[[115, 230]]");
+}
+
+#[test]
+fn pitt_and_gcp_scale_to_ram_headroom_without_2x_core_cap() {
+    let mut pitt = normal();
+    (pitt.cores, pitt.workers.p90_harness_mib) = (8, 220);
+    let d = agent_decision(room("pitt", 7884, 100_000, &[]), pitt.clone(), &[]);
+    assert_eq!((d.verdict, d.reserve_mib, d.slots), ("available", 253, 31));
+    let gcp = agent_decision(room("gcp", 26_624, 100_000, &[]), pitt, &[]);
+    assert_eq!((gcp.verdict, gcp.slots), ("available", 64));
 }
 
 #[test]
@@ -141,7 +152,7 @@ fn running_builds_and_pending_starts_share_one_budget() {
     };
     assert_eq!(agents(&tmp.0, true, 100, probe, || Ok(normal())).unwrap().verdict, "reserved");
     let after = status(&tmp.0, 100, probe).unwrap();
-    assert_eq!((after.ram_mib, after.disk_mib), (426, 8192 - 256));
+    assert_eq!((after.ram_mib, after.disk_mib), (426, 8192 - 64));
     drop(builds);
     status(&tmp.0, 100, |active| Ok(room("mini", active.len() as i128, 0, &[]))).unwrap();
 }
@@ -151,8 +162,8 @@ fn starts_in_the_older_journal_count_too() {
     let tmp = Tmp::new();
     write(&tmp.0.join("agent-starts"), "[90, [95, 500], 80]");
     let r = status(&tmp.0, 100, |_| Ok(room("mini", 2000, 8192, &[]))).unwrap();
-    assert_eq!((r.ram_mib, r.disk_mib), (2000 - 1024 - 500, 8192 - 512));
-    assert_eq!(ask(&tmp.0, true, 100).unwrap(), ("reserved", 17));
+    assert_eq!((r.ram_mib, r.disk_mib), (2000 - 1024 - 500, 8192 - 128));
+    assert_eq!(ask(&tmp.0, true, 100).unwrap(), ("reserved", 19));
     assert_eq!(fs::read_to_string(tmp.0.join(START_JOURNAL)).unwrap(), "[[100, 230]]");
     write(&tmp.0.join("agent-starts"), "[101]");
     assert_eq!(ask(&tmp.0, true, 100), Err(CLAIMS_UNREADABLE));

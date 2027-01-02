@@ -27,7 +27,7 @@ MINI_SYSTEM_RESERVE_GIB = 4  # APFS headroom for macOS, VM and swap growth
 # emergency; new disk-spending work resumes above H+5. Here the tier is ADVISORY: admission keeps
 # the measured budgets and the 4 GiB Mini reserve from #234; mini-disk-floor acts on the tier.
 HOLD_GIB = {"mini": 30, "laptop": 20}
-LINUX_SERVERS = ("mini", "pitt")   # any other Linux machine is somebody's desktop
+LINUX_SERVERS = ("mini", "pitt", "gcp")   # any other Linux machine is somebody's desktop
 TIER_MARGINS_GIB = (("healthy", 10), ("watch", 5), ("constrained", 0), ("hold", -10))
 RESUME_MARGIN_GIB = 5
 # Stable machine-readable codes for human reasons, so callers never parse prose.
@@ -39,9 +39,9 @@ REASON_CODES = {
     "provider disk budget": "disk-budget", "low disk": "disk-floor", "desktop CPU stalls": "cpu-psi",
     "memory stalls": "memory-psi",
 }
-AGENT_DISK_MIB = 256
-# Post-CI Mac mini (our CI -> GitHub, a client's CI -> GCP box): agents are mostly network-bound
-# thinking harnesses (~75-200 MiB) while siso-disk already holds a 10% kernel RAM reserve below ram_mib.
+AGENT_DISK_MIB = 64
+# Dedicated fleet servers (mini, pitt, gcp): I/O-bound thinking harnesses (~75-260 MiB) while
+# siso-disk already holds a 10% kernel RAM reserve below ram_mib.
 MINI_AGENT_RESERVE_FLOOR_MIB = 192
 MINI_AGENT_RESERVE_CAP_MIB = 384
 START_WINDOW = 15
@@ -113,10 +113,9 @@ def floor_tier(margin_bytes):
 
 
 def host_tier(host, space_mib):
-    # space is measured above the admission floor: the 4 GiB reserve on a Mac, the Disk OS floor on Linux.
+    # space is measured above the admission floor: 4 GiB on servers (Mac & Linux), 20 GiB on desktop laptop.
     if host != "laptop":
-        measured_from = MINI_SYSTEM_RESERVE_GIB if sys.platform == "darwin" else HOLD_GIB["laptop"]
-        return floor_tier(space_mib * MIB + (measured_from - HOLD_GIB["mini"]) * GIB)
+        return floor_tier(space_mib * MIB + (MINI_SYSTEM_RESERVE_GIB - HOLD_GIB["mini"]) * GIB)
     return floor_tier(space_mib * MIB)
 
 
@@ -153,13 +152,15 @@ def codes(reasons):
     return list(dict.fromkeys(REASON_CODES.get(r, r) for r in reasons))
 
 
-def disk_args(mode):
+def disk_args(mode, host=None):
     profile = {"linux": "linux-workstation", "darwin": "mac-server"}[sys.platform]
     args = [str(DISK), mode, "--path", str(Path.home()), "--profile", profile]
     if sys.platform == "darwin":
-        args.extend(("--floor", str(MINI_SYSTEM_RESERVE_GIB)))
+        floor = MINI_SYSTEM_RESERVE_GIB
     else:
-        args.extend(("--floor", str(HOLD_GIB["laptop"])))
+        who = host_name() if host is None else host
+        floor = MINI_SYSTEM_RESERVE_GIB if who != "laptop" else HOLD_GIB["laptop"]
+    args.extend(("--floor", str(floor)))
     return args
 
 
@@ -167,7 +168,8 @@ def capacity(active):
     # SISO Disk is authoritative. Its run subcommand rechecks and claims atomically before exec.
     # The room reads disk, RAM and claims only (processors come from the load average), so skip SISO Disk's one-second
     # processor sample. An older siso-disk without --no-cpu refuses the flag; ask it again the old way.
-    argv = [*disk_args("capacity"), "--json"]
+    linux_host = host_name() if sys.platform != "darwin" else None
+    argv = [*disk_args("capacity", linux_host), "--json"]
     p = subprocess.run([*argv, "--no-cpu"], capture_output=True, timeout=5, env=probe_env())
     if p.returncode == 2 and b"--no-cpu" in p.stderr:
         p = subprocess.run(argv, capture_output=True, timeout=5, env=probe_env())
@@ -196,15 +198,17 @@ def capacity(active):
         if load >= cores:
             reasons.append("high load")
     else:
-        host = host_name()
-        floor = max(floor, 20 * 1024 * MIB)
+        host = linux_host
+        server = host != "laptop"
+        min_floor_gib = MINI_SYSTEM_RESERVE_GIB if server else HOLD_GIB["laptop"]
+        floor = max(floor, min_floor_gib * 1024 * MIB)
         # Reuse the Omarchy cgroup and pressure policy without scanning processes or reading messages.
         room = runpy.run_path(str(BIN / "agent-room"))
         sample = room["capacity"]()
         if any(not math.isfinite(sample[k]) or sample[k] < 0
                for k in ("desktop_cpu_pct", "memory_stall_pct", "load1")):
             raise ValueError("missing pressure reading")
-        reasons.extend(room["reasons"](sample, 1))
+        reasons.extend(room["reasons"](sample, 1, server=server))
         budget = count(sample["budget_mib"]) * MIB
     space = free - used - floor
     if space < 0:
@@ -383,7 +387,7 @@ def agent_decision(room, sample, starts):
     (`load1 >= cores * 3`) so bursts cannot spiral into swap and I/O thrashing."""
     cores = count(sample["cores"])
     p90_base = count(sample.get("p90_harness_mib", sample["p90_family_mib"]))
-    if room["host"] == "mini":
+    if room["host"] in LINUX_SERVERS:
         estimate = max(MINI_AGENT_RESERVE_FLOOR_MIB, min(MINI_AGENT_RESERVE_CAP_MIB, math.ceil(1.15 * p90_base)))
     else:
         estimate = max(256, min(1536, math.ceil(1.25 * p90_base)))
@@ -394,7 +398,7 @@ def agent_decision(room, sample, starts):
         reasons.append("sustained load")
     by_memory = (room["ram_mib"] - sum(peak for _, peak in starts)) // estimate
     by_storage = room["disk_mib"] // AGENT_DISK_MIB - recent
-    by_cpu = max(2, cores * 2) - recent  # only spreads out starts within START_WINDOW seconds
+    by_cpu = max(4, cores * 8) - recent  # only paces cold-start bursts within START_WINDOW seconds
     for count_fit, resource in ((by_cpu, "CPU"), (by_memory, "RAM"), (by_storage, "disk")):
         if count_fit <= 0:
             reasons.append(f"provider {resource} budget")

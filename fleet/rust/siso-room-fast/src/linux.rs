@@ -1,5 +1,6 @@
 //! Linux readings from /proc and /sys. Both roots are arguments, so the tests run on any machine.
 use crate::disk::Memory;
+use crate::host::{LAPTOP_HOLD_GIB, MINI_SYSTEM_RESERVE_GIB};
 use crate::process::{short_name, Proc};
 use crate::{Fail, Result, GIB, INCOMPLETE, MIB, PROBE_ERROR};
 use std::fs;
@@ -186,11 +187,16 @@ pub fn desktop(user: &Path, proc: &Path, free: i128, load1: f64, cores: i128) ->
 
 impl Desktop {
     pub fn reasons(&self) -> Vec<&'static str> {
+        self.reasons_for(false)
+    }
+
+    pub fn reasons_for(&self, server: bool) -> Vec<&'static str> {
+        let (disk_floor, mem_psi) = if server { (MINI_SYSTEM_RESERVE_GIB, 10.0) } else { (LAPTOP_HOLD_GIB, 2.0) };
         [
-            (self.disk_free_gib < 20, "low disk"),
+            (self.disk_free_gib < disk_floor, "low disk"),
             (self.load1 >= 0.75 * self.cores as f64, "high load"),
             (self.cpu_pct >= 10.0, "desktop CPU stalls"),
-            (self.memory_pct >= 2.0, "memory stalls"),
+            (self.memory_pct >= mem_psi, "memory stalls"),
             (self.budget_mib < 1, "insufficient RAM budget"),
         ]
         .into_iter()

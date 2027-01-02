@@ -48,9 +48,9 @@ for _ in range(1500):
 REASONS = ["high load", "desktop CPU stalls", "memory stalls", "disk floor", "low disk", "ram-floor", "active-claims",
            "insufficient RAM budget", "memory-pressure", "memory-low"]
 for _ in range(3000):
-    host = seed.choice(["mini", "laptop", "worker", "box-7"] if CURRENT else ["laptop", "worker", "box-7"])
+    host = seed.choice(["mini", "pitt", "gcp", "laptop", "worker", "box-7"] if CURRENT else ["laptop", "worker", "box-7"])
     state = dict(host=host, running=seed.randrange(5), ram_mib=seed.choice([0, 191, 256, 939, seed.randrange(20000)]),
-                 disk_mib=seed.choice([0, 1, 255, 256, 10240, 20480, 26624, 31744, 36864, seed.randrange(60000)]),
+                 disk_mib=seed.choice([0, 1, 63, 64, 255, 256, 10240, 20480, 26624, 31744, 36864, seed.randrange(60000)]),
                  reasons=seed.sample(REASONS, seed.choice([0, 0, 0, 1, 2, 3])))
     state["floor_tier"] = room["host_tier"](host, state["disk_mib"])
     p90 = seed.choice([0, 1, 160, 166, 167, 205, 333, 334, 800, 1229, seed.randrange(4000)])
