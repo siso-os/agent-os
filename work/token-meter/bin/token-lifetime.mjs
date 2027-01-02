@@ -5,12 +5,12 @@ import { dirname } from "node:path";
 import { ConfigError, defaultConfigPath, expandHome, loadConfig } from "../src/config.mjs";
 import { readLedger } from "../src/ledger.mjs";
 import { buildReport, formatReport, readBacktrack, tokensText } from "../src/report.mjs";
-import { ledgerFiles, problemsIn, readStatus, sync } from "../src/sync.mjs";
+import { dayOf, ledgerFiles, problemsIn, readStatus, sinceDayFor, sync } from "../src/sync.mjs";
 
 const USAGE = `token-lifetime: a lifetime ledger of the tokens your coding agents use
 
   token-lifetime init                               write a starter config and say what to fill in
-  token-lifetime sync [--days N | --since YYYY-MM-DD] [--force]
+  token-lifetime sync [--days N | --since YYYY-MM-DD] [--force] [--dry-run] [--json]
                                                     ask every machine's T3 Code server, merge, copy to the mirrors
   token-lifetime report [--json]                    lifetime, by year, last 12 months, by machine and provider
   token-lifetime status [--json] [--max-age-hours N]
@@ -19,6 +19,7 @@ const USAGE = `token-lifetime: a lifetime ledger of the tokens your coding agent
   --config FILE   the config (default: $TOKEN_LIFETIME_CONFIG, else ~/.config/token-lifetime/config.json)
   --ledger DIR    report or status on a copy of the ledger, with no config (a mirror, another machine)
   --force         sync only: accept a fetch lower than what the ledger holds for a day
+  --dry-run       sync only: validate config and resolved paths without connecting or writing files
 `;
 
 const STARTER = {
@@ -30,7 +31,7 @@ const STARTER = {
 
 function parseArgs(argv) {
   const takesValue = new Set(["--config", "--ledger", "--days", "--since", "--max-age-hours"]);
-  const flags = new Set(["--json", "--force", "--help", "-h", "--version"]);
+  const flags = new Set(["--json", "--force", "--dry-run", "--help", "-h", "--version"]);
   const options = { positional: [] };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -74,11 +75,54 @@ async function runSync(options) {
   const days = wholeNumber(options.days, "--days");
   if (days !== undefined && options.since !== undefined) throw new ConfigError("give --days or --since, not both");
   const config = loadConfig(options.config ? expandHome(options.config) : undefined);
+  if (options["dry-run"]) {
+    if (config.machines.length === 0 && config.externalSources.length === 0) {
+      throw new ConfigError("the config names no machines or external sources to ask");
+    }
+    const today = dayOf(Date.now());
+    const shift = (day, delta) => dayOf(Date.parse(`${day}T00:00:00Z`) + delta * 86_400_000);
+    const previous = readStatus(ledgerFiles(config.ledgerDir).status);
+    const plan = {
+      dryRun: true,
+      ledgerDir: config.ledgerDir,
+      t3Home: config.t3Home,
+      machines: config.machines.map((machine) => {
+        const lastOkDay = previous?.machines?.[machine.name]?.lastOkDay ?? null;
+        const sinceDay = options.since ?? (days ? shift(today, 1 - days) : sinceDayFor(lastOkDay, { today, ...config }));
+        return {
+          name: machine.name,
+          url: machine.url,
+          tokenFileExists: existsSync(machine.tokenFile),
+          sinceDay,
+          untilDay: today,
+        };
+      }),
+      mirrors: config.mirrors.map((mirror) => ({ type: mirror.type, target: mirror.type === "scp" ? mirror.target : mirror.dir })),
+    };
+    if (config.externalSources.length > 0) {
+      plan.externalSources = config.externalSources.map((source) => ({
+        name: source.name,
+        path: source.path,
+        pathExists: existsSync(source.path),
+        provider: source.provider,
+        rollup: source.rollup,
+      }));
+    }
+    if (options.json) console.log(JSON.stringify(plan, null, 2));
+    else {
+      console.log(`dry-run: ledgerDir=${plan.ledgerDir} machines=${plan.machines.length} mirrors=${plan.mirrors.length}`);
+      for (const m of plan.machines) console.log(`  ${m.name} (${m.url}) ${m.sinceDay}..${m.untilDay} token=${m.tokenFileExists ? "present" : "missing"}`);
+      for (const s of plan.externalSources ?? []) console.log(`  ${s.name} (external ${s.path}) file=${s.pathExists ? "present" : "missing"}`);
+    }
+    return;
+  }
   const status = await sync(config, { since: options.since, days, force: Boolean(options.force) });
   const machines = Object.entries(status.machines);
+  const externalSources = Object.entries(status.externalSources ?? {});
+  const sourcesSummary = [...machines, ...externalSources].map(([name, entry]) => `${name}=${entry.ok ? tokensText(entry.tokens) : "FAILED"}`).join(" ");
   const mirrorsFailed = status.mirrors.filter((mirror) => !mirror.ok);
   console.log(
-    `${status.syncedAt} ${machines.map(([name, machine]) => `${name}=${machine.ok ? tokensText(machine.tokens) : "FAILED"}`).join(" ")}` +
+    `${status.syncedAt} ${sourcesSummary}` +
       ` ledger=${tokensText(status.ledger.tokens)} rows=${status.ledger.rows} changedDays=${status.ledger.changedDays}` +
       ` keptHigher=${status.ledger.keptHigher} mirrors=${status.mirrors.length - mirrorsFailed.length}/${status.mirrors.length}`,
   );
@@ -110,6 +154,14 @@ function status(options) {
         machine.ok
           ? `  ${name}: ok, ${tokensText(machine.tokens)} for ${machine.sinceDay}..${machine.untilDay}, ${machine.sourcesOk}/${machine.sources} sources read` +
               (machine.unansweredAccess?.length ? `, T3 is waiting for leave to read ${machine.unansweredAccess.join(", ")}` : "")
+          : `  ${name}: FAILED`,
+      );
+    }
+    for (const [name, ext] of Object.entries(last?.externalSources ?? {})) {
+      console.log(
+        ext.ok
+          ? `  ${name}: ok, ${tokensText(ext.tokens)} in ${ext.rows} external rows` +
+              (ext.sinceDay ? ` (${ext.sinceDay}..${ext.untilDay})` : "")
           : `  ${name}: FAILED`,
       );
     }

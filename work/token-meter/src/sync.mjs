@@ -1,7 +1,7 @@
 // One sync: ask every machine, merge what came back into the ledger, copy it to the mirrors, write status.json.
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { mergeLedger, profileRollups, readLedger, rowsFrom, sumTokens, tokensBelow, writeLedger } from "./ledger.mjs";
+import { mergeLedger, profileRollups, readExternalSource, readLedger, rowsFrom, sumTokens, tokensBelow, writeLedger } from "./ledger.mjs";
 import { runMirrors } from "./mirror.mjs";
 import { tokensText } from "./report.mjs";
 import { fetchUsageSummary } from "./t3.mjs";
@@ -43,7 +43,10 @@ function joinsOn(lastOkDay, sinceDay, { today, catchUpDays }) {
 }
 
 export async function sync(config, { now = Date.now(), since, days, force = false, fetch = fetchUsageSummary } = {}) {
-  if (config.machines.length === 0) throw new Error("the config names no machines to ask");
+  const externalSources = config.externalSources ?? [];
+  if (config.machines.length === 0 && externalSources.length === 0) {
+    throw new Error("the config names no machines or external sources to ask");
+  }
   const files = ledgerFiles(config.ledgerDir);
   mkdirSync(config.ledgerDir, { recursive: true });
   const previous = readStatus(files.status);
@@ -51,6 +54,7 @@ export async function sync(config, { now = Date.now(), since, days, force = fals
   const today = dayOf(now);
   const seenAt = new Date(now).toISOString();
   const status = { syncedAt: seenAt, machines: {}, ledger: null, mirrors: [] };
+  if (externalSources.length > 0) status.externalSources = {};
   const fresh = [];
 
   for (const machine of config.machines) {
@@ -92,10 +96,36 @@ export async function sync(config, { now = Date.now(), since, days, force = fals
     }
   }
 
+  for (const extSource of externalSources) {
+    const lastOkDay = previous?.externalSources?.[extSource.name]?.lastOkDay ?? null;
+    try {
+      const rows = readExternalSource(extSource, { rollups: config.rollups, profiles, seenAt });
+      fresh.push(...rows);
+      const daysSeen = rows.map((row) => row.day).sort();
+      status.externalSources[extSource.name] = {
+        ok: true,
+        rows: rows.length,
+        tokens: sumTokens(rows),
+        sinceDay: daysSeen[0] ?? null,
+        untilDay: daysSeen.at(-1) ?? null,
+        lastOkDay: today,
+      };
+    } catch (error) {
+      status.externalSources[extSource.name] = {
+        ok: false,
+        lastOkDay,
+        error: String(error?.message ?? error).slice(0, 300),
+      };
+    }
+  }
+
   // Everything slow is done; read, merge and write happen together so two syncs cannot interleave their writes.
   const kept = readLedger(files.ledger);
   for (const [name, machine] of Object.entries(status.machines)) {
     if (machine.ok) machine.belowLedger = force ? 0 : tokensBelow(kept, fresh, name, machine.sinceDay);
+  }
+  for (const [name, ext] of Object.entries(status.externalSources ?? {})) {
+    if (ext.ok) ext.belowLedger = force || !ext.sinceDay ? 0 : tokensBelow(kept, fresh, name, ext.sinceDay);
   }
   const merged = mergeLedger(kept, fresh, { force });
   if (fresh.length > 0) writeLedger(files.ledger, merged.rows);
@@ -132,6 +162,15 @@ export function problemsIn(status, { now = Date.now(), maxAgeHours = 36 } = {}) 
             "an account was switched off or its folder moved (the ledger keeps the tokens)",
         );
       }
+    }
+  }
+  for (const [name, ext] of Object.entries(status.externalSources ?? {})) {
+    if (!ext.ok) problems.push(`${name}: ${ext.error} (last good day: ${ext.lastOkDay ?? "none"})`);
+    else if (ext.belowLedger > BELOW_LEDGER_SHARE * (ext.tokens + ext.belowLedger)) {
+      problems.push(
+        `${name}: external source now shows ${tokensText(ext.belowLedger)} less than the ledger holds for ${ext.sinceDay}..${ext.untilDay}; ` +
+          "rows were removed from the export (the ledger keeps the tokens)",
+      );
     }
   }
   for (const mirror of status.mirrors ?? []) {

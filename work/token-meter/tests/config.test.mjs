@@ -13,6 +13,7 @@ test("a small config gets the defaults, with ~ opened to the home folder", () =>
     ledgerDir: join(homedir(), ".local/share/token-lifetime"),
     t3Home: join(homedir(), ".t3"),
     machines: [{ name: "laptop", url: "ws://127.0.0.1:3773", tokenFile: join(homedir(), ".config/token-lifetime/laptop.token"), rollup: null }],
+    externalSources: [],
     rollups: [],
     mirrors: [],
     windowDays: 14,
