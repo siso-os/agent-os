@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync, mkdirSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -125,4 +126,46 @@ test('doctor rejects stale SISO hook versions', () => {
   settings.hooks.Stop.push({ hooks: [{ type: 'command', command: "node '/tmp/seat/.siso/agent-hooks/0.0.9/hooks/verify-stop.mjs'" }] });
   writeFileSync(path, JSON.stringify(settings));
   assert.notEqual(command(home, 'doctor').status, 0);
+});
+
+test('install --native resolves SISO_NATIVE_BIN_DIR, skips non-executable files, and honors disable switches', () => {
+  const home = mkdtempSync(join(tmpdir(), 'siso-hooks-native-'));
+  const customDir = mkdtempSync(join(tmpdir(), 'siso-native-bin-'));
+  const safetyFile = 'hooks/safety-guard.mjs';
+  const safetySha = createHash('sha256').update(readFileSync(join(root, safetyFile))).digest('hex');
+  const fakeBin = join(customDir, 'siso-hook-fast');
+  const rulesJson = JSON.stringify({ id: 'deadbeef00000001', hooks: { 'safety-guard': { [safetySha]: safetyFile } } });
+  writeFileSync(fakeBin, `#!/bin/sh\nif [ "$1" = "rules" ]; then printf '%s\\n' '${rulesJson}'; exit 0; fi\nexit 0\n`);
+  chmodSync(fakeBin, 0o755);
+
+  // Non-executable stub in default dir must be skipped in favor of SISO_NATIVE_BIN_DIR
+  mkdirSync(join(home, '.siso', 'native', 'bin'), { recursive: true });
+  writeFileSync(join(home, '.siso', 'native', 'bin', 'siso-hook-fast'), 'not executable\n');
+  chmodSync(join(home, '.siso', 'native', 'bin', 'siso-hook-fast'), 0o644);
+
+  const runEnv = (op, extraEnv = {}) => spawnSync(
+    process.execPath,
+    [cli, op, '--home', home, '--native'],
+    { encoding: 'utf8', env: { ...process.env, SISO_NATIVE_BIN_DIR: customDir, SISO_NATIVE_DISABLE: '', SISO_NATIVE_DISABLE_IDS: '', ...extraEnv } }
+  );
+
+  assert.equal(runEnv('install').status, 0);
+  assert.equal(runEnv('doctor').status, 0);
+  const settings = JSON.parse(readFileSync(join(home, '.claude', 'settings.json'), 'utf8'));
+  const safetyCmd = settings.hooks.PreToolUse.flatMap((g) => g.hooks).map((h) => h.command).find((c) => c.includes('hooks/safety-guard.mjs'));
+  assert.ok(safetyCmd.includes(fakeBin) && safetyCmd.includes('--rules'), safetyCmd);
+
+  // SISO_NATIVE_DISABLE_IDS (with whitespace) forces Node fallback
+  assert.equal(runEnv('install', { SISO_NATIVE_DISABLE_IDS: 'other, siso-hook-fast' }).status, 0);
+  const settingsOff = JSON.parse(readFileSync(join(home, '.claude', 'settings.json'), 'utf8'));
+  const safetyOff = settingsOff.hooks.PreToolUse.flatMap((g) => g.hooks).map((h) => h.command).find((c) => c.includes('hooks/safety-guard.mjs'));
+  assert.ok(safetyOff.startsWith('node '), safetyOff);
+
+  // ~/.siso/native/off/siso-hook-fast forces Node fallback
+  mkdirSync(join(home, '.siso', 'native', 'off'), { recursive: true });
+  writeFileSync(join(home, '.siso', 'native', 'off', 'siso-hook-fast'), '');
+  assert.equal(runEnv('install').status, 0);
+  const settingsFileOff = JSON.parse(readFileSync(join(home, '.claude', 'settings.json'), 'utf8'));
+  const safetyFileOff = settingsFileOff.hooks.PreToolUse.flatMap((g) => g.hooks).map((h) => h.command).find((c) => c.includes('hooks/safety-guard.mjs'));
+  assert.ok(safetyFileOff.startsWith('node '), safetyFileOff);
 });

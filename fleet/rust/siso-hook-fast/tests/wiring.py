@@ -117,6 +117,37 @@ class Wiring(unittest.TestCase):
         self.assertTrue(all(line.startswith("node ") for line in self.lines("claude", "Stop")))
         with mock.patch.dict(os.environ, SISO_NATIVE_DISABLE="1"):
             self.assertTrue(all(line.startswith("node ") for line in self.lines("claude", "PreToolUse")))
+        with mock.patch.dict(os.environ, SISO_NATIVE_DISABLE_IDS="other, siso-hook-fast"):
+            self.assertTrue(all(line.startswith("node ") for line in self.lines("claude", "PreToolUse")))
+
+    def test_siso_native_bin_dir_engages_for_seats_and_hooks_installer(self):
+        self.native.unlink()
+        custom = self.home / "custom-native-bin"
+        custom.mkdir()
+        custom_bin = custom / "siso-hook-fast"
+        custom_bin.symlink_to(PROGRAM)
+        with mock.patch.dict(os.environ, SISO_NATIVE_BIN_DIR=str(custom)):
+            line = self.one("claude", "PreToolUse", "hooks/merge-guard.mjs")
+            self.assertIn(str(custom_bin), line)
+            self.assertEqual(self.call(line, "git status"), ("", False))
+        # Also verify siso-hooks.mjs honors SISO_NATIVE_BIN_DIR and SISO_NATIVE_DISABLE_IDS
+        (self.home / ".siso/agent-hooks/0.1.0").unlink()
+        env_custom = {**self.env, "SISO_NATIVE_BIN_DIR": str(custom)}
+        run = lambda env, *a: subprocess.run(
+            ["node", str(HOOKS / "bin/siso-hooks.mjs"), *a, "--profile", "all"],
+            capture_output=True, text=True, env=env,
+        )
+        self.assertEqual(run(env_custom, "install", "--native").returncode, 0)
+        self.assertEqual(run(env_custom, "doctor", "--native").returncode, 0)
+        events = json.loads((self.home / ".claude/settings.json").read_text())["hooks"]["PreToolUse"]
+        guard = next(line["command"] for g in events for line in g["hooks"] if "hooks/safety-guard.mjs" in line["command"])
+        self.assertIn(str(custom_bin), guard)
+        # Kill-switch disables native wiring even when --native is passed
+        env_off = {**env_custom, "SISO_NATIVE_DISABLE_IDS": "other, siso-hook-fast"}
+        self.assertEqual(run(env_off, "install", "--native").returncode, 0)
+        events_off = json.loads((self.home / ".claude/settings.json").read_text())["hooks"]["PreToolUse"]
+        guard_off = next(line["command"] for g in events_off for line in g["hooks"] if "hooks/safety-guard.mjs" in line["command"])
+        self.assertTrue(guard_off.startswith("node "), guard_off)
 
     def test_a_folded_kit_gets_one_line_for_all(self):
         (self.kit / "fold.py").write_text(FOLD)

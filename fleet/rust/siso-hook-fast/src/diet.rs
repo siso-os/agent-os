@@ -165,11 +165,16 @@ fn diet_hook() -> Option<PathBuf> {
     if let Some(set) = env("SISO_DIET_HOOK").filter(|s| !s.is_empty()) {
         return Some(PathBuf::from(set)).filter(|p| runnable(p));
     }
-    let home = home()?;
-    let native = (env("SISO_NATIVE_DISABLE").as_deref() != Some("1"))
-        .then(|| env("SISO_NATIVE_BIN_DIR").filter(|d| !d.is_empty()).map_or(home.join(".siso/native/bin"), PathBuf::from));
+    let home = home();
+    let native = (env("SISO_NATIVE_DISABLE").as_deref() != Some("1")).then(|| {
+        env("SISO_NATIVE_BIN_DIR")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| home.as_ref().map(|h| h.join(".siso/native/bin")))
+    }).flatten();
+    let local = home.map(|h| h.join(".local/bin"));
     let path = env("PATH").unwrap_or_default();
-    native.into_iter().chain([home.join(".local/bin")]).chain(path.split(':').filter(|d| !d.is_empty()).map(PathBuf::from))
+    native.into_iter().chain(local).chain(path.split(':').filter(|d| !d.is_empty()).map(PathBuf::from))
         .map(|dir| dir.join("siso-diet-hook")).find(|p| runnable(p))
 }
 

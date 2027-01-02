@@ -18,6 +18,7 @@ PARTS = {  # name: (command, what it does)
     'route': (['fleet/bin/siso-route'], 'check a job before it starts and when it comes back'),
     'codegraph': (['fleet/bin/siso-codegraph'], 'find symbols, callers and the tests a change can break'),
     'tasks': (['node', 'work/task-os/bin/task-os.mjs'], 'the work that people and agents dropped'),
+    'intent-ledger': (['python3', 'work/intent_ledger/cli.py'], 'append-safe ask ledger with drift, orphan, and SLA checks'),
     'tokens': (['node', 'work/token-meter/bin/token-lifetime.mjs'], 'tokens spent, per machine and project'),
     'hooks': (['node', 'runtime/hooks/bin/siso-hooks.mjs'], 'install and verify the lifecycle hooks'),
     'sessions': (['runtime/sessions/bin/siso-session-intelligence'], 'read saved sessions, with private text removed'),

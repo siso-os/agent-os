@@ -1133,10 +1133,15 @@ def native_hooks(home: Path) -> dict | None:
     """siso-hook-fast where it is built and may run: its path, the id of its rules, the kit release that is live, and the
     hooks whose files in that release are the very ones it was proven against. A hook changed since runs in Node."""
     name = "siso-hook-fast"
-    off = os.environ.get("SISO_NATIVE_DISABLE", "").lower() in ("1", "true", "yes", "on")
-    if off or name in os.environ.get("SISO_NATIVE_DISABLE_IDS", "").split(",") or (home / ".siso/native/off" / name).exists():
+    off = os.environ.get("SISO_NATIVE_DISABLE", "").strip().lower() in ("1", "true", "yes", "on")
+    disabled_ids = {item.strip() for item in os.environ.get("SISO_NATIVE_DISABLE_IDS", "").split(",") if item.strip()}
+    if off or name in disabled_ids or (home / ".siso/native/off" / name).exists():
         return None
-    places = [home / ".siso/native/bin" / name, home / ".local/bin" / name]
+    places: list[Path] = []
+    env_dir = os.environ.get("SISO_NATIVE_BIN_DIR", "").strip()
+    if env_dir:
+        places.append(Path(os.path.expanduser(env_dir)) / name)
+    places.extend([home / ".siso/native/bin" / name, home / ".local/bin" / name])
     if home == Path.home() and (found := shutil.which(name)):
         places.append(Path(found))
     program = next((p for p in places if p.is_file() and os.access(p, os.X_OK)), None)

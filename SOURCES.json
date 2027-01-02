@@ -208,6 +208,10 @@
       "what": "the 40-job contract and its scorer, written here"
     },
     {
+      "path": "work/intent_ledger",
+      "what": "append-safe deterministic JSONL ask and intent ledger with lifecycle, drift, orphan, and SLA breach detection"
+    },
+    {
       "path": "work/review_gate",
       "what": "accepts a commit only when another model family reviewed exactly that commit"
     },
