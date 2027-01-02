@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 import { client, copyRule, checkRule } from './client.mjs';
 import { createHash } from 'node:crypto';
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { accessSync, constants, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
@@ -111,18 +111,58 @@ function hookFilesById() {
 
 // siso-hook-fast, when --native asks for it and it is built: its path, its rules' id and the hooks whose installed files are the ones
 // it was proven against. bin/siso-seats writes the same lines for managed seats.
+const isTruthy = (value) => /^(?:1|true|yes|on)$/i.test(String(value || '').trim());
+const runnable = (path) => {
+  try { return statSync(path).isFile() && (accessSync(path, constants.X_OK), true); } catch { return false; }
+};
+function nativeDisabled() {
+  if (isTruthy(process.env.SISO_NATIVE_DISABLE)) return true;
+  const ids = String(process.env.SISO_NATIVE_DISABLE_IDS || '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (ids.includes('siso-hook-fast')) return true;
+  return existsSync(join(targetHome, '.siso', 'native', 'off', 'siso-hook-fast'));
+}
+function findNativeHookFast() {
+  const candidates = [];
+  const envDir = String(process.env.SISO_NATIVE_BIN_DIR || '').trim();
+  if (envDir) {
+    const resolvedEnvDir = envDir.startsWith('~/') ? join(homedir(), envDir.slice(2)) : envDir;
+    candidates.push(join(resolvedEnvDir, 'siso-hook-fast'));
+  }
+  candidates.push(join(targetHome, '.siso', 'native', 'bin', 'siso-hook-fast'));
+  candidates.push(join(targetHome, '.local', 'bin', 'siso-hook-fast'));
+  if (targetHome === resolve(homedir())) {
+    for (const dir of String(process.env.PATH || '').split(delimiter).filter(Boolean)) {
+      candidates.push(join(dir, 'siso-hook-fast'));
+    }
+  }
+  return candidates.find(runnable) || null;
+}
+
 let fast;
 function nativeHooks() {
   if (fast !== undefined) return fast;
   fast = null;
-  const program = ['.siso/native/bin', '.local/bin'].map((dir) => join(targetHome, dir, 'siso-hook-fast')).find((path) => existsSync(path));
-  if (options.native && !program) console.error('siso-hook-fast is not built here, so every hook runs in Node. Build it: fleet/rust/siso-hook-fast/README.md');
-  if (!options.native || !program || !existsSync(installRoot)) return fast;
-  const { id, hooks } = JSON.parse(spawnSync(program, ['rules'], { encoding: 'utf8', timeout: 5000 }).stdout || '{}');
+  if (!options.native || nativeDisabled()) return fast;
+  const program = findNativeHookFast();
+  if (!program) {
+    console.error('siso-hook-fast is not built here, so every hook runs in Node. Build it: fleet/rust/siso-hook-fast/README.md');
+    return fast;
+  }
+  if (!existsSync(installRoot)) return fast;
+  let parsed = {};
+  try {
+    const res = spawnSync(program, ['rules'], { encoding: 'utf8', timeout: 5000 });
+    if (res.status !== 0 || !res.stdout) return fast;
+    parsed = JSON.parse(res.stdout);
+  } catch {
+    return fast;
+  }
+  const { id, hooks } = parsed;
+  if (!id || !hooks || typeof hooks !== 'object') return fast;
   const isPinned = ([sha, file]) => {
     try { return createHash('sha256').update(readFileSync(join(installRoot, file))).digest('hex') === sha; } catch { return false; }
   };
-  if (id) fast = { program, id, release: realpathSync(installRoot), proven: new Set(Object.keys(hooks).filter((hook) => Object.entries(hooks[hook]).every(isPinned))) };
+  fast = { program, id, release: realpathSync(installRoot), proven: new Set(Object.keys(hooks).filter((hook) => Object.entries(hooks[hook]).every(isPinned))) };
   return fast;
 }
 

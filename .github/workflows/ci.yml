@@ -16,9 +16,9 @@ env:
 jobs:
   siso-wiring-gate:
     name: siso-wiring-gate and offline 40-job evals
-    uses: siso-os/siso-ecosystem/.github/workflows/ci-fast.yml@88dec769527872012534fdbd5123271a4fc401fb # v3.48.1
+    uses: siso-os/siso-ecosystem/.github/workflows/ci-fast.yml@9ab40642233cf9f50af2cbe80c0b112e4ed94e8c # v3.49.0
     with:
-      ref: 88dec769527872012534fdbd5123271a4fc401fb # v3.48.1
+      ref: 9ab40642233cf9f50af2cbe80c0b112e4ed94e8c # v3.49.0
       runs-on: ubuntu-24.04
       clock: ${{ github.event_name == 'push' && 'trunk' || 'pr' }}
   repo:   # the layout, the sources, the boundaries, private data and the lander
@@ -82,6 +82,12 @@ jobs:
           python3 -B -m unittest -v work/taint_guard/test_taint_guard.py work/task_grants/test_task_grants.py 2>&1 | tee "$RUNNER_TEMP/taint-grants.log"
           grep -Eq '^Ran (2[5-9]|[3-9][0-9]|[0-9]{3,}) tests' "$RUNNER_TEMP/taint-grants.log"
           grep -qx 'OK' "$RUNNER_TEMP/taint-grants.log"
+      - name: Intent ledger kernel tests (no skips)
+        shell: bash
+        run: |
+          python3 -B -m unittest -v work/intent_ledger/test_intent_ledger.py 2>&1 | tee "$RUNNER_TEMP/intent-ledger.log"
+          grep -Eq '^Ran [1-9][0-9]* tests' "$RUNNER_TEMP/intent-ledger.log"
+          grep -qx 'OK' "$RUNNER_TEMP/intent-ledger.log"
       - name: Resolve gitleaks release metadata
         id: gitleaks-meta
         env:
